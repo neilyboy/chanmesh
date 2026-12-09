@@ -1,0 +1,339 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"math/rand/v2"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+type vodRecord struct {
+	ID         xtText `json:"stream_id"`
+	SeriesID   xtText `json:"series_id"`
+	Name       string `json:"name"`
+	Category   xtText `json:"category_id"`
+	TMDB       xtText `json:"tmdb_id"`
+	TMDBAlt    xtText `json:"tmdb"`
+	Year       xtText `json:"year"`
+	Release    string `json:"release_date"`
+	ReleaseAlt string `json:"releaseDate"`
+	Language   string `json:"language"`
+	Genre      string `json:"genre"`
+	Extension  string `json:"container_extension"`
+	Added      xtText `json:"added"`
+	Modified   xtText `json:"last_modified"`
+	Adult      xtText `json:"is_adult"`
+}
+
+type vodSource struct {
+	provider, id, ext string
+	account           [32]byte
+}
+
+type vodEntry struct {
+	id, name, genre string
+	series          bool
+	year            int
+	added           int64
+	sources         []vodSource
+}
+
+type vodProvider struct {
+	account [32]byte
+	due     time.Time
+	items   []vodCandidate
+}
+
+type vodCandidate struct {
+	vodEntry
+	titleKey, tmdb string
+	source         vodSource
+}
+
+type vodLibrary struct {
+	mu        sync.RWMutex
+	providers map[string]vodProvider
+	entries   map[string]vodEntry
+}
+
+func newVODLibrary() *vodLibrary {
+	return &vodLibrary{providers: map[string]vodProvider{}}
+}
+
+func vodAccount(p *Provider) [32]byte {
+	return sha256.Sum256([]byte(p.URL + "\x00" + p.Username + "\x00" + p.Password))
+}
+
+func (s vodSource) providerFor(state *State) *Provider {
+	p := state.Providers[s.provider]
+	if p == nil || !p.Enabled || p.Kind != "xtream" || accountAlert(p, time.Now()) != "" || vodAccount(p) != s.account {
+		return nil
+	}
+	return p
+}
+
+func vodRead(ctx context.Context, f *Fetcher, p *Provider, action, param, id string, out any) error {
+	if _, err := webURL(p.URL); err != nil {
+		return err
+	}
+	u, _ := url.Parse(xtURL(*p, "player_api.php", action))
+	if param != "" {
+		q := u.Query()
+		q.Set(param, id)
+		u.RawQuery = q.Encode()
+	}
+	b, err := f.get(ctx, u.String())
+	if err != nil {
+		return err
+	}
+	if bytes.Equal(bytes.TrimSpace(b), []byte("null")) || json.Unmarshal(b, out) != nil {
+		return errors.New("invalid Xtream VOD metadata")
+	}
+	return nil
+}
+
+var vodYearSuffix = regexp.MustCompile(`\s*[\[(]\s*((?:19|20)\d{2})\s*[\])]\s*$`)
+var vodExtension = regexp.MustCompile(`^[a-zA-Z0-9]{1,8}$`)
+var vodLanguagePrefix = regexp.MustCompile(`(?i)^\s*([a-z]{2,3})\s*[|:]\s*`)
+
+func vodExt(ext string) string {
+	if vodExtension.MatchString(ext) {
+		return strings.ToLower(ext)
+	}
+	return "mp4"
+}
+
+var vodGenres = []string{"Action", "Adventure", "Animation", "Anime", "Comedy", "Crime", "Documentary", "Drama", "Family", "Fantasy", "History", "Horror", "Kids", "Music", "Mystery", "Reality", "Romance", "Sci-Fi", "Thriller", "War", "Western"}
+
+func vodGenre(hint string) string {
+	words := " " + normal(hint) + " "
+	for _, genre := range vodGenres {
+		if strings.Contains(words, " "+normal(genre)+" ") {
+			return genre
+		}
+	}
+	if strings.Contains(words, " science fiction ") || strings.Contains(words, " scifi ") {
+		return "Sci-Fi"
+	}
+	if strings.Contains(words, " documentaries ") {
+		return "Documentary"
+	}
+	return "Other"
+}
+
+func fetchVODCatalog(ctx context.Context, f *Fetcher, p *Provider, now time.Time, old []vodCandidate) []vodCandidate {
+	var result []vodCandidate
+	account := vodAccount(p)
+	for _, series := range []bool{false, true} {
+		catAction, listAction := "get_vod_categories", "get_vod_streams"
+		if series {
+			catAction, listAction = "get_series_categories", "get_series"
+		}
+		var categories []struct {
+			ID   xtText `json:"category_id"`
+			Name string `json:"category_name"`
+		}
+		if err := vodRead(ctx, f, p, catAction, "", "", &categories); err != nil {
+			for _, item := range old {
+				if item.series == series {
+					result = append(result, item)
+				}
+			}
+			continue
+		}
+		names := map[xtText]string{}
+		for _, c := range categories {
+			names[c.ID] = c.Name
+		}
+		var rows []vodRecord
+		if err := vodRead(ctx, f, p, listAction, "", "", &rows); err != nil {
+			for _, item := range old {
+				if item.series == series {
+					result = append(result, item)
+				}
+			}
+			continue
+		}
+		for _, row := range rows {
+			group := names[row.Category]
+			if row.Adult == "1" || row.Adult == "true" || adultSource(Source{Name: row.Name, Group: group}) ||
+				explicitLanguage(row.Language) == "drop" || labelLanguage(group) == "drop" ||
+				nonEnglishMedia.MatchString(group) || nonLatin(row.Name) {
+				continue
+			}
+			id := row.ID
+			if series {
+				id = row.SeriesID
+			}
+			name := strings.TrimSpace(row.Name)
+			if prefix := vodLanguagePrefix.FindStringSubmatch(name); prefix != nil {
+				switch knownCountries[strings.ToLower(prefix[1])] {
+				case "drop":
+					continue
+				case "keep":
+					name = strings.TrimSpace(strings.TrimPrefix(name, prefix[0]))
+				}
+			}
+			if id.number() <= 0 || name == "" {
+				continue
+			}
+			year := int(row.Year.number())
+			for _, release := range []string{row.Release, row.ReleaseAlt} {
+				if year == 0 && len(release) >= 4 {
+					year, _ = strconv.Atoi(release[:4])
+				}
+			}
+			if match := vodYearSuffix.FindStringSubmatchIndex(name); match != nil {
+				if year == 0 {
+					year, _ = strconv.Atoi(name[match[2]:match[3]])
+				}
+				name = strings.TrimSpace(name[:match[0]])
+			}
+			if name == "" {
+				continue
+			}
+			if year < 1888 || year > now.Year()+2 {
+				year = 0
+			}
+			genre := vodGenre(row.Genre)
+			if genre == "Other" {
+				genre = vodGenre(group)
+			}
+			tmdb := max(row.TMDB.number(), row.TMDBAlt.number())
+			kind := "movie:"
+			if series {
+				kind = "series:"
+			}
+			base := kind + "title:" + normal(fold(name)) + ":" + strconv.Itoa(year)
+			if year == 0 || normal(fold(name)) == "" {
+				base = kind + "provider:" + p.ID + ":" + string(id)
+			}
+			tmdbKey := ""
+			if tmdb > 0 {
+				tmdbKey = kind + "tmdb:" + strconv.FormatInt(tmdb, 10)
+			}
+			result = append(result, vodCandidate{
+				vodEntry: vodEntry{name: name, genre: genre, series: series, year: year, added: max(row.Added.number(), row.Modified.number())},
+				titleKey: base, tmdb: tmdbKey, source: vodSource{p.ID, string(id), vodExt(row.Extension), account},
+			})
+		}
+	}
+	return result
+}
+
+func vodID(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return strconv.FormatUint(binary.BigEndian.Uint64(sum[:])>>12, 10)
+}
+
+func (v *vodLibrary) rebuild() {
+	keys := make([]string, 0, len(v.providers))
+	for key := range v.providers {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	tmdbByTitle := map[string]string{}
+	for _, key := range keys {
+		for _, item := range v.providers[key].items {
+			if item.tmdb != "" {
+				if prior, ok := tmdbByTitle[item.titleKey]; !ok || prior == item.tmdb {
+					tmdbByTitle[item.titleKey] = item.tmdb
+				} else {
+					tmdbByTitle[item.titleKey] = ""
+				}
+			}
+		}
+	}
+	entries := map[string]vodEntry{}
+	for _, key := range keys {
+		for _, item := range v.providers[key].items {
+			identity := item.tmdb
+			if identity == "" {
+				identity = tmdbByTitle[item.titleKey]
+			}
+			if identity == "" {
+				identity = item.titleKey
+			}
+			id := vodID(identity)
+			entry, ok := entries[id]
+			if !ok {
+				entry = item.vodEntry
+				entry.id = id
+			}
+			if entry.genre == "Other" {
+				entry.genre = item.genre
+			}
+			if entry.year == 0 {
+				entry.year = item.year
+			}
+			entry.added = max(entry.added, item.added)
+			if !slices.Contains(entry.sources, item.source) {
+				entry.sources = append(entry.sources, item.source)
+			}
+			entries[id] = entry
+		}
+	}
+	v.entries = entries
+}
+
+func (v *vodLibrary) refresh(ctx context.Context, store *Store, f *Fetcher, now time.Time) {
+	state, _ := store.snapshot()
+	v.mu.Lock()
+	pruned := false
+	for id, cached := range v.providers {
+		p := state.Providers[id]
+		if p == nil || !p.Enabled || p.Kind != "xtream" || cached.account != vodAccount(p) {
+			delete(v.providers, id)
+			pruned = true
+		}
+	}
+	if pruned {
+		v.rebuild()
+	}
+	v.mu.Unlock()
+	for id, p := range state.Providers {
+		if ctx.Err() != nil {
+			return
+		}
+		if !p.Enabled || p.Kind != "xtream" || accountAlert(p, now) != "" {
+			continue
+		}
+		v.mu.RLock()
+		cached := v.providers[id]
+		v.mu.RUnlock()
+		if now.Before(cached.due) {
+			continue
+		}
+		cached.items = fetchVODCatalog(ctx, f, p, now, cached.items)
+		cached.account = vodAccount(p)
+		cached.due = now.Add(time.Duration(6*60+rand.IntN(6*60+1)) * time.Minute)
+		v.mu.Lock()
+		v.providers[id] = cached
+		v.rebuild()
+		v.mu.Unlock()
+	}
+}
+
+func (v *vodLibrary) run(ctx context.Context, store *Store) {
+	f := newFetcher()
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		v.refresh(ctx, store, f, time.Now())
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
