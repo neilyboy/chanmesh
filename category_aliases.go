@@ -31,10 +31,11 @@ func canMergeCategory(s *State, key string) bool {
 
 type categoryAliases struct {
 	keys, names map[string]string
+	categories  map[string]*Category
 }
 
 func (s *State) categoryAliasIndex() categoryAliases {
-	index := categoryAliases{map[string]string{}, map[string]string{}}
+	index := categoryAliases{keys: map[string]string{}, names: map[string]string{}, categories: s.Categories}
 	destinations := map[string]bool{}
 	for _, rule := range s.CategoryAliases {
 		index.keys[rule.Source] = rule.Target
@@ -49,12 +50,14 @@ func (s *State) categoryAliasIndex() categoryAliases {
 	return index
 }
 
-func (a categoryAliases) target(key, name string) string {
+func (a categoryAliases) target(key string) string {
 	if target := a.keys[key]; target != "" {
 		return target
 	}
-	if target := a.names[name]; target != "" {
-		return target
+	if c := a.categories[key]; len(a.names) != 0 && c != nil && c.Dynamic {
+		if target := a.names[categoryAliasName(c.Name)]; target != "" {
+			return target
+		}
 	}
 	return key
 }
@@ -65,7 +68,7 @@ func applyCategoryMerge(s *State, f categoryMergeForm, now time.Time) error {
 		return errors.New("select categories and choose an existing category or enter a new name")
 	}
 	aliases := s.categoryAliasIndex()
-	if f.Target != "" && (!canMergeCategory(s, f.Target) || aliases.target(f.Target, "") != f.Target) {
+	if direct := aliases.keys[f.Target]; f.Target != "" && (!canMergeCategory(s, f.Target) || direct != "" && direct != f.Target) {
 		return errors.New("choose an unmerged destination category")
 	}
 	if name != "" {
@@ -128,7 +131,7 @@ func categoryMergeSuggestions(s *State) []categoryMergeSuggestion {
 	}
 	groups := map[string][]*Category{}
 	for _, c := range sortedCategories(s) {
-		if !canMergeCategory(s, c.Key) || aliases.target(c.Key, "") != c.Key {
+		if direct := aliases.keys[c.Key]; !canMergeCategory(s, c.Key) || direct != "" && direct != c.Key {
 			continue
 		}
 		parts := strings.Fields(categoryAliasName(categoryName(c)))

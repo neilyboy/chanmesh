@@ -849,11 +849,7 @@ func rebuild(s *State, now time.Time) {
 					if cached := resolvedCategories[key]; cached != "" {
 						key = cached
 					} else {
-						name := ""
-						if cat.Dynamic {
-							name = categoryAliasName(cat.Name)
-						}
-						key = aliases.target(key, name)
+						key = aliases.target(key)
 						resolvedCategories[f.key] = key
 					}
 				}
@@ -891,7 +887,7 @@ func rebuild(s *State, now time.Time) {
 				assignedCategory = key
 			}
 			if assignedCategory != "" {
-				channel.Categories = []string{aliases.target(assignedCategory, "")}
+				channel.Categories = []string{aliases.target(assignedCategory)}
 			}
 		}
 		out = append(out, channel)

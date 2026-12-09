@@ -316,7 +316,7 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 			}
 			if f.Category != "" {
 				s.ChannelCategories[number] = f.Category
-				c.Categories = []string{s.categoryAliasIndex().target(f.Category, "")}
+				c.Categories = []string{s.categoryAliasIndex().target(f.Category)}
 			}
 			if f.Order != nil {
 				s.ChannelOrder[number] = *f.Order
