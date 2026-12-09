@@ -87,6 +87,38 @@ func decodeVODFixture[T any](t *testing.T, body []byte) T {
 	return result
 }
 
+func TestVODCatalogOrdering(t *testing.T) {
+	app, _, _ := vodPlaybackFixture(t, func(http.ResponseWriter, *http.Request) {})
+	sources := app.vod.entries["42"].sources
+	year := time.Now().Year()
+	for i, e := range []vodEntry{
+		{name: "#Cult", added: 10, year: year},
+		{name: "(Zebra)", added: 20, year: year},
+		{name: "apple", added: 20, year: year - 1},
+	} {
+		e.id = fmt.Sprint(i + 42)
+		e.genre, e.sources = "Comedy", sources
+		app.vod.entries[e.id] = e
+	}
+	for category, want := range map[string][]string{
+		"movie-new-releases": {"(Zebra)", "apple", "#Cult"},
+		"movie-comedy":       {"apple", "#Cult", "(Zebra)"},
+	} {
+		w := httptest.NewRecorder()
+		app.handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet,
+			"/player_api.php?username=tv&password=device-fixture&action=get_vod_streams&category_id="+category, nil))
+		rows := decodeVODFixture[[]struct{ Name string }](t, w.Body.Bytes())
+		if w.Code != 200 || len(rows) != len(want) {
+			t.Fatalf("%s: bad catalog response: %d %s", category, w.Code, w.Body)
+		}
+		for i, name := range want {
+			if rows[i].Name != name {
+				t.Fatalf("%s: got %v, want %v", category, rows, want)
+			}
+		}
+	}
+}
+
 func TestDeviceVODAPIAndPlayback(t *testing.T) {
 	var primary, backup atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

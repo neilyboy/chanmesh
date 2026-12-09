@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 type vodProfile struct {
@@ -156,8 +157,22 @@ func (a *App) vodAPI(w http.ResponseWriter, r *http.Request, s *State, user, pas
 			}
 		}
 	} else {
+		newReleases := !series && filter == vodCategoryKey(false, vodNew)
 		slices.SortFunc(result, func(a, b map[string]any) int {
-			if order := strings.Compare(a["name"].(string), b["name"].(string)); order != 0 {
+			if newReleases {
+				addedA, _ := strconv.ParseInt(a["added"].(string), 10, 64)
+				addedB, _ := strconv.ParseInt(b["added"].(string), 10, 64)
+				if addedA != addedB {
+					if addedA > addedB {
+						return -1
+					}
+					return 1
+				}
+				if year := b["year"].(int) - a["year"].(int); year != 0 {
+					return year
+				}
+			}
+			if order := strings.Compare(vodSortName(a["name"].(string)), vodSortName(b["name"].(string))); order != 0 {
 				return order
 			}
 			key := "stream_id"
@@ -169,4 +184,10 @@ func (a *App) vodAPI(w http.ResponseWriter, r *http.Request, s *State, user, pas
 	}
 	textJSON(w, 200, result)
 	return true
+}
+
+func vodSortName(name string) string {
+	return strings.ToLower(strings.TrimLeftFunc(name, func(r rune) bool {
+		return unicode.IsPunct(r) || unicode.IsSymbol(r) || unicode.IsSpace(r)
+	}))
 }
