@@ -56,6 +56,28 @@ func TestBroadcastHistoryBoundedByBytesAndChunks(t *testing.T) {
 	}
 }
 
+func TestBroadcastJoinReplaysOnlyCurrentSource(t *testing.T) {
+	b := &broadcast{ctx: context.Background(), wake: make(chan struct{})}
+	now := time.Now()
+	b.publishAt([]byte("old"), "primary", now.Add(-2*time.Second))
+	existing := b.startAt()
+	b.source, b.sourceSince = "", time.Time{}
+	if got := b.startAt(); got != 1 {
+		t.Errorf("join while failover is pending must wait for new data, got sequence %d", got)
+	}
+	b.publishAt([]byte("new"), "backup", now.Add(-time.Second))
+	b.publishAt([]byte("next"), "backup", now)
+	for _, tc := range []struct {
+		start uint64
+		want  string
+	}{{b.startAt(), "new"}, {existing, "old"}} {
+		data, _, err := b.packet(b.ctx, tc.start)
+		if err != nil || string(data) != tc.want {
+			t.Errorf("start at %d: got %q, want %q (err %v)", tc.start, data, tc.want, err)
+		}
+	}
+}
+
 func generatedTSAt(t *testing.T, offset string) []byte {
 	t.Helper()
 	binary, err := exec.LookPath("ffmpeg")

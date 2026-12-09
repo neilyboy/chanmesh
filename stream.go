@@ -70,6 +70,7 @@ type broadcast struct {
 	mu          sync.Mutex
 	ring        [ringSlots]streamChunk
 	ringStart   uint64
+	replayStart uint64
 	ringBytes   int
 	seq         uint64
 	wake        chan struct{}
@@ -205,7 +206,10 @@ func (b *broadcast) startAt() uint64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.trimHistory(time.Now(), 0)
-	return b.ringStart
+	if b.source == "" {
+		return b.seq
+	}
+	return max(b.ringStart, b.replayStart)
 }
 
 func (b *broadcast) packet(ctx context.Context, seq uint64) ([]byte, uint64, error) {
@@ -257,10 +261,11 @@ func (b *broadcast) publishAt(data []byte, source string, now time.Time) {
 	if b.ctx.Err() != nil {
 		return
 	}
-	b.source = source
-	if b.sourceSince.IsZero() {
+	if b.sourceSince.IsZero() || b.source != source {
 		b.sourceSince = now
+		b.replayStart = b.seq
 	}
+	b.source = source
 	b.lastTS = now
 	b.trimHistory(now, len(data))
 	b.ring[b.seq%ringSlots] = streamChunk{bytes.Clone(data), now}
