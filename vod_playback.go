@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"mime"
 	"net/http"
 	"net/url"
@@ -9,6 +10,45 @@ import (
 	"strings"
 	"time"
 )
+
+type vodPinKey struct {
+	device, item string
+	episode      vodEpisodeKey
+}
+
+type vodPin struct {
+	file    [32]byte
+	active  int
+	expires time.Time
+}
+
+const vodPinTTL = 30 * time.Minute
+
+func (e *StreamEngine) acceptVODFile(key vodPinKey, file [32]byte, ranged bool) (func(), bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	now := time.Now()
+	for k, pin := range e.vodPins {
+		if pin.active == 0 && !now.Before(pin.expires) {
+			delete(e.vodPins, k)
+		}
+	}
+	pin := e.vodPins[key]
+	if pin == nil || pin.file != file {
+		if pin != nil && (ranged || pin.active != 0) {
+			return nil, false
+		}
+		pin = &vodPin{file: file}
+		e.vodPins[key] = pin
+	}
+	pin.active++
+	return func() {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		pin.active--
+		pin.expires = time.Now().Add(vodPinTTL)
+	}, true
+}
 
 func (a *App) vodPlayback(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -53,6 +93,8 @@ func (a *App) vodPlayback(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	key := vodPinKey{user, entry.id, episode}
+	ranged := r.Header.Get("Range") != ""
 	for _, source := range entry.available(s) {
 		p := s.Providers[source.provider]
 		itemID, ext := source.id, source.ext
@@ -76,14 +118,25 @@ func (a *App) vodPlayback(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			continue
 		}
-		if engine.serveVOD(w, r, p, user, u.String()) {
+		upstream := u.String()
+		file := sha256.Sum256([]byte(p.ID + "\x00" + upstream))
+		engine.mu.Lock()
+		pin := engine.vodPins[key]
+		mismatch := ranged && pin != nil && (pin.active != 0 || time.Now().Before(pin.expires)) && pin.file != file
+		engine.mu.Unlock()
+		if mismatch {
+			continue
+		}
+		if engine.serveVOD(w, r, p, user, upstream, func() (func(), bool) {
+			return engine.acceptVODFile(key, file, ranged)
+		}) {
 			return
 		}
 	}
 	http.Error(w, "No VOD source available", 503)
 }
 
-func (e *StreamEngine) serveVOD(w http.ResponseWriter, r *http.Request, p *Provider, device, upstream string) bool {
+func (e *StreamEngine) serveVOD(w http.ResponseWriter, r *http.Request, p *Provider, device, upstream string, accept func() (func(), bool)) bool {
 	e.mu.Lock()
 	ok := e.reserveProvider(p)
 	if ok {
@@ -139,6 +192,11 @@ func (e *StreamEngine) serveVOD(w http.ResponseWriter, r *http.Request, p *Provi
 		}
 	}
 	timer.Stop()
+	release, ok := accept()
+	if !ok {
+		return false
+	}
+	defer release()
 	for _, key := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges"} {
 		if value := resp.Header.Get(key); value != "" {
 			w.Header().Set(key, value)

@@ -48,6 +48,7 @@ type StreamEngine struct {
 	inUse          map[string]int
 	devices        map[string]int
 	health         map[string]SourceHealth
+	vodPins        map[vodPinKey]*vodPin
 }
 
 type broadcast struct {
@@ -79,7 +80,7 @@ func newStreamEngine(ctx context.Context, state func() *State) *StreamEngine {
 	}}
 	probe, _ := exec.LookPath("ffprobe")
 	return &StreamEngine{root: ctx, state: state, client: client, stall: 4 * time.Second, startup: 15 * time.Second, probe: probe, probeSlots: make(chan struct{}, 2),
-		sessions: map[int]*broadcast{}, inUse: map[string]int{}, devices: map[string]int{}, health: map[string]SourceHealth{}}
+		sessions: map[int]*broadcast{}, inUse: map[string]int{}, devices: map[string]int{}, health: map[string]SourceHealth{}, vodPins: map[vodPinKey]*vodPin{}}
 }
 
 func (e *StreamEngine) attach(ctx context.Context, ch Channel, device string) (*broadcast, func(), error) {
