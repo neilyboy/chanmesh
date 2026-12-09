@@ -79,7 +79,7 @@ func newStreamEngine(ctx context.Context, state func() *State) *StreamEngine {
 		return nil
 	}}
 	probe, _ := exec.LookPath("ffprobe")
-	return &StreamEngine{root: ctx, state: state, client: client, stall: 4 * time.Second, startup: 15 * time.Second, probe: probe, probeSlots: make(chan struct{}, 2),
+	return &StreamEngine{root: ctx, state: state, client: client, stall: 10 * time.Second, startup: 15 * time.Second, probe: probe, probeSlots: make(chan struct{}, 2),
 		sessions: map[int]*broadcast{}, inUse: map[string]int{}, devices: map[string]int{}, health: map[string]SourceHealth{}, vodPins: map[vodPinKey]*vodPin{}}
 }
 
@@ -215,9 +215,23 @@ func (e *StreamEngine) run(b *broadcast) {
 	}()
 	tried := map[string]bool{}
 	for b.ctx.Err() == nil {
-		source, ok := e.reserve(b.channel, tried)
+		source, retryAt, ok := e.reserveOrRetry(b.channel, tried)
+		if !ok && len(tried) != 0 {
+			clear(tried)
+			source, retryAt, ok = e.reserveOrRetry(b.channel, tried)
+		}
 		if !ok {
-			return
+			if retryAt.IsZero() {
+				return
+			}
+			timer := time.NewTimer(time.Until(retryAt))
+			select {
+			case <-timer.C:
+				continue
+			case <-b.ctx.Done():
+				timer.Stop()
+				return
+			}
 		}
 		tried[source.ID] = true
 		stalled := e.relay(b, source)
@@ -229,7 +243,7 @@ func (e *StreamEngine) run(b *broadcast) {
 			if stalled {
 				health.Stalls++
 			}
-			health.RetryAt = time.Now().Add(time.Duration(min(1<<min(health.Failures, 5), 30)) * 15 * time.Second)
+			health.RetryAt = time.Now().Add(time.Duration(1<<min(health.Failures, 5)) * time.Second)
 			e.health[source.ID] = health
 		}
 		e.mu.Unlock()
@@ -237,14 +251,19 @@ func (e *StreamEngine) run(b *broadcast) {
 }
 
 func (e *StreamEngine) reserve(original Channel, tried map[string]bool) (Source, bool) {
+	source, _, ok := e.reserveOrRetry(original, tried)
+	return source, ok
+}
+
+func (e *StreamEngine) reserveOrRetry(original Channel, tried map[string]bool) (Source, time.Time, bool) {
 	state := e.state()
 	ch := findChannel(state, original.ID)
 	if ch == nil || primaryCategory(state, *ch) == nil {
-		return Source{}, false
+		return Source{}, time.Time{}, false
 	}
 	now := time.Now()
 	if ch.Event != nil && (!ch.Event.Stop.After(now) || ch.Event.Start.After(now)) {
-		return Source{}, false
+		return Source{}, time.Time{}, false
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -264,22 +283,29 @@ func (e *StreamEngine) reserve(original Channel, tried map[string]bool) (Source,
 		}
 		return score(a) > score(b)
 	})
+	var earliestRetry time.Time
 	for _, source := range candidates {
 		if window, scheduled := ch.EventWindows[source.ID]; scheduled && !window.covers(now) {
 			continue
 		}
 		provider := state.Providers[source.Provider]
-		if provider == nil || !provider.Enabled || tried[source.ID] || now.Before(e.health[source.ID].RetryAt) {
+		if provider == nil || !provider.Enabled || tried[source.ID] {
 			continue
 		}
 		if _, err := webURL(source.URL); err != nil {
 			continue
 		}
+		if retry := e.health[source.ID].RetryAt; now.Before(retry) {
+			if earliestRetry.IsZero() || retry.Before(earliestRetry) {
+				earliestRetry = retry
+			}
+			continue
+		}
 		if e.reserveProvider(provider) {
-			return source, true
+			return source, time.Time{}, true
 		}
 	}
-	return Source{}, false
+	return Source{}, earliestRetry, false
 }
 
 func (e *StreamEngine) reserveProvider(p *Provider) bool {
@@ -374,22 +400,20 @@ func (e *StreamEngine) relay(b *broadcast, source Source) (stalled bool) {
 							collect = false
 						}
 					}
-					if elapsed := time.Since(lastRate); elapsed >= 4*time.Second {
+					if elapsed := time.Since(lastRate); elapsed >= 10*time.Second {
 						bitrate := int64(float64(recent*8) / elapsed.Seconds())
 						e.mu.Lock()
 						h := e.health[source.ID]
-						baseline := h.Bitrate
-						if baseline == 0 || bitrate > baseline/3 {
-							h.Bitrate = max(bitrate, (baseline*3+bitrate)/4)
+						if h.Bitrate == 0 {
+							h.Bitrate = bitrate
+						} else {
+							h.Bitrate = (h.Bitrate*3 + bitrate) / 4
 						}
 						if elapsed := time.Since(start); elapsed > 20*time.Second {
 							h.Failures = 0
 						}
 						e.health[source.ID] = h
 						e.mu.Unlock()
-						if baseline > 256_000 && bitrate < baseline/5 {
-							return true
-						}
 						lastRate = time.Now()
 						recent = 0
 					}
@@ -488,6 +512,7 @@ func (e *StreamEngine) ServeChannel(w http.ResponseWriter, r *http.Request, c Ch
 		if err = controller.Flush(); err != nil {
 			return
 		}
+		_ = controller.SetWriteDeadline(time.Time{})
 		packet, next, err = b.packet(r.Context(), next)
 		if err != nil {
 			return

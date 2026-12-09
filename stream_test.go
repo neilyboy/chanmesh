@@ -327,6 +327,69 @@ func TestSharedStreamBudgetAndFailover(t *testing.T) {
 	}
 }
 
+func TestSharedStreamRetriesSoloSourceAfterFailure(t *testing.T) {
+	raw := generatedTS(t)
+	var hits atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(raw)
+		_ = http.NewResponseController(w).Flush()
+		if hits.Add(1) != 1 {
+			<-r.Context().Done()
+		}
+	}))
+	defer upstream.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	app, engine := streamFixtureApp(ctx, upstream.URL, "")
+	engine.stall = 5 * time.Second
+	service := httptest.NewServer(app.handler())
+	defer service.Close()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, service.URL+"/live/one/fixture-only/2.ts", nil)
+	res, err := service.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if _, err := io.ReadFull(res.Body, make([]byte, len(raw)+tsPacket)); err != nil {
+		t.Fatalf("shared response did not survive retry: %v", err)
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("upstream requests = %d; want 2", hits.Load())
+	}
+}
+
+func TestSharedStreamSurvivesQuietGap(t *testing.T) {
+	raw := generatedTS(t)
+	firstBatch := tsPacket * 12
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(raw[:firstBatch])
+		_ = http.NewResponseController(w).Flush()
+		timer := time.NewTimer(5500 * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-r.Context().Done():
+		case <-timer.C:
+			_, _ = w.Write(raw[firstBatch:])
+		}
+	}))
+	defer upstream.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	app, engine := streamFixtureApp(ctx, upstream.URL, "")
+	engine.stall = newStreamEngine(ctx, engine.state).stall
+	service := httptest.NewServer(app.handler())
+	defer service.Close()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, service.URL+"/live/one/fixture-only/2.ts", nil)
+	res, err := service.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if _, err := io.ReadFull(res.Body, make([]byte, len(raw))); err != nil {
+		t.Fatalf("client disconnected during brief upstream pause: %v", err)
+	}
+}
+
 func verifySharedFailover(t *testing.T, raw []byte, stall bool) {
 	t.Helper()
 	failure := make(chan struct{})
