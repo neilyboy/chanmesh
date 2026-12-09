@@ -79,10 +79,10 @@ func (e *StreamEngine) hasHLSLease(lease deviceHLSLease, now time.Time) bool {
 
 func (a *App) adaptiveQuality(w http.ResponseWriter, r *http.Request) {
 	s, _ := a.store.snapshot()
-	user, _, ok := deviceAuth(s, r)
+	user, _, status := a.authenticateDevice(s, r)
 	w.Header().Set("Cache-Control", "no-store")
-	if !ok {
-		http.Error(w, "Invalid device credentials", http.StatusUnauthorized)
+	if status != "Active" {
+		rejectDevice(w, status)
 		return
 	}
 	id, _ := strconv.Atoi(r.PathValue("id"))
@@ -161,10 +161,7 @@ func (e *StreamEngine) reserveHLSDevice(lease deviceHLSLease, limit int, ttl tim
 	return e.switchHLSDevice(lease, limit, ttl, false)
 }
 
-func (e *StreamEngine) refreshHLSSegment(lease deviceHLSLease, limit int, ttl time.Duration, adaptive bool) bool {
-	if !adaptive {
-		return e.reserveHLSDevice(lease, limit, ttl)
-	}
+func (e *StreamEngine) refreshHLSSegment(lease deviceHLSLease, ttl time.Duration) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	now := time.Now()

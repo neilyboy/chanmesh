@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { FormEvent, ReactNode } from 'react'
 import { Activity, ArrowRight, Bell, Boxes, ChevronLeft, ChevronRight, CircleCheck, Globe2, Layers, ListFilter, Monitor, Plus, RadioTower, RefreshCw, Search, Server, Settings2, ShieldCheck, Split, Tv, X } from 'lucide-react'
@@ -17,6 +17,9 @@ type Config = {PublicURL:string;NtfyURL:string;ZIP:string;Market:string;GuideDay
 type Device = {Name:string;Username:string;Categories:string[]|null;IncludeAdult:boolean;IncludeIdleEventSlots:boolean;VOD:{Hidden:string[]|null};Playback:{MaxStreams:number;Quality:string;NormalizeTimestamps:boolean};ActiveStreams:number}
 type VODCategory = {Key:string;Name:string;Series:boolean}
 type Secret = {username:string;password:string}
+type Subscription = {Start:string;Expiry:string;Suspended:boolean;Notes:string}
+type Account = Subscription & {Username:string;Name:string;Status:string;DaysLeft:number|null;MaxStreams:number;ActiveStreams:number;LiveStreams:number;VODStreams:number;LastSeen:string|null;IP:string;Watching:{Kind:string;Title:string;Provider:string;Count:number}[]}
+type Accounts = {accounts:Account[];providers:Record<string,number>}
 type State = {providers:Provider[];channels:number;sources:number;review:number;epg:number;categories:Category[];categoryCounts:Record<string,number>;settings:Config;devices:Device[];alerts:{Time:string;Text:string}[]|null;rules:Record<string,string>;ruleLabels:Record<string,string>;lineupRules:LineupRule[]|null;market:string;markets:string[];ntfy:boolean;base:string;vodCategories:VODCategory[]}
 type Page<T> = {items:T[];total:number}
 
@@ -603,35 +606,126 @@ function ConfigForm({data,run,locals}:{data:State;run:Run;locals?:boolean}) {
   </>
 }
 
+function DeviceForm({path,method='PUT',makeBody,children,label,reset,onSaved,className='form'}:{path:string;method?:string;makeBody:(fd:FormData)=>unknown;children?:ReactNode;label:string;reset?:boolean;onSaved?:(result:Secret)=>void;className?:string}) {
+  const submitting=useRef(false)
+  const [pending,setPending]=useState(false)
+  const [feedback,setFeedback]=useState({error:false,text:''})
+  return <form className={className} aria-busy={pending} onSubmit={async e=>{
+    e.preventDefault()
+    if(submitting.current)return
+    const form=e.currentTarget
+    submitting.current=true;setPending(true);setFeedback({error:false,text:''})
+    try {
+      const result=await request<Secret>(path,method,makeBody(new FormData(form)))
+      onSaved?.(result)
+      setFeedback({error:false,text:label==='Create device'?'Device created.':'Saved.'})
+      if(reset)form.reset()
+    } catch(e) {setFeedback({error:true,text:(e as Error).message})}
+    finally {submitting.current=false;setPending(false)}
+  }}>
+    {children}
+    <div className="toolbar"><button className="primary" disabled={pending}>{pending&&<RefreshCw className="device-spinner" size={15}/>} {pending?'Saving…':label}</button>
+      {feedback.text&&<small role={feedback.error?'alert':'status'} className={feedback.error?'device-error':''}>{feedback.text}</small>}
+    </div>
+  </form>
+}
+
+function SubscriptionLength() {
+  const [kind,setKind]=useState('0')
+  return <><label>Subscription length<select name="Months" value={kind} onChange={e=>setKind(e.target.value)}>
+    <option value="0">Unlimited</option>{[1,3,6,12,24].map(n=><option value={n} key={n}>{n} {n===1?'month':'months'}</option>)}<option value="custom">Custom date</option>
+  </select></label>
+  {kind==='custom'&&<label>Active through (UTC)<input type="date" name="Expiry" required/></label>}</>
+}
+
+const subscriptionFields=(fd:FormData)=>({Start:String(fd.get('Start')||''),Expiry:String(fd.get('Expiry')||''),Notes:String(fd.get('Notes')||''),Suspended:fd.has('Suspended')})
+const durationFields=(fd:FormData)=>({Months:Number(fd.get('Months'))||0,Expiry:String(fd.get('Expiry')||'')})
+const newDeviceRequestID=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('')
+
+function DeviceCredentials({base,secret,dismiss}:{base:string;secret:Secret;dismiss:()=>void}) {
+  const [copied,setCopied]=useState('')
+  const query=new URLSearchParams(secret).toString()
+  const entries=[['Xtream server',base],['Username',secret.username],['Password',secret.password],['M3U URL',base+'/output/m3u?'+query],['XMLTV URL',base+'/output/epg?'+query],['Xtream API URL',base+'/player_api.php?'+query]]
+  async function copy(label:string,value:string) {
+    try {
+      if(navigator.clipboard)await navigator.clipboard.writeText(value)
+      else {
+        const input=document.createElement('textarea')
+        input.value=value;input.style.position='fixed';input.style.opacity='0';document.body.appendChild(input);input.select()
+        try {if(!document.execCommand('copy'))throw new Error('Clipboard unavailable')}
+        finally {input.remove()}
+      }
+      setCopied(label+' copied')
+    } catch {setCopied('Clipboard unavailable. Select the value to copy it.')}
+  }
+  return <div className="banner credentials"><ShieldCheck size={20}/><div className="grow"><h3>Save these credentials now</h3><p>The password is shown only once.</p><dl>{entries.map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd><button className="ghost" aria-label={'Copy '+label} onClick={()=>void copy(label,value)}>Copy</button></div>)}</dl><small role="status">{copied}</small></div><button className="icon" aria-label="Dismiss device credentials" onClick={dismiss}><X size={17}/></button></div>
+}
+
 function Devices({data,run}:View) {
   const [secret,setSecret]=useState<Secret>()
-  const [active,setActive]=useState<Record<string,number>>()
+  const [accounts,setAccounts]=useState<Accounts>()
+  const [readError,setReadError]=useState('')
+  const [version,refresh]=useState(0)
+  const [createVersion,resetCreate]=useState(0)
+  const createRequest=useRef({body:'',id:''})
+  const saved=(credentials?:Secret)=>{if(credentials?.password)setSecret(credentials);refresh(v=>v+1)}
   useEffect(()=>{
     let mounted=true
-    const update=()=>void fetch('/api/playback').then(res=>res.ok?res.json():null).then(result=>{
-      if(mounted&&result)setActive(result.devices??{})
-    }).catch(()=>{})
+    const update=()=>void request<Accounts>('accounts').then(result=>{
+      if(mounted){setAccounts(result);setReadError('')}
+    }).catch(e=>{if(mounted)setReadError(e.message)})
     update()
     const timer=window.setInterval(update,5000)
     return ()=>{mounted=false;window.clearInterval(timer)}
-  },[])
-  const query=secret?new URLSearchParams(secret).toString():''
+  },[version,data.devices.length])
   return <>
     <Heading title="Devices" detail="Give each player separate credentials and choose which categories it receives."/>
-    {secret&&<div className="banner credentials"><ShieldCheck size={20}/><div className="grow"><h3>Save these credentials now</h3><p>The password is shown only once.</p><dl><dt>Xtream server</dt><dd>{data.base}</dd><dt>Username</dt><dd>{secret.username}</dd><dt>Password</dt><dd>{secret.password}</dd><dt>M3U URL</dt><dd>{data.base}/output/m3u?{query}</dd><dt>XMLTV URL</dt><dd>{data.base}/output/epg?{query}</dd></dl></div><button className="icon" aria-label="Dismiss device credentials" onClick={()=>setSecret(undefined)}><X size={17}/></button></div>}
-    <Card title="Add a device" caption="Create a long, generated device password.">
-      <form className="toolbar" onSubmit={async e=>{
-        e.preventDefault(); const form=e.currentTarget;const values=Object.fromEntries(new FormData(form));const result=await run<Secret>('devices','POST',values,'Device created')
-        if(result){setSecret(result);form.reset()}
-      }}><input aria-label="Device label" name="Name" required placeholder="Device label"/><input aria-label="Device username" name="Username" pattern="[a-zA-Z0-9_\-]{1,40}" required placeholder="Username"/><button className="primary"><Plus size={16}/> Create device</button></form>
+    {secret&&<DeviceCredentials key={secret.password} base={data.base} secret={secret} dismiss={()=>setSecret(undefined)}/>}
+    <Card title="Add a device" caption="Choose a password or leave it blank to generate one. Dates use UTC.">
+      <DeviceForm path="devices" method="POST" label="Create device" reset makeBody={fd=>{
+        const body={...Object.fromEntries(fd),...subscriptionFields(fd),...durationFields(fd),MaxStreams:Number(fd.get('MaxStreams'))}
+        const key=JSON.stringify(body)
+        if(createRequest.current.body!==key)createRequest.current={body:key,id:newDeviceRequestID()}
+        return {...body,RequestID:createRequest.current.id}
+      }} onSaved={credentials=>{saved(credentials);createRequest.current={body:'',id:''};resetCreate(v=>v+1)}}>
+        <div className="form-grid"><label>Device label<input name="Name" required placeholder="Living Room"/></label>
+          <label>Username<input name="Username" pattern="[a-zA-Z0-9_\-]{1,40}" required placeholder="living-room"/></label>
+          <label>Password (optional)<input name="Password" type="password" autoComplete="new-password" placeholder="Generate automatically"/></label>
+          <label>Maximum concurrent streams (0 = unlimited)<input name="MaxStreams" type="number" min={0} max={100} required defaultValue={0}/></label>
+          <label>Start date (optional)<input name="Start" type="date"/></label><SubscriptionLength key={createVersion}/>
+          <label>Notes (optional)<textarea name="Notes" maxLength={4096}/></label>
+        </div>
+      </DeviceForm>
+    </Card>
+    <Card title="Accounts" caption="Playback and last-seen activity refresh every 5 seconds. Last-seen IP is the connecting address.">
+      {readError&&<p className="device-error" role="alert">{readError}</p>}
+      {!accounts?<p role="status">Loading accounts…</p>:accounts.accounts.length?<div className="account-scroll"><table className="account-table"><thead><tr>
+        <th>Account</th><th>Status</th><th>Active through</th><th>Streams</th><th>Watching now</th><th>Last seen / IP</th>
+      </tr></thead><tbody>{accounts.accounts.map(account=><tr key={account.Username}>
+        <td><b>{account.Name}</b><small>{account.Username}</small>{account.Notes&&<small>{account.Notes}</small>}</td>
+        <td><Pill tone={account.Status==='Active'?'green':'neutral'}>{account.Status}</Pill></td>
+        <td>{account.Expiry||'Never'}{account.DaysLeft!==null&&<small>{account.DaysLeft} days left</small>}</td>
+        <td>{account.ActiveStreams} / {account.MaxStreams||'Unlimited'}<small>{account.LiveStreams} live · {account.VODStreams} VOD</small></td>
+        <td>{account.Watching.length?account.Watching.map((watch,i)=><small key={i}>{watch.Kind}: {watch.Title}{watch.Provider&&' · '+watch.Provider}{watch.Count>1&&' ×'+watch.Count}</small>):'—'}</td>
+        <td>{account.LastSeen?stamp(account.LastSeen):'Not yet'}{account.IP&&<small>{account.IP}</small>}</td>
+      </tr>)}</tbody></table></div>:<p>No accounts yet.</p>}
+      {accounts&&<p>Provider connections in use (shared across devices): {Object.entries(accounts.providers).map(([name,count])=>name+': '+count).join(' · ')||'None'}</p>}
     </Card>
     <Card title="Registered devices">
-      {data.devices.length?data.devices.map(d=><div key={d.Username}><div className="line"><span className="tile-icon"><Monitor size={17}/></span><div className="grow"><b>{d.Name}</b><small>{d.Username} · {active?active[d.Username]??0:d.ActiveStreams} active</small></div><button className="ghost danger" onClick={()=>{if(confirm('Revoke this device’s access?'))void run('devices/'+d.Username,'DELETE')}}>Revoke</button></div>
+      {data.devices.length?data.devices.map(d=><div key={d.Username}><div className="line"><span className="tile-icon"><Monitor size={17}/></span><div className="grow"><b>{d.Name}</b><small>{d.Username}</small></div><button className="ghost danger" onClick={()=>{if(confirm('Revoke this device’s access?'))void run('devices/'+d.Username,'DELETE')}}>Revoke</button></div>
+        {accounts?.accounts.filter(account=>account.Username===d.Username).map(account=><details key={account.Username}><summary>Subscription and account actions</summary>
+          <DeviceForm path={'devices/'+d.Username+'/subscription'} label="Save subscription" key={JSON.stringify([account.Start,account.Expiry,account.Suspended,account.Notes])} makeBody={subscriptionFields} onSaved={saved}>
+            <div className="form-grid"><label>Start date<input type="date" name="Start" defaultValue={account.Start}/></label><label>Active through (UTC, blank = never)<input type="date" name="Expiry" defaultValue={account.Expiry}/></label>
+              <label>Notes<textarea name="Notes" maxLength={4096} defaultValue={account.Notes}/></label><label className="check"><input type="checkbox" name="Suspended" defaultChecked={account.Suspended}/> Suspend account</label></div>
+          </DeviceForm>
+          <DeviceForm path={'devices/'+d.Username+'/extend'} method="POST" label="Extend subscription" makeBody={durationFields} onSaved={saved}><SubscriptionLength/></DeviceForm>
+          <div className="toolbar"><DeviceForm path={'devices/'+d.Username+'/reset-password'} method="POST" label="Reset password" makeBody={()=>({})} onSaved={saved}/>
+            <DeviceForm path={'devices/'+d.Username+'/kick'} method="POST" label="Kick streams" makeBody={()=>({})} onSaved={saved}/></div>
+        </details>)}
         <details><summary>Playback · {d.Playback.Quality||'Auto'} · {d.Playback.MaxStreams||'Unlimited'}</summary>
-          <form className="form" key={JSON.stringify(d.Playback)} onSubmit={e=>{
-            e.preventDefault();const fd=new FormData(e.currentTarget)
-            void run('devices/'+d.Username+'/playback','PUT',{Quality:String(fd.get('quality')),MaxStreams:Number(fd.get('limit')),NormalizeTimestamps:fd.has('normalize')},'Playback profile saved')
-          }}>
+          <DeviceForm path={'devices/'+d.Username+'/playback'} label="Save playback profile" key={JSON.stringify(d.Playback)} onSaved={saved} makeBody={fd=>({
+            Quality:String(fd.get('quality')),MaxStreams:Number(fd.get('limit')),NormalizeTimestamps:fd.has('normalize')
+          })}>
             <div className="form-grid">
               <label>Live quality<select name="quality" defaultValue={d.Playback.Quality}>
                 <option value="">Auto (raw first)</option><option>Original</option><option>1080p</option><option>720p</option><option>480p</option>
@@ -639,30 +733,25 @@ function Devices({data,run}:View) {
               <label>Maximum concurrent streams (0 = unlimited)<input name="limit" type="number" min={0} max={100} required defaultValue={d.Playback.MaxStreams}/></label>
             </div>
             <label><input name="normalize" type="checkbox" defaultChecked={d.Playback.NormalizeTimestamps}/> Normalize timestamps on original-quality live streams (remux only)</label>
-            <button className="primary">Save playback profile</button>
-          </form>
+          </DeviceForm>
         </details>
         <details><summary>Playlist profile · {d.Categories===null?'Default':d.Categories.length+' selected'}</summary>
           <button type="button" className="ghost" role="switch" aria-checked={d.IncludeAdult} onClick={()=>void run('devices/'+d.Username+'/adult','PUT',{IncludeAdult:!d.IncludeAdult},'Adult lineup setting saved')}>Include adult: {d.IncludeAdult?'On':'Off'}</button>
           <button type="button" className="ghost" role="switch" aria-checked={d.IncludeIdleEventSlots} onClick={()=>void run('devices/'+d.Username+'/idle-slots','PUT',{IncludeIdleEventSlots:!d.IncludeIdleEventSlots},'Idle event slot setting saved')}>Include idle event slots: {d.IncludeIdleEventSlots?'On':'Off'}</button>
-          <form className="form" key={JSON.stringify(d.Categories)} onSubmit={e=>{
-            e.preventDefault();const fd=new FormData(e.currentTarget)
-            void run('devices/'+d.Username,'PUT',{Categories:fd.getAll('category')},'Playlist profile saved')
-          }}>
+          <DeviceForm path={'devices/'+d.Username} label="Save selected categories" key={JSON.stringify(d.Categories)} makeBody={fd=>({Categories:fd.getAll('category')})}>
             <div className="form-grid">{data.categories.filter(c=>!c.Hidden).map(c=><label className="check" key={c.Key}><input type="checkbox" name="category" value={c.Key} defaultChecked={d.Categories?.includes(c.Key) ?? (c.Key!=='247'||data.settings.Include247)}/>{c.Override||c.Name}</label>)}</div>
-            <div className="toolbar"><button className="primary">Save selected categories</button><button type="button" className="ghost" onClick={()=>void run('devices/'+d.Username,'PUT',{Categories:null},'Default lineup restored')}>Use default lineup</button></div>
-          </form>
+            <button type="button" className="ghost" onClick={()=>void run('devices/'+d.Username,'PUT',{Categories:null},'Default lineup restored')}>Use default lineup</button>
+          </DeviceForm>
         </details>
         <details><summary>Movies &amp; Series profile</summary>
-          <form className="form" key={JSON.stringify(d.VOD.Hidden)} onSubmit={e=>{
-            e.preventDefault();const selected=new Set(new FormData(e.currentTarget).getAll('vod'))
-            void run('devices/'+d.Username+'/vod','PUT',{Hidden:data.vodCategories.filter(c=>!selected.has(c.Key)).map(c=>c.Key)},'VOD profile saved')
+          <DeviceForm path={'devices/'+d.Username+'/vod'} label="Save VOD categories" key={JSON.stringify(d.VOD.Hidden)} makeBody={fd=>{
+            const selected=new Set(fd.getAll('vod'))
+            return {Hidden:data.vodCategories.filter(c=>!selected.has(c.Key)).map(c=>c.Key)}
           }}>
             {[false,true].map(series=><fieldset key={String(series)}><legend>{series?'Series':'Movies'}</legend>
               <div className="form-grid">{data.vodCategories.filter(c=>c.Series===series).map(c=><label className="check" key={c.Key}><input type="checkbox" name="vod" value={c.Key} defaultChecked={!d.VOD.Hidden?.includes(c.Key)}/>{c.Name}</label>)}</div>
             </fieldset>)}
-            <button className="primary">Save VOD categories</button>
-          </form>
+          </DeviceForm>
         </details>
       </div>):<Empty icon={Monitor} title="No devices registered">Create an account for a TV box or phone.</Empty>}
     </Card>

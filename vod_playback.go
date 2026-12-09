@@ -55,9 +55,9 @@ func (a *App) vodPlayback(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Security-Policy", "sandbox")
 	s, _ := a.store.snapshot()
-	user, _, ok := deviceAuth(s, r)
-	if !ok {
-		http.Error(w, "Invalid device credentials", 401)
+	user, _, status := a.authenticateDevice(s, r)
+	if status != "Active" {
+		rejectDevice(w, status)
 		return
 	}
 	engine, ok := a.tuner.(*StreamEngine)
@@ -91,10 +91,22 @@ func (a *App) vodPlayback(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	reconnect := ""
+	if r.Method == http.MethodGet {
+		reconnect = deviceReconnectKey(r, kind+":"+r.PathValue("stream"), r.Header.Get("Range"))
+	}
+	r, activity, finish := a.beginDeviceRequest(w, r, user, entry.name, reconnect)
+	if r == nil {
+		return
+	}
+	defer finish()
 	if !engine.reserveDevice(user, s.DevicePlayback[user].MaxStreams) {
 		writeDeviceLimit(w)
 		return
 	}
+	a.deviceActivity.mu.Lock()
+	activity.active = true
+	a.deviceActivity.mu.Unlock()
 	defer func() {
 		engine.mu.Lock()
 		defer engine.mu.Unlock()
@@ -136,6 +148,10 @@ func (a *App) vodPlayback(w http.ResponseWriter, r *http.Request) {
 		}
 		if engine.serveVOD(w, r, p, upstream, func() (func(), bool) {
 			return engine.acceptVODFile(key, file, ranged)
+		}, func(provider string) {
+			a.deviceActivity.mu.Lock()
+			defer a.deviceActivity.mu.Unlock()
+			activity.provider = provider
 		}) {
 			return
 		}
@@ -143,13 +159,15 @@ func (a *App) vodPlayback(w http.ResponseWriter, r *http.Request) {
 	http.Error(w, "No VOD source available", 503)
 }
 
-func (e *StreamEngine) serveVOD(w http.ResponseWriter, r *http.Request, p *Provider, upstream string, accept func() (func(), bool)) bool {
+func (e *StreamEngine) serveVOD(w http.ResponseWriter, r *http.Request, p *Provider, upstream string, accept func() (func(), bool), watching func(string)) bool {
 	e.mu.Lock()
 	ok := e.reserveProvider(p)
 	e.mu.Unlock()
 	if !ok {
 		return false
 	}
+	watching(p.Name)
+	defer watching("")
 	defer func() {
 		e.mu.Lock()
 		defer e.mu.Unlock()

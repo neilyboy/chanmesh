@@ -203,20 +203,17 @@ func (h *HLS) serve(w http.ResponseWriter, r *http.Request, ch Channel, user str
 	if file != "index.m3u8" {
 		h.mu.Lock()
 		session := h.sessions[key]
-		if session != nil && session.idleSlot == (ch.IdleSlot != nil) && session.active() {
-			session.timer.Reset(h.idle)
-		} else {
-			session = nil
-		}
+		valid := session != nil && session.idleSlot == (ch.IdleSlot != nil) && session.active()
 		h.mu.Unlock()
-		if session == nil {
+		if !valid {
 			http.NotFound(w, r)
 			return
 		}
-		if !h.engine.refreshHLSSegment(lease, policy.MaxStreams, h.idle, policy.Quality == "" && qualityHeight(profile) > 0) {
-			writeDeviceLimit(w)
+		if !h.engine.refreshHLSSegment(lease, h.idle) {
+			http.Error(w, "HLS session ended. Reload the manifest.", http.StatusNotFound)
 			return
 		}
+		session.timer.Reset(h.idle)
 		if !serveHLSFile(w, session.dir, file, "video/mp2t") {
 			http.NotFound(w, r)
 		}

@@ -25,10 +25,10 @@ type channelSourceInfo struct {
 
 func (a *App) channelSources(w http.ResponseWriter, r *http.Request) {
 	s, _ := a.store.snapshot()
-	user, _, valid := deviceAuth(s, r)
+	user, _, status := a.authenticateDevice(s, r)
 	w.Header().Set("Cache-Control", "no-store")
-	if !valid {
-		http.Error(w, "Invalid device credentials", http.StatusUnauthorized)
+	if status != "Active" {
+		rejectDevice(w, status)
 		return
 	}
 	id, _ := strconv.Atoi(r.PathValue("id"))

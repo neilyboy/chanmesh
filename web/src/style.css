@@ -95,6 +95,15 @@ input[type=checkbox]{accent-color:#7ce8ad}
 .banner.error{color:#ffd1ce;border-color:#694640;background:#35221f}
 .credentials dt{color:#b9d4c5;font-size:11px;margin-top:8px}
 .credentials dd{margin:0;user-select:all;overflow-wrap:anywhere}
+.credentials dl>div{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:12px}
+.credentials dl dt{grid-column:1/-1}
+.account-scroll{overflow-x:auto}
+.account-table{width:100%;border-collapse:collapse;text-align:left}
+.account-table th,.account-table td{padding:10px;vertical-align:top;border-bottom:1px solid var(--border)}
+.account-table small{display:block;margin-top:4px;color:var(--muted)}
+.device-error{color:#f59696}
+.device-spinner{animation:device-spin .8s linear infinite}
+@keyframes device-spin{to{transform:rotate(360deg)}}
 .toast{position:fixed;bottom:18px;right:24px;display:flex;align-items:center;gap:8px;padding:11px 15px;border-radius:10px;border:1px solid #376549;background:#1b3a28;color:#acfacb;box-shadow:0 8px 24px #0007;font-size:13px;z-index:5}
 @media(max-width:1100px){.mesh-art{right:2%;opacity:.7}.content,.top{padding-left:24px;padding-right:24px}.shell{grid-template-columns:200px minmax(0,1fr)}}
 @media(max-width:830px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.dash-grid{grid-template-columns:1fr}.mesh-art{opacity:.22}.provider-line{flex-wrap:wrap}.form-grid{grid-template-columns:1fr}}

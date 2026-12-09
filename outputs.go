@@ -378,9 +378,9 @@ func servePayload(w http.ResponseWriter, r *http.Request, contentType, encoding 
 
 func (a *App) playlist(w http.ResponseWriter, r *http.Request) {
 	s, _ := a.store.snapshot()
-	name, pass, ok := deviceAuth(s, r)
-	if !ok {
-		http.Error(w, "Invalid device credentials", 401)
+	name, pass, status := a.authenticateDevice(s, r)
+	if status != "Active" {
+		rejectDevice(w, status)
 		return
 	}
 	extension := ".ts"
@@ -428,9 +428,9 @@ func acceptsGzip(header string) bool {
 
 func (a *App) epg(w http.ResponseWriter, r *http.Request) {
 	s, _ := a.store.snapshot()
-	user, _, ok := deviceAuth(s, r)
-	if !ok {
-		http.Error(w, "Invalid device credentials", 401)
+	user, _, status := a.authenticateDevice(s, r)
+	if status != "Active" {
+		rejectDevice(w, status)
 		return
 	}
 	raw, gz := a.exports.getLineup(deviceLineup(s, user, time.Now()), s.DeviceProfiles[user])
@@ -445,9 +445,19 @@ func (a *App) epg(w http.ResponseWriter, r *http.Request) {
 func (a *App) xtream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	s, _ := a.store.snapshot()
-	user, pass, ok := deviceAuth(s, r)
-	if !ok {
+	user, pass, status := a.authenticateDevice(s, r)
+	if status == "" {
 		textJSON(w, 401, map[string]any{"user_info": map[string]int{"auth": 0}})
+		return
+	}
+	sub := s.DeviceSubscriptions[user]
+	if status != "Active" {
+		xtreamStatus := status
+		if status != "Expired" {
+			xtreamStatus = "Disabled"
+		}
+		textJSON(w, 200, map[string]any{"user_info": map[string]any{"username": user, "auth": 0, "status": xtreamStatus,
+			"message": "Device subscription: " + status, "exp_date": sub.xtreamExpiry(), "max_connections": strconv.Itoa(s.DevicePlayback[user].MaxStreams)}})
 		return
 	}
 	q := r.URL.Query()
@@ -471,7 +481,7 @@ func (a *App) xtream(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		textJSON(w, 200, map[string]any{
-			"user_info":   map[string]any{"username": user, "password": pass, "auth": 1, "status": "Active", "exp_date": nil, "is_trial": "0", "active_cons": strconv.Itoa(active), "max_connections": strconv.Itoa(s.DevicePlayback[user].MaxStreams), "allowed_output_formats": formats},
+			"user_info":   map[string]any{"username": user, "password": pass, "auth": 1, "status": "Active", "exp_date": sub.xtreamExpiry(), "is_trial": "0", "active_cons": strconv.Itoa(active), "max_connections": strconv.Itoa(s.DevicePlayback[user].MaxStreams), "allowed_output_formats": formats},
 			"server_info": map[string]any{"url": u.Hostname(), "port": port, "https_port": "443", "server_protocol": u.Scheme, "timezone": "UTC", "timestamp_now": time.Now().Unix()},
 		})
 		return
@@ -555,9 +565,9 @@ func (DisabledTuner) ServeChannel(w http.ResponseWriter, r *http.Request, c Chan
 
 func (a *App) live(w http.ResponseWriter, r *http.Request) {
 	s, _ := a.store.snapshot()
-	user, pass, ok := deviceAuth(s, r)
-	if !ok {
-		http.Error(w, "Invalid device credentials", 401)
+	user, pass, status := a.authenticateDevice(s, r)
+	if status != "Active" {
+		rejectDevice(w, status)
 		return
 	}
 	stream := r.PathValue("stream")
@@ -603,14 +613,19 @@ func (a *App) live(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, path, http.StatusTemporaryRedirect)
 		return
 	}
-	a.tuner.ServeChannel(w, r, *c)
+	reconnect := deviceReconnectKey(r, "live:"+strconv.Itoa(c.ID), query.Get("source"))
+	r, _, finish := a.beginDeviceRequest(w, r, user, "", reconnect)
+	if r != nil {
+		defer finish()
+		a.tuner.ServeChannel(w, r, *c)
+	}
 }
 
 func (a *App) hlsOutput(w http.ResponseWriter, r *http.Request) {
 	s, _ := a.store.snapshot()
-	user, _, ok := deviceAuth(s, r)
-	if !ok {
-		http.Error(w, "Invalid device credentials", 401)
+	user, _, status := a.authenticateDevice(s, r)
+	if status != "Active" {
+		rejectDevice(w, status)
 		return
 	}
 	id, _ := strconv.Atoi(r.PathValue("channel"))
@@ -619,5 +634,9 @@ func (a *App) hlsOutput(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	a.hls.serve(w, r, *c, user, s.DevicePlayback[user])
+	r, _, finish := a.beginDeviceRequest(w, r, user, "", "")
+	if r != nil {
+		defer finish()
+		a.hls.serve(w, r, *c, user, s.DevicePlayback[user])
+	}
 }

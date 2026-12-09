@@ -151,9 +151,9 @@ func (v *vodImages) fetch(ctx context.Context, raw string) vodImageEntry {
 
 func (a *App) vodImage(w http.ResponseWriter, r *http.Request) {
 	s, _ := a.store.snapshot()
-	user, _, ok := deviceAuth(s, r)
-	if !ok {
-		http.Error(w, "Invalid device credentials", http.StatusUnauthorized)
+	user, _, status := a.authenticateDevice(s, r)
+	if status != "Active" {
+		rejectDevice(w, status)
 		return
 	}
 	if a.vod == nil {

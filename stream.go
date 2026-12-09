@@ -697,6 +697,9 @@ func (e *StreamEngine) ServeChannel(w http.ResponseWriter, r *http.Request, c Ch
 	w.Header().Set("X-Accel-Buffering", "no")
 	controller := http.NewResponseController(w)
 	for {
+		if r.Context().Err() != nil {
+			return
+		}
 		_ = controller.SetWriteDeadline(time.Now().Add(5 * time.Second))
 		if _, err = w.Write(packet); err != nil {
 			return

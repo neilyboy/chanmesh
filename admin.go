@@ -80,7 +80,7 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 	async := r.URL.Query().Get("async") == "1"
 	p := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	id := ""
-	if len(p) == 3 || len(p) == 4 && p[1] == "devices" && (p[3] == "vod" || p[3] == "playback" || p[3] == "adult" || p[3] == "idle-slots") && r.Method == "PUT" {
+	if len(p) == 3 || len(p) == 4 && p[1] == "devices" {
 		id = p[2]
 	}
 	switch {
@@ -396,28 +396,23 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 			return nil
 		})
 	case r.Method == "POST" && r.URL.Path == "/api/devices":
-		var f struct{ Name, Username string }
+		var f createDeviceForm
 		if err = decode(w, r, &f); err != nil {
 			break
 		}
-		if !deviceName.MatchString(f.Username) || f.Username == "admin" || strings.TrimSpace(f.Name) == "" {
-			err = errors.New("enter a device label and a unique username (letters, digits, dash, underscore)")
-			break
+		result, err = a.createDevice(f)
+	case len(p) == 4 && p[1] == "devices" && id != "" &&
+		(r.Method == "PUT" && p[3] == "subscription" || r.Method == "POST" && (p[3] == "extend" || p[3] == "reset-password")):
+		result, err = a.changeDeviceSubscription(r, w, id, p[3])
+	case r.Method == "POST" && len(p) == 4 && p[1] == "devices" && id != "" && p[3] == "kick":
+		s, _ := a.store.snapshot()
+		if _, ok := s.Devices[id]; !ok {
+			err = errors.New("unknown device")
+		} else {
+			a.kickDevice(id)
 		}
-		pass := randomID(18)
-		err = mutate(func(s *State) error {
-			if _, ok := s.Devices[f.Username]; ok {
-				return errors.New("device username already exists")
-			}
-			s.Devices[f.Username] = sha256.Sum256([]byte(pass))
-			s.DeviceNames[f.Username] = strings.TrimSpace(f.Name)
-			return nil
-		})
-		if err == nil {
-			result = map[string]string{"username": f.Username, "password": pass}
-		}
-	case r.Method == "DELETE" && p[1] == "devices" && id != "":
-		err = mutate(func(s *State) error {
+	case r.Method == "DELETE" && len(p) == 3 && p[1] == "devices" && id != "":
+		err = a.store.updateDevices(func(s *State) error {
 			delete(s.Devices, id)
 			delete(s.DeviceNames, id)
 			delete(s.DeviceProfiles, id)
@@ -425,14 +420,18 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 			delete(s.DeviceHideIdleSlots, id)
 			delete(s.DeviceVOD, id)
 			delete(s.DevicePlayback, id)
+			delete(s.DeviceSubscriptions, id)
 			return nil
 		})
+		if err == nil {
+			a.forgetDevice(id)
+		}
 	case r.Method == "PUT" && id != "" && r.URL.Path == "/api/devices/"+id+"/adult":
 		var form struct{ IncludeAdult bool }
 		if err = decode(w, r, &form); err != nil {
 			break
 		}
-		err = mutate(func(s *State) error {
+		err = a.store.updateDevices(func(s *State) error {
 			if _, exists := s.Devices[id]; !exists {
 				return errors.New("unknown device")
 			}
@@ -452,7 +451,7 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 			err = errors.New("include idle event slots must be set")
 			break
 		}
-		err = mutate(func(s *State) error {
+		err = a.store.updateDevices(func(s *State) error {
 			if _, exists := s.Devices[id]; !exists {
 				return errors.New("unknown device")
 			}
@@ -476,7 +475,7 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 			err = errors.New("transcoding or timestamp normalization requires ffmpeg and enabled playback")
 			break
 		}
-		err = mutate(func(s *State) error {
+		err = a.store.updateDevices(func(s *State) error {
 			if _, exists := s.Devices[id]; !exists {
 				return errors.New("unknown device")
 			}
@@ -488,7 +487,7 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 		if err = decode(w, r, &form); err != nil {
 			break
 		}
-		err = mutate(func(s *State) error {
+		err = a.store.updateDevices(func(s *State) error {
 			if _, exists := s.Devices[id]; !exists {
 				return errors.New("unknown device")
 			}
@@ -500,12 +499,12 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 			s.DeviceVOD[id] = form
 			return nil
 		})
-	case r.Method == "PUT" && p[1] == "devices" && id != "":
+	case r.Method == "PUT" && len(p) == 3 && p[1] == "devices" && id != "":
 		var form struct{ Categories []string }
 		if err = decode(w, r, &form); err != nil {
 			break
 		}
-		err = mutate(func(s *State) error {
+		err = a.store.updateDevices(func(s *State) error {
 			if _, exists := s.Devices[id]; !exists {
 				return errors.New("unknown device")
 			}
@@ -622,6 +621,8 @@ func (a *App) readAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	s, _ := a.store.snapshot()
 	switch r.URL.Path {
+	case "/api/accounts":
+		textJSON(w, 200, a.accounts(s))
 	case "/api/playback":
 		if engine, ok := a.tuner.(*StreamEngine); ok {
 			textJSON(w, 200, engine.activity())

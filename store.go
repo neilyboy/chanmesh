@@ -131,6 +131,7 @@ type Settings struct {
 }
 
 type State struct {
+	deviceState
 	AdminPasswordHash         *[32]byte
 	Providers                 map[string]*Provider
 	Channels                  []Channel
@@ -146,13 +147,6 @@ type State struct {
 	HiddenIdleSources         map[string]bool
 	Forced                    map[string]int
 	Identities                map[string]int
-	Devices                   map[string][32]byte
-	DeviceNames               map[string]string
-	DeviceProfiles            map[string][]string
-	DeviceAdult               map[string]bool
-	DeviceHideIdleSlots       map[string]bool
-	DeviceVOD                 map[string]vodProfile
-	DevicePlayback            map[string]devicePlayback
 	Settings                  Settings
 	Alerts                    []Alert
 	NextChannel, NextCategory int
@@ -160,25 +154,42 @@ type State struct {
 	CatalogVersion            int
 }
 
+type deviceState struct {
+	Devices             map[string][32]byte
+	DeviceNames         map[string]string
+	DeviceProfiles      map[string][]string
+	DeviceAdult         map[string]bool
+	DeviceHideIdleSlots map[string]bool
+	DeviceVOD           map[string]vodProfile
+	DevicePlayback      map[string]devicePlayback
+	DeviceSubscriptions map[string]deviceSubscription
+}
+
+func newDeviceState() deviceState {
+	return deviceState{
+		Devices: map[string][32]byte{}, DeviceNames: map[string]string{}, DeviceProfiles: map[string][]string{},
+		DeviceVOD: map[string]vodProfile{}, DeviceAdult: map[string]bool{}, DeviceHideIdleSlots: map[string]bool{},
+		DevicePlayback: map[string]devicePlayback{}, DeviceSubscriptions: map[string]deviceSubscription{},
+	}
+}
+
 func newState() *State {
 	return &State{
-		Providers: map[string]*Provider{}, Categories: map[string]*Category{}, Rules: map[string]string{}, RuleLabels: map[string]string{},
-		Forced: map[string]int{}, Identities: map[string]int{}, Devices: map[string][32]byte{}, DeviceNames: map[string]string{}, DeviceProfiles: map[string][]string{},
-		DeviceVOD:           map[string]vodProfile{},
-		DeviceAdult:         map[string]bool{},
-		DeviceHideIdleSlots: map[string]bool{},
-		DevicePlayback:      map[string]devicePlayback{},
-		SourceCategories:    map[string]string{},
-		ChannelCategories:   map[int]string{},
-		ChannelOrder:        map[int]int{},
-		HiddenChannels:      map[int]bool{},
-		HiddenIdleSources:   map[string]bool{},
-		Settings:            Settings{GuideDays: 3}, NextChannel: 1, NextCategory: 1,
+		deviceState: newDeviceState(),
+		Providers:   map[string]*Provider{}, Categories: map[string]*Category{}, Rules: map[string]string{}, RuleLabels: map[string]string{},
+		Forced: map[string]int{}, Identities: map[string]int{},
+		SourceCategories:  map[string]string{},
+		ChannelCategories: map[int]string{},
+		ChannelOrder:      map[int]int{},
+		HiddenChannels:    map[int]bool{},
+		HiddenIdleSources: map[string]bool{},
+		Settings:          Settings{GuideDays: 3}, NextChannel: 1, NextCategory: 1,
 	}
 }
 
 type Store struct {
 	writer  sync.Mutex
+	commit  sync.Mutex
 	mu      sync.RWMutex
 	db      *sql.DB
 	box     cipher.AEAD
@@ -236,15 +247,29 @@ func openStore(dir string) (*Store, error) {
 }
 
 func (s *Store) load() error {
-	if _, err := s.db.Exec("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY CHECK(id=1), payload BLOB NOT NULL)"); err != nil {
+	if _, err := s.db.Exec("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY CHECK(id=1), payload BLOB NOT NULL); CREATE TABLE IF NOT EXISTS device_state (id INTEGER PRIMARY KEY CHECK(id=1), payload BLOB NOT NULL)"); err != nil {
 		return err
 	}
-	var raw []byte
-	err := s.db.QueryRow("SELECT payload FROM state WHERE id=1").Scan(&raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+	if err := s.readPayload(s.db.QueryRow("SELECT payload FROM state WHERE id=1"), s.state); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
 	}
-	if err != nil {
+	devices := newDeviceState()
+	if err := s.readPayload(s.db.QueryRow("SELECT payload FROM device_state WHERE id=1"), &devices); err == nil {
+		s.state.deviceState = devices
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	for _, ch := range s.state.Channels {
+		if ch.IdleSlot != nil && s.state.HiddenChannels[ch.ID] {
+			s.state.setChannelHidden(ch, true)
+		}
+	}
+	return nil
+}
+
+func (s *Store) readPayload(row *sql.Row, target any) error {
+	var raw []byte
+	if err := row.Scan(&raw); err != nil {
 		return err
 	}
 	n := s.box.NonceSize()
@@ -255,15 +280,19 @@ func (s *Store) load() error {
 	if err != nil {
 		return err
 	}
-	if err := json.Unmarshal(value, s.state); err != nil {
-		return err
+	return json.Unmarshal(value, target)
+}
+
+func (s *Store) encrypt(value any) ([]byte, error) {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return nil, err
 	}
-	for _, ch := range s.state.Channels {
-		if ch.IdleSlot != nil && s.state.HiddenChannels[ch.ID] {
-			s.state.setChannelHidden(ch, true)
-		}
+	nonce := make([]byte, s.box.NonceSize())
+	if _, err = rand.Read(nonce); err != nil {
+		return nil, err
 	}
-	return nil
+	return s.box.Seal(nonce, nonce, raw, nil), nil
 }
 
 func (s *Store) update(fn func(*State) error) error {
@@ -282,24 +311,69 @@ func (s *Store) update(fn func(*State) error) error {
 		return err
 	}
 	next.Revision++
-	raw, err = json.Marshal(next)
+	payload, err := s.encrypt(next)
 	if err != nil {
 		return err
 	}
-	nonce := make([]byte, s.box.NonceSize())
-	if _, err = rand.Read(nonce); err != nil {
+	s.commit.Lock()
+	defer s.commit.Unlock()
+	latest, _ := s.snapshot()
+	tx, err := s.db.Begin()
+	if err != nil {
 		return err
 	}
-	payload := s.box.Seal(nonce, nonce, raw, nil)
-	if _, err = s.db.Exec("INSERT INTO state VALUES(1,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload", payload); err != nil {
+	defer tx.Rollback()
+	if _, err = tx.Exec("INSERT INTO state VALUES(1,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload", payload); err != nil {
 		return err
 	}
+	if latest == current {
+		if _, err = tx.Exec("DELETE FROM device_state"); err != nil {
+			return err
+		}
+	} else {
+		next.deviceState, next.Revision = latest.deviceState, latest.Revision+1
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	s.publish(next)
+	return nil
+}
+
+func (s *Store) updateDevices(fn func(*State) error) error {
+	s.commit.Lock()
+	defer s.commit.Unlock()
+	current, _ := s.snapshot()
+	next := *current
+	next.deviceState = newDeviceState()
+	raw, err := json.Marshal(current.deviceState)
+	if err != nil {
+		return err
+	}
+	if err = json.Unmarshal(raw, &next.deviceState); err != nil {
+		return err
+	}
+	if err = fn(&next); err != nil {
+		return err
+	}
+	payload, err := s.encrypt(next.deviceState)
+	if err != nil {
+		return err
+	}
+	if _, err = s.db.Exec("INSERT INTO device_state VALUES(1,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload", payload); err != nil {
+		return err
+	}
+	next.Revision++
+	s.publish(&next)
+	return nil
+}
+
+func (s *Store) publish(next *State) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.state = next
 	close(s.changed)
 	s.changed = make(chan struct{})
-	return nil
 }
 
 func (s *Store) snapshot() (*State, <-chan struct{}) {

@@ -25,16 +25,18 @@ import (
 var assets embed.FS
 
 type App struct {
-	store     *Store
-	scheduler *Scheduler
-	exports   GuideCache
-	admin     [32]byte
-	tuner     Tuner
-	hls       *HLS
-	vod       *vodLibrary
-	logoOnce  sync.Once
-	logoCache *vodImages
-	adminJobs adminJobs
+	store          *Store
+	scheduler      *Scheduler
+	exports        GuideCache
+	admin          [32]byte
+	tuner          Tuner
+	hls            *HLS
+	vod            *vodLibrary
+	logoOnce       sync.Once
+	logoCache      *vodImages
+	adminJobs      adminJobs
+	deviceReceipts deviceReceipts
+	deviceActivity deviceActivity
 }
 
 func main() {

@@ -58,9 +58,9 @@ func (a *App) logos() *vodImages {
 
 func (a *App) logo(w http.ResponseWriter, r *http.Request) {
 	s, _ := a.store.snapshot()
-	user, _, ok := deviceAuth(s, r)
-	if !ok {
-		http.Error(w, "Invalid device credentials", http.StatusUnauthorized)
+	user, _, status := a.authenticateDevice(s, r)
+	if status != "Active" {
+		rejectDevice(w, status)
 		return
 	}
 	id, _ := strconv.Atoi(r.PathValue("id"))
