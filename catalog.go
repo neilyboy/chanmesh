@@ -20,6 +20,7 @@ var event = regexp.MustCompile(`(?i)\b(ppv|pay per view|events?\s+only)\b`)
 var seasonal = regexp.MustCompile(`(?i)\b(christmas|holiday|halloween|playoffs|olympics|world cup|thanksgiving|seasonal)\b`)
 var stationPattern = regexp.MustCompile(`\b[KW][A-Z]{2,3}(?:-TV|-DT)?\b`)
 var localNetwork = regexp.MustCompile(`(?i)\b(abc|nbc|cbs|fox|pbs|cw|ion|telemundo|univision|unimas|estrellatv)\b`)
+var localSubservice = regexp.MustCompile(`\b(pbs kids|create|world|decades|me tv|metv)\b`)
 
 func normal(s string) string { return strings.Join(words.FindAllString(strings.ToLower(s), -1), " ") }
 
@@ -401,7 +402,7 @@ func rebuild(s *State, now time.Time) {
 					c.aliases = append(c.aliases, "local:"+local)
 				}
 				if near := homeMarket(s.Settings); near != "" && sourceInMarket(source, c.callsign, near) {
-					if network := affiliateNetwork(source, c.callsign); network != "" {
+					if network := affiliateNetwork(source, c.callsign); network != "" && !localSubservice.MatchString(normal(source.Name)) {
 						c.aliases = append(c.aliases, "home-network:"+near+":"+network)
 					}
 				}

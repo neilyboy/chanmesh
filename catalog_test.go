@@ -88,6 +88,19 @@ func TestLocalLineupUsesHomeMarketAndNationalNetworks(t *testing.T) {
 	}
 }
 
+func TestLocalNetworkDoesNotMergeSubservice(t *testing.T) {
+	s := newState()
+	s.Settings.Market = "Peoria–Bloomington"
+	s.Providers["p"] = &Provider{ID: "p", Enabled: true, Streams: []Source{
+		{ID: "main", Provider: "p", Name: "PBS WTVP", Group: "US Locals"},
+		{ID: "kids", Provider: "p", Name: "IL | Peoria | PBS Kids", Group: "US Locals"},
+	}}
+	rebuild(s, time.Now())
+	if len(s.Channels) != 2 {
+		t.Fatalf("PBS Kids merged into local PBS: %+v", s.Channels)
+	}
+}
+
 func TestPrivateCatalog(t *testing.T) {
 	dir := os.Getenv("CHANMESH_PRIVATE_SAMPLE")
 	if dir == "" {
