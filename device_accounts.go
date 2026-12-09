@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 type deviceCredentials struct {
@@ -33,13 +34,26 @@ type deviceReceipts struct {
 	items map[string]deviceReceipt
 }
 
+func validateDevicePassword(password string) error {
+	if password != "" && (utf8.RuneCountInString(password) < 8 || len(password) > 256) {
+		return errors.New("Enter a password of at least 8 characters and at most 256 bytes, or leave it blank to generate one.")
+	}
+	return nil
+}
+
 func (a *App) createDevice(f createDeviceForm) (deviceCredentials, error) {
 	f.Name = strings.TrimSpace(f.Name)
 	if !deviceName.MatchString(f.Username) || f.Username == "admin" || f.Name == "" {
 		return deviceCredentials{}, errors.New("enter a device label and a unique username (letters, digits, dash, underscore)")
 	}
-	if len(f.Password) > 256 || len(f.RequestID) > 64 || f.MaxStreams < 0 || f.MaxStreams > 100 {
-		return deviceCredentials{}, errors.New("enter a password of up to 256 bytes and a stream limit between 0 and 100")
+	if err := validateDevicePassword(f.Password); err != nil {
+		return deviceCredentials{}, err
+	}
+	if len(f.RequestID) > 64 {
+		return deviceCredentials{}, errors.New("invalid request ID")
+	}
+	if f.MaxStreams < 0 || f.MaxStreams > 100 {
+		return deviceCredentials{}, errors.New("enter a stream limit between 0 and 100")
 	}
 	now := time.Now().UTC()
 	if !validSubscriptionMonths(f.Months) || f.Months != 0 && f.Expiry != "" {
@@ -159,8 +173,8 @@ func (a *App) changeDeviceSubscription(r *http.Request, w http.ResponseWriter, u
 				return err
 			}
 		case "reset-password":
-			if len(form.Password) > 256 {
-				return errors.New("enter a password of up to 256 bytes")
+			if err := validateDevicePassword(form.Password); err != nil {
+				return err
 			}
 			if form.Password == "" {
 				form.Password = randomID(18)

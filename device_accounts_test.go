@@ -117,6 +117,15 @@ func TestDeviceCreateIdempotencySubscriptionsAndPersistence(t *testing.T) {
 		t.Fatal("idempotent creation did not return the original custom credentials")
 	}
 	call("POST", "/api/devices", `{"Name":"Duplicate","Username":"fixture"}`, 400)
+	for _, attempt := range []struct{ path, body string }{
+		{"/api/devices", `{"Name":"Short","Username":"short","Password":"x"}`},
+		{"/api/devices/fixture/reset-password", `{"Password":"😀😀"}`},
+	} {
+		w := call("POST", attempt.path, attempt.body, 400)
+		if !strings.Contains(w.Body.String(), "at least 8 characters") {
+			t.Fatalf("%s gave no actionable password error: %s", attempt.path, w.Body)
+		}
+	}
 	generated := call("POST", "/api/devices", `{"Name":"Automatic","Username":"auto","RequestID":"create2"}`, 200)
 	if credentials := decodeVODFixture[deviceCredentials](t, generated.Body.Bytes()); len(credentials.Password) != 36 {
 		t.Fatal("blank password did not use the generator")
@@ -143,6 +152,9 @@ func TestDeviceCreateIdempotencySubscriptionsAndPersistence(t *testing.T) {
 	call("PUT", "/api/devices/fixture/subscription", `{"Suspended":true,"Notes":"paused"}`, 200)
 	call("GET", "/output/m3u"+base, "", 403)
 	call("POST", "/api/devices/fixture/reset-password", `{"Password":"new-fixture"}`, 200)
+	if credentials := decodeVODFixture[deviceCredentials](t, call("POST", "/api/devices/fixture/reset-password", `{}`, 200).Body.Bytes()); len(credentials.Password) != 36 {
+		t.Fatal("blank reset password did not use the generator")
+	}
 	call("GET", "/output/m3u"+base, "", 401)
 	if err := store.db.Close(); err != nil {
 		t.Fatal(err)

@@ -642,6 +642,10 @@ const subscriptionFields=(fd:FormData)=>({Start:String(fd.get('Start')||''),Expi
 const durationFields=(fd:FormData)=>({Months:Number(fd.get('Months'))||0,Expiry:String(fd.get('Expiry')||'')})
 const newDeviceRequestID=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('')
 
+function DevicePassword() {
+  return <label>Password (optional)<input name="Password" type="password" autoComplete="new-password" placeholder="Generate automatically"/><small>At least 8 characters, or leave blank to generate one.</small></label>
+}
+
 function DeviceCredentials({base,secret,dismiss}:{base:string;secret:Secret;dismiss:()=>void}) {
   const [copied,setCopied]=useState('')
   const query=new URLSearchParams(secret).toString()
@@ -690,7 +694,7 @@ function Devices({data,run}:View) {
       }} onSaved={credentials=>{saved(credentials);createRequest.current={body:'',id:''};resetCreate(v=>v+1)}}>
         <div className="form-grid"><label>Device label<input name="Name" required placeholder="Living Room"/></label>
           <label>Username<input name="Username" pattern="[a-zA-Z0-9_\-]{1,40}" required placeholder="living-room"/></label>
-          <label>Password (optional)<input name="Password" type="password" autoComplete="new-password" placeholder="Generate automatically"/></label>
+          <DevicePassword/>
           <label>Maximum concurrent streams (0 = unlimited)<input name="MaxStreams" type="number" min={0} max={100} required defaultValue={0}/></label>
           <label>Start date (optional)<input name="Start" type="date"/></label><SubscriptionLength key={createVersion}/>
           <label>Notes (optional)<textarea name="Notes" maxLength={4096}/></label>
@@ -719,7 +723,7 @@ function Devices({data,run}:View) {
               <label>Notes<textarea name="Notes" maxLength={4096} defaultValue={account.Notes}/></label><label className="check"><input type="checkbox" name="Suspended" defaultChecked={account.Suspended}/> Suspend account</label></div>
           </DeviceForm>
           <DeviceForm path={'devices/'+d.Username+'/extend'} method="POST" label="Extend subscription" makeBody={durationFields} onSaved={saved}><SubscriptionLength/></DeviceForm>
-          <div className="toolbar"><DeviceForm path={'devices/'+d.Username+'/reset-password'} method="POST" label="Reset password" makeBody={()=>({})} onSaved={saved}/>
+          <div className="toolbar"><DeviceForm path={'devices/'+d.Username+'/reset-password'} method="POST" label="Reset password" reset makeBody={fd=>({Password:String(fd.get('Password'))})} onSaved={saved}><DevicePassword/></DeviceForm>
             <DeviceForm path={'devices/'+d.Username+'/kick'} method="POST" label="Kick streams" makeBody={()=>({})} onSaved={saved}/></div>
         </details>)}
         <details><summary>Playback · {d.Playback.Quality||'Auto'} · {d.Playback.MaxStreams||'Unlimited'}</summary>
