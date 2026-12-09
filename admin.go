@@ -18,6 +18,8 @@ type providerForm struct {
 }
 
 type providerView struct {
+	AccountStatus                                                                        string
+	AccountTrial                                                                         bool
 	ID, Name, Kind, Origin, Error, GuideError                                            string
 	Enabled, HasEPG                                                                      bool
 	MaxConnections, Priority, RefreshMinutes, Active, AccountMax, Streams, GuideChannels int
@@ -30,7 +32,7 @@ func publicProvider(p *Provider) providerView {
 	if u, e := webURL(p.URL); e == nil {
 		origin = u.Hostname()
 	}
-	return providerView{p.ID, p.Name, p.Kind, origin, p.Error, p.GuideError, p.Enabled, p.EPG != "", p.MaxConnections, p.Priority, p.RefreshMinutes, p.Active, p.AccountMax, len(p.Streams), len(p.Guide), p.Expiry, p.LastAttempt, p.LastSuccess, p.Next}
+	return providerView{p.AccountStatus, p.AccountTrial, p.ID, p.Name, p.Kind, origin, p.Error, p.GuideError, p.Enabled, p.EPG != "", p.MaxConnections, p.Priority, p.RefreshMinutes, p.Active, p.AccountMax, len(p.Streams), len(p.Guide), p.Expiry, p.LastAttempt, p.LastSuccess, p.Next}
 }
 
 type sourceView struct{ ID, Provider, Name, Group, TVG string }
@@ -358,14 +360,14 @@ func updateProvider(previous *Provider, id string, form providerForm) (*Provider
 	if form.RefreshMinutes == 0 {
 		form.RefreshMinutes = 60
 	}
-	if form.MaxConnections == 0 {
-		form.MaxConnections = 1
-	}
-	if form.RefreshMinutes < 30 || form.RefreshMinutes > 1440 || form.MaxConnections < 1 || form.MaxConnections > 100 || form.Priority > 100 || form.Priority < 0 {
-		return nil, errors.New("refresh 30–1440 min, max connections 1–100, priority 0–100")
+	if form.RefreshMinutes < 30 || form.RefreshMinutes > 1440 || form.MaxConnections < 0 || form.MaxConnections > 100 || form.Priority > 100 || form.Priority < 0 {
+		return nil, errors.New("refresh 30–1440 min, max connections blank or 1–100, priority 0–100")
 	}
 	p.MaxConnections, p.Priority, p.RefreshMinutes = form.MaxConnections, form.Priority, form.RefreshMinutes
 	if previous != nil && (p.URL != previous.URL || p.Kind != previous.Kind || p.Username != previous.Username || p.Password != previous.Password || p.EPG != previous.EPG) {
+		if p.URL != previous.URL || p.Kind != previous.Kind || p.Username != previous.Username || p.Password != previous.Password {
+			p.AccountStatus, p.AccountTrial, p.Expiry, p.Active, p.AccountMax = "", false, 0, 0, 0
+		}
 		p.LastGuideAttempt = time.Time{}
 		p.Guide, p.Streams = nil, nil
 		p.Error, p.GuideError = "", ""

@@ -269,11 +269,11 @@ func (e *StreamEngine) reserve(original Channel, tried map[string]bool) (Source,
 		if provider == nil || !provider.Enabled || tried[source.ID] || now.Before(e.health[source.ID].RetryAt) {
 			continue
 		}
-		limit := max(1, provider.MaxConnections)
-		if provider.AccountMax > 0 {
-			limit = min(limit, provider.AccountMax)
+		limit := provider.MaxConnections
+		if provider.AccountMax > 0 && (limit == 0 || limit > provider.AccountMax) {
+			limit = provider.AccountMax
 		}
-		if e.inUse[source.Provider] >= limit {
+		if e.inUse[source.Provider] >= max(1, limit) {
 			continue
 		}
 		if _, err := webURL(source.URL); err != nil {

@@ -183,6 +183,20 @@ func TestGuideExtensionKeepsActiveBroadcast(t *testing.T) {
 	}
 }
 
+func TestAutomaticProviderConnectionBudget(t *testing.T) {
+	for _, tc := range []struct{ configured, reported, want int }{{0, 3, 3}, {2, 3, 2}, {5, 3, 3}, {0, 0, 1}} {
+		_, engine := streamFixtureApp(context.Background(), "http://provider.test/live", "")
+		s := engine.state()
+		s.Providers["p"].MaxConnections, s.Providers["p"].AccountMax = tc.configured, tc.reported
+		for i := 0; i <= tc.want; i++ {
+			_, ok := engine.reserve(s.Channels[1], nil)
+			if ok != (i < tc.want) {
+				t.Fatalf("configured %d, reported %d: reservation %d, accepted=%t", tc.configured, tc.reported, i+1, ok)
+			}
+		}
+	}
+}
+
 func TestSharedStreamBudgetAndFailover(t *testing.T) {
 	raw := generatedTS(t)
 	for _, scenario := range []struct {

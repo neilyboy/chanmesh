@@ -97,6 +97,62 @@ func TestAdminPasswordChangeSurvivesRestart(t *testing.T) {
 	verify()
 }
 
+func TestXtreamAccountMetadataAndAlerts(t *testing.T) {
+	for _, status := range []string{"Active", "Expired", "Disabled"} {
+		t.Run(status, func(t *testing.T) {
+			var accountCalls atomic.Int32
+			now := time.Now()
+			expiry := now.Add(30 * 24 * time.Hour).Unix()
+			if status == "Expired" {
+				expiry = now.Add(-time.Hour).Unix()
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Query().Get("action") {
+				case "":
+					accountCalls.Add(1)
+					fmt.Fprintf(w, `{"user_info":{"auth":1,"status":%q,"exp_date":%d,"active_cons":"1","max_connections":"3","is_trial":"1"}}`, status, expiry)
+				default:
+					io.WriteString(w, "[]")
+				}
+			}))
+			defer server.Close()
+			store, err := openStore(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.db.Close()
+			p, err := updateProvider(nil, "fixture", providerForm{Name: "Fixture", Kind: "xtream", URL: server.URL, Username: "fixture", Password: "fixture", Enabled: true})
+			if err != nil || p.MaxConnections != 0 {
+				t.Fatalf("blank limit did not enable automatic mode: %v", err)
+			}
+			if err := store.update(func(s *State) error { s.Providers[p.ID] = p; return nil }); err != nil {
+				t.Fatal(err)
+			}
+			scheduler := &Scheduler{store: store, fetcher: newFetcher()}
+			if err := scheduler.refresh(context.Background(), p.ID, true); (err == nil) != (status == "Active") {
+				t.Fatalf("unexpected refresh result: %v", err)
+			}
+			s, _ := store.snapshot()
+			view := publicProvider(s.Providers[p.ID])
+			if accountCalls.Load() != 1 || view.AccountMax != 3 || view.Active != 1 || view.Expiry != expiry || view.AccountStatus != status || !view.AccountTrial {
+				t.Fatalf("account metadata missing: calls=%d, view=%+v", accountCalls.Load(), view)
+			}
+			if status != "Active" {
+				want := "Fixture subscription has expired"
+				if status == "Disabled" {
+					want = "Fixture subscription is disabled"
+				}
+				for _, alert := range s.Alerts {
+					if alert.Text == want {
+						return
+					}
+				}
+				t.Fatalf("missing alert %q", want)
+			}
+		})
+	}
+}
+
 func TestProviderToDevice(t *testing.T) {
 	dir := t.TempDir()
 	store, err := openStore(dir)

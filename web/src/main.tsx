@@ -4,7 +4,7 @@ import type { FormEvent, ReactNode } from 'react'
 import { Activity, ArrowRight, Bell, Boxes, ChevronLeft, ChevronRight, CircleCheck, Globe2, Layers, ListFilter, Monitor, Plus, RadioTower, RefreshCw, Search, Server, Settings2, ShieldCheck, Split, Tv, X } from 'lucide-react'
 import './style.css'
 
-type Provider = {ID:string;Name:string;Kind:string;Origin:string;Enabled:boolean;HasEPG:boolean;Error:string;GuideError:string;Priority:number;RefreshMinutes:number;MaxConnections:number;Streams:number;GuideChannels:number;Active:number;AccountMax:number;Expiry:number;LastSuccess:string;Next:string}
+type Provider = {ID:string;Name:string;Kind:string;Origin:string;Enabled:boolean;HasEPG:boolean;Error:string;GuideError:string;Priority:number;RefreshMinutes:number;MaxConnections:number;Streams:number;GuideChannels:number;Active:number;AccountMax:number;AccountStatus:string;AccountTrial:boolean;Expiry:number;LastSuccess:string;Next:string}
 type Category = {Key:string;Name:string;Override:string;Number:number;Order:number;Hidden:boolean;Dynamic:boolean;FirstSeen:string;LastSeen:string}
 type Source = {ID:string;Provider:string;Name:string;Group:string;TVG:string}
 type Channel = {ID:number;Name:string;Sources:Source[];Categories:string[];Programmes:number}
@@ -175,7 +175,7 @@ function Providers({data,run}:View) {
           <Field label="Xtream password"><input type="password" name="Password" autoComplete="new-password"/></Field>
           <Field label="Refresh interval (minutes)"><input type="number" name="RefreshMinutes" min="30" max="1440" defaultValue={edit?.RefreshMinutes||60}/></Field>
           <Field label="Priority" hint="Higher values rank this provider first."><input type="number" name="Priority" min="0" max="100" defaultValue={edit?.Priority||0}/></Field>
-          <Field label="Max connections"><input type="number" name="MaxConnections" min="1" max="100" defaultValue={edit?.MaxConnections||1}/></Field>
+          <Field label="Max connections override" hint="Blank uses the provider’s limit, or one if unknown."><input type="number" name="MaxConnections" min="1" max="100" defaultValue={edit?.MaxConnections||''}/></Field>
         </div>
         <label className="check"><input type="checkbox" name="Enabled" defaultChecked={edit?.Enabled??true}/> Enabled</label>
         {edit?.HasEPG&&<label className="check"><input type="checkbox" name="ClearEPG"/> Remove custom guide URL</label>}
@@ -187,7 +187,7 @@ function Providers({data,run}:View) {
         <span className="tile-icon"><Server size={17}/></span>
         <div className="grow"><b>{p.Name}</b><small>{p.Kind.toUpperCase()} · {p.Origin} · {fmt.format(p.Streams)} sources · {fmt.format(p.GuideChannels)} guide IDs</small>
           <small>Last successful: {stamp(p.LastSuccess)} · Next: {p.Enabled?stamp(p.Next):'Paused'}</small>
-          {p.Kind==='xtream'&&<small>Account {p.Active}/{p.AccountMax||'—'} active · Expires {p.Expiry?new Date(p.Expiry*1000).toLocaleDateString():'—'}</small>}
+          {p.Kind==='xtream'&&<small>{p.AccountStatus||'Status unknown'}{p.AccountTrial?' (trial)':''} · {p.Active}/{p.AccountMax||'—'} active · Expires {p.Expiry?new Date(p.Expiry*1000).toLocaleDateString():'—'}</small>}
           {(p.Error||p.GuideError)&&<small className="warn">{[p.Error,p.GuideError].filter(Boolean).join(' · ')}</small>}
         </div>
         <Health p={p}/>

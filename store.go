@@ -36,6 +36,8 @@ type Provider struct {
 	Expiry           int64
 	Active           int
 	AccountMax       int
+	AccountStatus    string
+	AccountTrial     bool
 	LastGuideAttempt time.Time
 	GuideError       string
 	Streams          []Source

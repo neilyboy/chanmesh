@@ -178,18 +178,21 @@ func (f *Fetcher) xtream(ctx context.Context, p *Provider) ([]Source, error) {
 			Expiry xtText `json:"exp_date"`
 			Active xtText `json:"active_cons"`
 			Max    xtText `json:"max_connections"`
+			Trial  xtText `json:"is_trial"`
 		} `json:"user_info"`
 	}
 	if err := read("", &account); err != nil {
 		return nil, err
 	}
+	p.Expiry, p.Active, p.AccountMax = account.User.Expiry.number(), max(0, int(account.User.Active.number())), max(0, int(account.User.Max.number()))
+	p.AccountStatus = strings.TrimSpace(account.User.Status)
+	p.AccountTrial = account.User.Trial == "1" || account.User.Trial == "true"
 	if account.User.Auth != "1" {
 		return nil, errors.New("Xtream account rejected")
 	}
-	if account.User.Status != "" && !strings.EqualFold(account.User.Status, "active") {
+	if p.AccountStatus != "" && !strings.EqualFold(p.AccountStatus, "active") {
 		return nil, errors.New("Xtream account is not active")
 	}
-	p.Expiry, p.Active, p.AccountMax = account.User.Expiry.number(), int(account.User.Active.number()), int(account.User.Max.number())
 	var categories []struct {
 		ID   xtText `json:"category_id"`
 		Name string `json:"category_name"`
@@ -223,6 +226,16 @@ func (f *Fetcher) xtream(ctx context.Context, p *Provider) ([]Source, error) {
 		out = append(out, Source{ID: p.ID + ":" + string(s.ID), Provider: p.ID, Name: s.Name, Group: names[s.Category], TVG: s.TVG, URL: u.String(), Logo: s.Logo})
 	}
 	return out, nil
+}
+
+func accountAlert(p *Provider, now time.Time) string {
+	if strings.EqualFold(p.AccountStatus, "expired") || p.Expiry > 0 && p.Expiry <= now.Unix() {
+		return " subscription has expired"
+	}
+	if strings.EqualFold(p.AccountStatus, "disabled") || strings.EqualFold(p.AccountStatus, "banned") {
+		return " subscription is disabled"
+	}
+	return ""
 }
 
 var m3uAttribute = regexp.MustCompile(`([\w-]+)\s*=\s*"([^"]*)"`)
@@ -596,6 +609,9 @@ func (s *Scheduler) refresh(ctx context.Context, id string, manual bool) error {
 		}
 		if before.GuideError != next.GuideError && next.GuideError != "" {
 			state.alert(now, next.Name+" guide: "+next.GuideError)
+		}
+		if alert := accountAlert(&next, now); alert != "" && alert != accountAlert(before, before.LastAttempt) {
+			state.alert(now, next.Name+alert)
 		}
 		if next.Expiry > now.Unix() && next.Expiry < now.Add(7*24*time.Hour).Unix() && (before.Expiry != next.Expiry || before.LastAttempt.Before(time.Unix(next.Expiry, 0).Add(-7*24*time.Hour))) {
 			state.alert(now, next.Name+" expires within seven days")
