@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"mime"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -11,6 +12,8 @@ import (
 
 func (a *App) vodPlayback(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "sandbox")
 	s, _ := a.store.snapshot()
 	user, _, ok := deviceAuth(s, r)
 	if !ok {
@@ -121,8 +124,10 @@ func (e *StreamEngine) serveVOD(w http.ResponseWriter, r *http.Request, p *Provi
 	if value := req.Header.Get("Range"); value != "" && value != "bytes=0-" && resp.StatusCode != http.StatusPartialContent {
 		return false
 	}
-	media := strings.ToLower(resp.Header.Get("Content-Type"))
-	if strings.HasPrefix(media, "text/") || strings.Contains(media, "json") || strings.Contains(media, "mpegurl") {
+	media, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if err != nil || strings.Contains(media, "mpegurl") || strings.Contains(media, "xml") ||
+		(!strings.HasPrefix(media, "video/") && !strings.HasPrefix(media, "audio/") &&
+			media != "application/octet-stream" && media != "application/mp4") {
 		return false
 	}
 	buf := make([]byte, 32*1024)
