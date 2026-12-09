@@ -259,6 +259,17 @@ func applyHiddenSourceAction(s *State, id, action, category string, target int) 
 	if found == nil {
 		return errors.New("source not found on an enabled provider")
 	}
+	ruleKey := "source:" + id
+	restore := func(rule lineupRule) error {
+		if err := saveLineupRule(s, rule); err != nil {
+			return err
+		}
+		if s.Rules[ruleKey] == "drop" {
+			delete(s.Rules, ruleKey)
+			delete(s.RuleLabels, ruleKey)
+		}
+		return nil
+	}
 	switch action {
 	case "keep", "category":
 		rule := lineupRule{Kind: "name", Pattern: found.Name, Decision: "keep", Category: category}
@@ -273,7 +284,7 @@ func applyHiddenSourceAction(s *State, id, action, category string, target int) 
 		if action == "category" && category == "" {
 			return errors.New("choose a category")
 		}
-		return saveLineupRule(s, rule)
+		return restore(rule)
 	case "merge":
 		ch := findChannel(s, target)
 		if ch == nil || ch.Event != nil || ch.UntimedMatchup != "" || ch.IdleSlot != nil || taxonomy(*found, s.Settings)[0].key == "events" ||
@@ -285,7 +296,7 @@ func applyHiddenSourceAction(s *State, id, action, category string, target int) 
 		}
 		_, decisions := liveSourceDecisions(s, s.Providers[found.Provider], prepareLineupRules(s.LineupRules))
 		if decisions[id].action != "keep" {
-			if err := saveLineupRule(s, lineupRule{Kind: "name", Pattern: found.Name, Decision: "keep"}); err != nil {
+			if err := restore(lineupRule{Kind: "name", Pattern: found.Name, Decision: "keep"}); err != nil {
 				return err
 			}
 		}

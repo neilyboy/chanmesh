@@ -104,6 +104,55 @@ func TestHiddenExplorerAndSourceActions(t *testing.T) {
 	}
 }
 
+func TestHiddenActionsRestoreSourceDroppedInReview(t *testing.T) {
+	for _, action := range []string{"keep", "category", "merge"} {
+		t.Run(action, func(t *testing.T) {
+			now := time.Now()
+			s := newState()
+			s.Providers["p"] = &Provider{ID: "p", Name: "Fixture", Enabled: true, Streams: []Source{
+				{ID: "reviewed", Provider: "p", Name: "Meridian Channel", Group: "US |"},
+				{ID: "anchor", Provider: "p", Name: "Anchor Channel", Group: "US News"},
+			}}
+			rebuild(s, now)
+			review := "unsorted:" + providerGroupID("p", "US |")
+			if err := applyLiveReviewSource(s, reviewSourceAction{Review: review, Source: "reviewed", Action: "drop"}); err != nil {
+				t.Fatal(err)
+			}
+			rebuild(s, now)
+			r := httptest.NewRequest("GET", "/api/hidden?q=meridian", nil)
+			rows, err := hiddenSources(s, r, now)
+			if err != nil || len(rows) != 1 || rows[0].ID != "reviewed" {
+				t.Fatalf("review Hide did not put the source in Hidden: %v %v", rows, err)
+			}
+			target := s.Identities["source:anchor"]
+			category := ""
+			if action == "category" {
+				category = "news"
+			}
+			if err := applyHiddenSourceAction(s, "reviewed", action, category, target); err != nil {
+				t.Fatal(err)
+			}
+			rebuild(s, now)
+			rows, err = hiddenSources(s, r, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if action == "merge" {
+				if len(rows) != 1 || rows[0].Reason != "backup" || rows[0].Channel != target {
+					t.Fatalf("source was not restored as a backup: %+v", rows)
+				}
+			} else if len(rows) != 0 {
+				t.Fatalf("restored source still in Hidden: %+v", rows)
+			} else if action == "category" {
+				ch := findChannel(s, s.Identities["source:reviewed"])
+				if ch == nil || ch.Categories[0] != category {
+					t.Fatalf("source not assigned to %s: %+v", category, ch)
+				}
+			}
+		})
+	}
+}
+
 func TestLineupRulesSurviveProviderReplacement(t *testing.T) {
 	s := newState()
 	s.Categories["news"] = &Category{Key: "news", Name: "News", Number: 99, Order: 25}
