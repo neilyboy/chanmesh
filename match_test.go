@@ -82,6 +82,26 @@ func TestEventTitlePrefixKeepsDistinctEventsSeparate(t *testing.T) {
 	}
 }
 
+func TestMergedEventPrefersGuideOverEstimatedEnd(t *testing.T) {
+	start := time.Date(2026, 6, 2, 14, 0, 0, 0, time.UTC)
+	stop := start.Add(5 * time.Hour)
+	s := newState()
+	s.Providers["a"] = &Provider{ID: "a", Enabled: true, Priority: 10, Streams: []Source{
+		{ID: "a1", Provider: "a", Group: "UK | PPV", Name: "Fictional Awards (2026-06-02 14:00 UTC)"},
+	}}
+	s.Providers["b"] = &Provider{ID: "b", Enabled: true, Streams: []Source{
+		{ID: "b1", Provider: "b", Group: "UK | PPV", Name: "PPV 12", TVG: "slot12"},
+	}, Guide: map[string][]Programme{"slot12": {{Title: "Fictional Awards", Start: start, Stop: stop}}}}
+	rebuild(s, start)
+	got := newLineup(s, nil, start.Add(4*time.Hour)).channels()
+	if len(got) != 1 || len(got[0].Sources) != 2 || got[0].Sources[0].ID != "a1" || len(got[0].Guide) != 1 || !got[0].Guide[0].Stop.Equal(stop) {
+		t.Fatalf("expected the preferred source and authoritative event time, got %+v", got)
+	}
+	if got := newLineup(s, nil, stop).channels(); len(got) != 0 {
+		t.Fatal("ended event still listed")
+	}
+}
+
 func TestScheduledEventLineup(t *testing.T) {
 	now := time.Date(2026, 6, 2, 14, 0, 0, 0, time.UTC)
 	s := newState()

@@ -270,6 +270,7 @@ func guideKeys(guide []Programme, now time.Time) []string {
 }
 
 type candidate struct {
+	eventFromGuide         bool
 	schedule               []Programme
 	event                  Programme
 	numbered               bool
@@ -350,7 +351,7 @@ func rebuild(s *State, now time.Time) {
 				c.aliases = append(c.aliases, fmt.Sprintf("forced:%d", c.forced))
 			}
 			if isEventSource {
-				c.event, c.schedule = scheduledEvent(source, guide, now)
+				c.event, c.schedule, c.eventFromGuide = scheduledEvent(source, guide, now)
 				c.numbered = c.event.Start.IsZero() && len(c.schedule) == 0 && numberedEvent.MatchString(strings.TrimSpace(source.Name)) && !matchup.MatchString(source.Name)
 				c.callsign, c.geo, c.variant = "", "", ""
 				if !c.event.Start.IsZero() {
@@ -506,6 +507,7 @@ func rebuild(s *State, now time.Time) {
 			name = members[0].source.Name
 		}
 		channel := Channel{ID: id, Name: name}
+		eventFromGuide := false
 		categories := map[string]bool{}
 		future := 0
 		for _, c := range members {
@@ -520,9 +522,10 @@ func rebuild(s *State, now time.Time) {
 			if len(channel.EventSchedule) == 0 {
 				channel.EventSchedule = c.schedule
 			}
-			if !c.event.Start.IsZero() && channel.Event == nil {
+			if !c.event.Start.IsZero() && (channel.Event == nil || c.eventFromGuide && !eventFromGuide && eventKey(c.event) == eventKey(*channel.Event)) {
 				event := c.event
 				channel.Event = &event
+				eventFromGuide = c.eventFromGuide
 			}
 			coverage := 0
 			for _, programme := range c.guide {
