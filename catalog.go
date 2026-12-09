@@ -456,6 +456,29 @@ func rebuild(s *State, now time.Time) {
 			list = append(list, c.withForcedAlias())
 		}
 	}
+	matchupKeys := map[string]string{}
+	for _, c := range list {
+		if c.untimedMatchup == "" {
+			continue
+		}
+		base := untimedMatchupKey(c.untimedMatchup, "")
+		if key := c.aliases[0]; key != base {
+			if old, ok := matchupKeys[base+c.variant]; !ok || old == key {
+				matchupKeys[base+c.variant] = key
+			} else {
+				matchupKeys[base+c.variant] = ""
+			}
+		}
+	}
+	for i := range list {
+		c := &list[i]
+		if c.untimedMatchup != "" {
+			base := untimedMatchupKey(c.untimedMatchup, "")
+			if key := matchupKeys[base+c.variant]; key != "" && c.aliases[0] == base {
+				c.aliases[0] = key
+			}
+		}
+	}
 	for i, id := range legacyAssignments {
 		events := eventsByAssignment[id]
 		apply := len(events) == 0

@@ -121,7 +121,30 @@ func eventKey(p Programme) string {
 	return "event:" + p.Start.UTC().Format("2006-01-02T15:04") + ":" + eventTitleKey(p.Title)
 }
 
+var advertisedClock = regexp.MustCompile(`(?i)\b(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?\b`)
+
+func matchupKickoff(name string) string {
+	parts := advertisedClock.FindStringSubmatch(name)
+	if parts == nil {
+		return ""
+	}
+	at, err := eventTime("2000-01-01", append(parts[1:], ""))
+	if err != nil {
+		return ""
+	}
+	return at.Format("15:04")
+}
+
+func untimedMatchupKey(title, clock string) string {
+	key := "event:untimed:" + eventTitleKey(title)
+	if clock != "" {
+		key += ":" + clock
+	}
+	return key
+}
+
 func untimedMatchup(name string) (title, key string) {
+	clock := matchupKickoff(name)
 	name = regionPrefix.ReplaceAllString(name, "")
 	if prefix, rest, ok := strings.Cut(name, " - "); ok && schoolEventPrefix.MatchString(prefix) &&
 		!strings.Contains(prefix, "|") && !strings.Contains(prefix, ": ") && !matchup.MatchString(prefix) {
@@ -140,7 +163,7 @@ func untimedMatchup(name string) (title, key string) {
 		sides[i] = side
 	}
 	title = strings.Join(sides, " vs ")
-	return title, "event:untimed:" + eventTitleKey(title)
+	return title, untimedMatchupKey(title, clock)
 }
 
 func eventTime(date string, clock []string) (time.Time, error) {
