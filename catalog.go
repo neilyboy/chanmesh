@@ -340,15 +340,12 @@ func rebuild(s *State, now time.Time) {
 			}
 		}
 		for _, source := range p.Streams {
-			if decisions[source.ID] != "keep" {
+			if decisions[source.ID] != "keep" || emptyEvent.MatchString(source.Name) {
 				continue
 			}
 			guide := p.Guide[strings.ToLower(strings.TrimSpace(source.TVG))]
 			always := alwaysOn(source)
 			isEventSource := isEvent(source) && !always
-			if isEventSource && len(guide) == 0 && emptyEvent.MatchString(source.Name) {
-				continue
-			}
 			c := candidate{source: source, guide: guide, variant: strings.ReplaceAll(strings.ToLower(shift.FindString(source.Name)), " ", ""), callsign: station(source.Name), forced: s.Forced[source.ID], geo: region(source)}
 			if always {
 				c.variant = "247:" + c.variant

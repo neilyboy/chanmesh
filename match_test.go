@@ -22,6 +22,20 @@ func TestAdultFeedsDoNotEnterDeviceLineup(t *testing.T) {
 	}
 }
 
+func TestExplicitlyIdleSourcesAreDroppedRegardlessOfGroupOrGuide(t *testing.T) {
+	now := time.Date(2026, 6, 2, 14, 0, 0, 0, time.UTC)
+	s := newState()
+	s.Providers["a"] = &Provider{ID: "a", Enabled: true, Streams: []Source{
+		{ID: "a1", Provider: "a", Group: "UK | DAZN", Name: "DAZN 01: Off Air"},
+		{ID: "a2", Provider: "a", Group: "UK | Sports", Name: "Feed 4 - Placeholder", TVG: "feed4"},
+		{ID: "a3", Provider: "a", Group: "UK | DAZN", Name: "DAZN 2"},
+	}, Guide: map[string][]Programme{"feed4": {{Title: "Cycling roundup", Start: now, Stop: now.Add(time.Hour)}}}}
+	rebuild(s, now)
+	if len(s.Channels) != 1 || s.Channels[0].Name != "DAZN 2" {
+		t.Fatalf("explicit placeholders should not reach the catalog: %+v", s.Channels)
+	}
+}
+
 func TestSportsBrandAloneDoesNotCreateAnEvent(t *testing.T) {
 	now := time.Date(2026, 6, 2, 14, 0, 0, 0, time.UTC)
 	s := newState()
