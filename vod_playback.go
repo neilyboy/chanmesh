@@ -171,6 +171,13 @@ func (e *StreamEngine) serveVOD(w http.ResponseWriter, r *http.Request, p *Provi
 		return false
 	}
 	defer resp.Body.Close()
+	if req.Header.Get("Range") != "" && resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+		if value := resp.Header.Get("Content-Range"); value != "" {
+			w.Header().Set("Content-Range", value)
+		}
+		w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+		return true
+	}
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
 		return false
 	}
