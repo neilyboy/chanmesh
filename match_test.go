@@ -201,6 +201,18 @@ func TestSavedSlotMergeOverridesEventKeys(t *testing.T) {
 			if len(got) != 2 || merged == nil || len(merged.Sources) != 2 || !l.playable(*merged) {
 				t.Fatalf("expected one manually merged live event and its upcoming successor, got %+v", got)
 			}
+			if s.Forced["a1"] != 0 || s.Forced[merged.Sources[0].ID] != 42 {
+				t.Fatal("slot assignment was not pinned to the merged occurrence")
+			}
+			// Simulate upgrading a catalog that still stores the legacy source-wide assignment.
+			delete(s.Forced, merged.Sources[0].ID)
+			s.Forced["a1"] = 42
+			rebuild(s, next)
+			successor := findChannel(s, got[1].ID)
+			if successor == nil || successor.Name != "Fictional Conference" || len(successor.Sources) != 1 ||
+				!newLineup(s, nil, next).playable(*successor) {
+				t.Fatalf("slot successor inherited the previous manual merge: %+v", successor)
+			}
 		})
 	}
 }

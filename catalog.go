@@ -323,6 +323,15 @@ func rebuild(s *State, now time.Time) {
 		if c.Event != nil && c.EventFromGuide {
 			previousGuideEvents[eventKey(*c.Event)] = *c.Event
 		}
+		for _, source := range c.Sources {
+			base, _, synthetic := strings.Cut(source.ID, ":event:")
+			if synthetic && s.Forced[base] == c.ID {
+				if s.Forced[source.ID] == 0 {
+					s.Forced[source.ID] = c.ID
+				}
+				delete(s.Forced, base)
+			}
+		}
 	}
 	var providers []*Provider
 	for _, p := range s.Providers {
@@ -396,6 +405,7 @@ func rebuild(s *State, now time.Time) {
 						eventCandidate.aliases = []string{key}
 						list = append(list, eventCandidate.withForcedAlias())
 					}
+					delete(s.Forced, source.ID)
 					continue
 				}
 				if !event.Start.IsZero() {
@@ -441,6 +451,7 @@ func rebuild(s *State, now time.Time) {
 			}
 		}
 		if apply {
+			s.Forced[list[i].source.ID] = id
 			list[i].forced = id
 			list[i] = list[i].withForcedAlias()
 		}
