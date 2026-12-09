@@ -55,7 +55,7 @@ func TestLocalLineupUsesHomeMarketAndNationalNetworks(t *testing.T) {
 	s.Settings.ZIP = "61600"
 	s.Categories["us-local:illinois:nbc"] = &Category{Key: "us-local:illinois:nbc"}
 	p := &Provider{ID: "test", Enabled: true}
-	for i, name := range []string{"NBC WEEK", "WEEK-TV HD", "ABC WHOI", "WABC", "KNBC", "ION KXYZ", "WXTV"} {
+	for i, name := range []string{"NBC WEEK", "WEEK-TV HD", "ABC WHOI", "WABC", "KNBC", "ION KXYZ", "WXTV", "AZ | Peoria | ABC"} {
 		p.Streams = append(p.Streams, Source{ID: fmt.Sprint(i), Provider: p.ID, Name: name, Group: "US Locals"})
 	}
 	s.Providers[p.ID] = p
@@ -69,7 +69,7 @@ func TestLocalLineupUsesHomeMarketAndNationalNetworks(t *testing.T) {
 		return out
 	}
 	rebuild(s, now)
-	if got := counts(); got["Locals"] != 2 || got["National ABC"] != 1 || got["National NBC"] != 1 || got["National Other"] != 1 || len(got) != 4 {
+	if got := counts(); got["Locals"] != 2 || got["National ABC"] != 2 || got["National NBC"] != 1 || got["National Other"] != 1 || len(got) != 4 {
 		t.Fatalf("wrong local lineup: %v", got)
 	}
 	if s.Categories["us-local:illinois:nbc"] != nil {
@@ -77,7 +77,7 @@ func TestLocalLineupUsesHomeMarketAndNationalNetworks(t *testing.T) {
 	}
 	s.Settings.ZIP = ""
 	rebuild(s, now)
-	if got := counts(); s.Categories["locals"] != nil || got["National ABC"] != 2 || got["National NBC"] != 2 || got["National Other"] != 1 || len(got) != 3 {
+	if got := counts(); s.Categories["locals"] != nil || got["National ABC"] != 3 || got["National NBC"] != 2 || got["National Other"] != 1 || len(got) != 3 {
 		t.Fatalf("wrong lineup without a home market: %v", got)
 	}
 }
