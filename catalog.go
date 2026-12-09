@@ -478,17 +478,22 @@ func rebuild(s *State, now time.Time) {
 			list = append(list, c.withForcedAlias())
 		}
 	}
-	matchupKeys := map[string]string{}
+	type matchupAlias struct {
+		key   string
+		clock []string
+	}
+	matchupKeys := map[string]matchupAlias{}
 	for _, c := range list {
 		if c.untimedMatchup == "" {
 			continue
 		}
 		base := untimedMatchupKey(c.untimedMatchup, "")
 		if key := c.aliases[0]; key != base {
-			if old, ok := matchupKeys[base+c.variant]; !ok || old == key {
-				matchupKeys[base+c.variant] = key
-			} else {
-				matchupKeys[base+c.variant] = ""
+			clock := matchupClock(c.source.Name)
+			if old, ok := matchupKeys[base+c.variant]; !ok {
+				matchupKeys[base+c.variant] = matchupAlias{key, clock}
+			} else if old.key != key || !strings.EqualFold(old.clock[3], clock[3]) {
+				matchupKeys[base+c.variant] = matchupAlias{}
 			}
 		}
 	}
@@ -496,8 +501,8 @@ func rebuild(s *State, now time.Time) {
 		c := &list[i]
 		if c.untimedMatchup != "" {
 			base := untimedMatchupKey(c.untimedMatchup, "")
-			if key := matchupKeys[base+c.variant]; key != "" && c.aliases[0] == base {
-				c.aliases[0] = key
+			if inherited := matchupKeys[base+c.variant]; inherited.key != "" && c.aliases[0] == base {
+				c.aliases[0] = inherited.key
 			}
 		}
 	}
@@ -521,6 +526,9 @@ func rebuild(s *State, now time.Time) {
 			clock = ""
 		}
 		advertised := matchupClock(c.source.Name)
+		if advertised == nil && clock != "" {
+			advertised = matchupKeys[base+c.variant].clock
+		}
 		key := ""
 		for _, timed := range timedMatchups[base+c.variant] {
 			if timed.source.Provider == c.source.Provider {
