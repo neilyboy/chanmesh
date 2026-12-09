@@ -398,7 +398,7 @@ func TestProxiedGuideChecksRedirectBeforeSending(t *testing.T) {
 			f.client.Transport = &http.Transport{Proxy: http.ProxyURL(proxy)}
 			err = f.getGuide(context.Background(), tc.origin+"/xmltv.php", &Provider{ID: "fixture"}, nil, time.Now())
 			if tc.wantHits == 1 {
-				if err == nil || err.Error() != "guide redirect resolves to a private or local address" {
+				if err == nil || err.Error() != "guide redirect resolves to a private or local address (redirects: 302 → "+tc.target+"/guide.xml)" {
 					t.Fatalf("expected blocked redirect, got %v", err)
 				}
 			} else if err != nil {
@@ -423,12 +423,23 @@ func TestGuideRedirects(t *testing.T) {
 		http.Error(w, "fixture upstream error", http.StatusBadGateway)
 	}))
 	defer destination.Close()
+	externalURL := strings.Replace(destination.URL, "127.0.0.1", "localhost", 1)
 	xmltv := fmt.Sprintf(`<tv><programme channel="fixture" start="%s" stop="%s"><title>Fictional Show</title></programme></tv>`,
 		now.Format(time.RFC3339), now.Add(time.Hour).Format(time.RFC3339))
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/xmltv.php":
 			http.Redirect(w, r, "/final", http.StatusFound)
+		case "/panel/xmltv.php":
+			if cookie, err := r.Cookie("guide_session"); err != nil || cookie.Value != "fixture-session" {
+				http.SetCookie(w, &http.Cookie{Name: "guide_session", Value: "fixture-session", Path: "/panel/"})
+				http.Redirect(w, r, "xmltv.php", http.StatusFound)
+				return
+			}
+			if r.URL.Query().Get("password") != "fixture-pass" {
+				t.Error("relative self-redirect lost credentials")
+			}
+			io.WriteString(w, xmltv)
 		case "/signed":
 			http.Redirect(w, r, "/signed-final?z=%2f&username=fixture-user&password=fixture-pass&a=x%20y", http.StatusFound)
 		case "/signed-final":
@@ -442,20 +453,33 @@ func TestGuideRedirects(t *testing.T) {
 			}
 			io.WriteString(w, xmltv)
 		case "/external":
-			http.Redirect(w, r, destination.URL, http.StatusFound)
+			http.Redirect(w, r, externalURL, http.StatusFound)
 		case "/external-with-credentials":
-			http.Redirect(w, r, destination.URL+credentials, http.StatusFound)
+			http.Redirect(w, r, externalURL+credentials, http.StatusFound)
 		case "/loop":
 			http.Redirect(w, r, "/loop", http.StatusFound)
+		case "/missing":
+			w.WriteHeader(http.StatusFound)
+		case "/invalid":
+			w.Header().Set("Location", "/%zz?token=fixture-token")
+			w.WriteHeader(http.StatusFound)
+		case "/diagnostic/xmltv.php":
+			http.Redirect(w, r, "../diagnostic/fixture-pass?token=fixture-token", http.StatusFound)
+		case "/diagnostic/fixture-pass":
+			w.WriteHeader(http.StatusFound)
 		}
 	}))
 	defer origin.Close()
 	for _, tc := range []struct{ path, want string }{
 		{"/xmltv.php", ""},
+		{"/panel/xmltv.php", ""},
 		{"/signed", ""},
-		{"/external", "guide HTTP 502"},
-		{"/external-with-credentials", "guide redirect would send credentials to a different origin"},
-		{"/loop", "guide redirect limit exceeded"},
+		{"/external", "guide HTTP 502 (redirects: 302 → " + externalURL + ")"},
+		{"/external-with-credentials", "guide redirect would send credentials to a different origin (redirects: 302 → " + externalURL + ")"},
+		{"/loop", "guide redirect limit exceeded (redirects: 302 → " + origin.URL + "/loop" + strings.Repeat(" → 302 → "+origin.URL+"/loop", 3) + ")"},
+		{"/missing", "guide HTTP 302 (redirects: 302 (no Location))"},
+		{"/invalid", "guide connection failed or timed out (redirects: 302 (invalid Location))"},
+		{"/diagnostic/xmltv.php", "guide HTTP 302 (redirects: 302 → " + origin.URL + "/diagnostic/%5Bredacted%5D → 302 (no Location))"},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			p := &Provider{ID: "fixture"}
@@ -471,6 +495,25 @@ func TestGuideRedirects(t *testing.T) {
 	}
 	if externalHits.Load() != 1 {
 		t.Fatalf("unexpected requests to redirect destination: %d", externalHits.Load())
+	}
+}
+
+func TestGuideSameHostHTTPSUpgradeOnDifferentPort(t *testing.T) {
+	target := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("username") != "fixture-user" || r.URL.Query().Get("password") != "fixture-pass" || r.Referer() != "" {
+			t.Error("same-host HTTPS redirect lost credentials or forwarded Referer")
+		}
+		io.WriteString(w, "<tv></tv>")
+	}))
+	defer target.Close()
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/guide.xml", http.StatusFound)
+	}))
+	defer origin.Close()
+	f := newFetcher()
+	f.client.Transport = target.Client().Transport
+	if err := f.getGuide(context.Background(), origin.URL+"/xmltv.php?username=fixture-user&password=fixture-pass", &Provider{ID: "fixture"}, nil, time.Now()); err != nil {
+		t.Fatal(err)
 	}
 }
 

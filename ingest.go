@@ -14,6 +14,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptrace"
 	"net/netip"
 	"net/url"
@@ -467,12 +468,9 @@ func guideRedirect(req *http.Request, via []*http.Request) error {
 	}
 	req.Header.Del("Referer")
 	origin := via[0].URL
-	sameHost := strings.EqualFold(req.URL.Hostname(), origin.Hostname())
-	trusted := sameHost && (req.URL.Scheme == origin.Scheme && req.URL.Port() == origin.Port() ||
-		origin.Scheme == "http" && req.URL.Scheme == "https" && (req.URL.Port() == "" || req.URL.Port() == "443"))
 	query := req.URL.Query()
 	first := origin.Query()
-	if trusted {
+	if strings.EqualFold(req.URL.Hostname(), origin.Hostname()) {
 		added := url.Values{}
 		for _, key := range []string{"username", "password"} {
 			if !query.Has(key) && first.Has(key) {
@@ -507,7 +505,56 @@ func (f guideRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error)
 
 type guideProxyKey struct{}
 
-func (f *Fetcher) getGuide(ctx context.Context, raw string, p *Provider, wanted map[string]bool, now time.Time) error {
+type guideCookies struct {
+	host string
+	jar  *cookiejar.Jar
+}
+
+func (c guideCookies) Cookies(u *url.URL) []*http.Cookie {
+	if !strings.EqualFold(u.Hostname(), c.host) {
+		return nil
+	}
+	return c.jar.Cookies(u)
+}
+
+func (c guideCookies) SetCookies(u *url.URL, cookies []*http.Cookie) {
+	if strings.EqualFold(u.Hostname(), c.host) {
+		c.jar.SetCookies(u, cookies)
+	}
+}
+
+func guideRedirectStep(request *url.URL, response *http.Response, secrets []string) string {
+	switch response.StatusCode {
+	case 301, 302, 303, 307, 308:
+	default:
+		return ""
+	}
+	code := strconv.Itoa(response.StatusCode)
+	location := response.Header.Get("Location")
+	if location == "" {
+		return code + " (no Location)"
+	}
+	target, err := request.Parse(location)
+	if err != nil {
+		return code + " (invalid Location)"
+	}
+	if _, err := webURL(target.String()); err != nil {
+		return code + " (invalid destination)"
+	}
+	path := target.Path
+	for _, secret := range secrets {
+		if secret != "" {
+			path = strings.ReplaceAll(path, secret, "[redacted]")
+		}
+	}
+	destination := target.Scheme + "://" + target.Host + (&url.URL{Path: path}).EscapedPath()
+	if len(destination) > 256 {
+		destination = destination[:256] + "…"
+	}
+	return code + " → " + destination
+}
+
+func (f *Fetcher) getGuide(ctx context.Context, raw string, p *Provider, wanted map[string]bool, now time.Time) (result error) {
 	ids := make([]string, 0, len(wanted))
 	for id := range wanted {
 		ids = append(ids, id)
@@ -530,6 +577,19 @@ func (f *Fetcher) getGuide(ctx context.Context, raw string, p *Provider, wanted 
 	}
 	client := *f.client
 	client.CheckRedirect = guideRedirect
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		return errors.New("could not initialize guide cookies")
+	}
+	client.Jar = guideCookies{host: req.URL.Hostname(), jar: jar}
+	credentials := req.URL.Query()
+	secrets := []string{credentials.Get("username"), credentials.Get("password"), p.Username, p.Password}
+	var chain []string
+	defer func() {
+		if result != nil && len(chain) != 0 {
+			result = fmt.Errorf("%w (redirects: %s)", result, strings.Join(chain, " → "))
+		}
+	}()
 	base := http.DefaultTransport.(*http.Transport)
 	if configured, ok := client.Transport.(*http.Transport); ok {
 		base = configured
@@ -566,7 +626,14 @@ func (f *Fetcher) getGuide(ctx context.Context, raw string, p *Provider, wanted 
 		return dialPublicGuide(ctx, network, address, lookup, dial)
 	}
 	initialRequest := true
-	client.Transport = guideRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+	client.Transport = guideRoundTripFunc(func(r *http.Request) (response *http.Response, err error) {
+		defer func() {
+			if response != nil {
+				if step := guideRedirectStep(r.URL, response, secrets); step != "" {
+					chain = append(chain, step)
+				}
+			}
+		}()
 		first := initialRequest
 		initialRequest = false
 		if selectProxy == nil {
