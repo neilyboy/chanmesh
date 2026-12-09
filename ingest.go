@@ -419,11 +419,7 @@ func privateGuideAddress(ip netip.Addr) bool {
 	return ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() || ip.IsMulticast()
 }
 
-func dialPublicGuide(ctx context.Context, network, address string, lookup func(context.Context, string, string) ([]netip.Addr, error), dial func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
-	host, port, err := net.SplitHostPort(address)
-	if err != nil {
-		return nil, err
-	}
+func publicGuideIPs(ctx context.Context, host string, lookup func(context.Context, string, string) ([]netip.Addr, error)) ([]netip.Addr, error) {
 	ips, err := lookup(ctx, "ip", host)
 	if err != nil {
 		return nil, err
@@ -433,7 +429,21 @@ func dialPublicGuide(ctx context.Context, network, address string, lookup func(c
 			return nil, guideRedirectError("guide redirect resolves to a private or local address")
 		}
 	}
-	err = errors.New("guide redirect has no usable address")
+	if len(ips) == 0 {
+		return nil, guideRedirectError("guide redirect has no usable address")
+	}
+	return ips, nil
+}
+
+func dialPublicGuide(ctx context.Context, network, address string, lookup func(context.Context, string, string) ([]netip.Addr, error), dial func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, err
+	}
+	ips, err := publicGuideIPs(ctx, host, lookup)
+	if err != nil {
+		return nil, err
+	}
 	for _, ip := range ips {
 		conn, dialErr := dial(ctx, network, net.JoinHostPort(ip.String(), port))
 		if dialErr == nil {
@@ -491,6 +501,12 @@ func guideRedirect(req *http.Request, via []*http.Request) error {
 	return nil
 }
 
+type guideRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f guideRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+type guideProxyKey struct{}
+
 func (f *Fetcher) getGuide(ctx context.Context, raw string, p *Provider, wanted map[string]bool, now time.Time) error {
 	ids := make([]string, 0, len(wanted))
 	for id := range wanted {
@@ -514,10 +530,25 @@ func (f *Fetcher) getGuide(ctx context.Context, raw string, p *Provider, wanted 
 	}
 	client := *f.client
 	client.CheckRedirect = guideRedirect
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	defer transport.CloseIdleConnections()
-	transport.Proxy = nil
-	dial := transport.DialContext
+	base := http.DefaultTransport.(*http.Transport)
+	if configured, ok := client.Transport.(*http.Transport); ok {
+		base = configured
+	}
+	direct := base.Clone()
+	defer direct.CloseIdleConnections()
+	direct.Proxy = nil
+	dial := direct.DialContext
+	if dial == nil {
+		dial = (&net.Dialer{}).DialContext
+	}
+	proxied := base.Clone()
+	defer proxied.CloseIdleConnections()
+	selectProxy := proxied.Proxy
+	proxied.Proxy = func(r *http.Request) (*url.URL, error) {
+		proxy, _ := r.Context().Value(guideProxyKey{}).(*url.URL)
+		return proxy, nil
+	}
+	lookup := net.DefaultResolver.LookupNetIP
 	var publicOrigin atomic.Bool
 	var initialConnection sync.Once
 	req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
@@ -528,13 +559,41 @@ func (f *Fetcher) getGuide(ctx context.Context, raw string, p *Provider, wanted 
 			})
 		},
 	}))
-	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+	direct.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 		if !publicOrigin.Load() {
 			return dial(ctx, network, address)
 		}
-		return dialPublicGuide(ctx, network, address, net.DefaultResolver.LookupNetIP, dial)
+		return dialPublicGuide(ctx, network, address, lookup, dial)
 	}
-	client.Transport = transport
+	initialRequest := true
+	client.Transport = guideRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		first := initialRequest
+		initialRequest = false
+		if selectProxy == nil {
+			return direct.RoundTrip(r)
+		}
+		proxy, err := selectProxy(r)
+		if err != nil {
+			return nil, err
+		}
+		if proxy == nil {
+			return direct.RoundTrip(r)
+		}
+		host := r.URL.Hostname()
+		if first {
+			ips, err := lookup(r.Context(), "ip", host)
+			local := err == nil && len(ips) > 0
+			for _, ip := range ips {
+				local = local && privateGuideAddress(ip)
+			}
+			initialConnection.Do(func() { publicOrigin.Store(!local) })
+		} else if publicOrigin.Load() {
+			if _, err := publicGuideIPs(r.Context(), host, lookup); err != nil {
+				return nil, err
+			}
+		}
+		return proxied.RoundTrip(r.WithContext(context.WithValue(r.Context(), guideProxyKey{}, proxy)))
+	})
 	resp, err := client.Do(req)
 	if err != nil {
 		var blocked guideRedirectError

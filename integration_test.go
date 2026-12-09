@@ -365,6 +365,52 @@ func TestPublicGuideDialRejectsPrivateDNSAnswersAndPinsPublicIP(t *testing.T) {
 	}
 }
 
+func TestProxiedGuideChecksRedirectBeforeSending(t *testing.T) {
+	for _, tc := range []struct {
+		name, origin, target string
+		wantHits             int32
+	}{
+		{"public redirect", "http://192.0.2.1", "http://192.0.2.2", 2},
+		{"blocked private redirect", "http://192.0.2.1", "http://127.0.0.1", 1},
+		{"local origin", "http://127.0.0.1", "http://127.0.0.2", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var hits atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if hits.Add(1) == 1 {
+					if r.URL.String() != tc.origin+"/xmltv.php" {
+						t.Errorf("unexpected proxy origin: %s", r.URL)
+					}
+					http.Redirect(w, r, tc.target+"/guide.xml", http.StatusFound)
+					return
+				}
+				if r.URL.String() != tc.target+"/guide.xml" {
+					t.Errorf("unexpected proxy destination: %s", r.URL)
+				}
+				io.WriteString(w, "<tv></tv>")
+			}))
+			defer server.Close()
+			proxy, err := url.Parse(server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f := newFetcher()
+			f.client.Transport = &http.Transport{Proxy: http.ProxyURL(proxy)}
+			err = f.getGuide(context.Background(), tc.origin+"/xmltv.php", &Provider{ID: "fixture"}, nil, time.Now())
+			if tc.wantHits == 1 {
+				if err == nil || err.Error() != "guide redirect resolves to a private or local address" {
+					t.Fatalf("expected blocked redirect, got %v", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if got := hits.Load(); got != tc.wantHits {
+				t.Fatalf("proxy received %d requests, want %d", got, tc.wantHits)
+			}
+		})
+	}
+}
+
 func TestGuideRedirects(t *testing.T) {
 	now := time.Now().UTC()
 	const credentials = "?username=fixture-user&password=fixture-pass"
