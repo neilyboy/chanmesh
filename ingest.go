@@ -12,13 +12,17 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"net"
 	"net/http"
+	"net/http/httptrace"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -410,6 +414,36 @@ type guideRedirectError string
 
 func (e guideRedirectError) Error() string { return string(e) }
 
+func privateGuideAddress(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	return ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() || ip.IsMulticast()
+}
+
+func dialPublicGuide(ctx context.Context, network, address string, lookup func(context.Context, string, string) ([]netip.Addr, error), dial func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, err
+	}
+	ips, err := lookup(ctx, "ip", host)
+	if err != nil {
+		return nil, err
+	}
+	for _, ip := range ips {
+		if privateGuideAddress(ip) {
+			return nil, guideRedirectError("guide redirect resolves to a private or local address")
+		}
+	}
+	err = errors.New("guide redirect has no usable address")
+	for _, ip := range ips {
+		conn, dialErr := dial(ctx, network, net.JoinHostPort(ip.String(), port))
+		if dialErr == nil {
+			return conn, nil
+		}
+		err = dialErr
+	}
+	return nil, err
+}
+
 func guideRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= 4 {
 		return guideRedirectError("guide redirect limit exceeded")
@@ -474,6 +508,27 @@ func (f *Fetcher) getGuide(ctx context.Context, raw string, p *Provider, wanted 
 	}
 	client := *f.client
 	client.CheckRedirect = guideRedirect
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	defer transport.CloseIdleConnections()
+	transport.Proxy = nil
+	dial := transport.DialContext
+	var publicOrigin atomic.Bool
+	var initialConnection sync.Once
+	req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) {
+			initialConnection.Do(func() {
+				addr, ok := info.Conn.RemoteAddr().(*net.TCPAddr)
+				publicOrigin.Store(!ok || !privateGuideAddress(addr.AddrPort().Addr()))
+			})
+		},
+	}))
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if !publicOrigin.Load() {
+			return dial(ctx, network, address)
+		}
+		return dialPublicGuide(ctx, network, address, net.DefaultResolver.LookupNetIP, dial)
+	}
+	client.Transport = transport
 	resp, err := client.Do(req)
 	if err != nil {
 		var blocked guideRedirectError

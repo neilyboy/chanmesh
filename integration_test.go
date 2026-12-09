@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -325,6 +327,41 @@ func TestProviderToDevice(t *testing.T) {
 	loaded, _ := reopened.snapshot()
 	if len(loaded.Channels) != 3 || loaded.Channels[0].ID != first.ID {
 		t.Fatal("persisted lineup did not reopen")
+	}
+}
+
+func TestPublicGuideDialRejectsPrivateDNSAnswersAndPinsPublicIP(t *testing.T) {
+	for _, answers := range [][]string{
+		{"192.168.0.1"}, {"::ffff:127.0.0.1"}, {"169.254.169.254"}, {"fe80::1"}, {"1.1.1.1", "fc00::1"}, {"1.1.1.1"},
+	} {
+		didDial := false
+		lookup := func(_ context.Context, _, host string) ([]netip.Addr, error) {
+			if host != "guide.test" {
+				t.Fatalf("unexpected lookup of %q", host)
+			}
+			var ips []netip.Addr
+			for _, ip := range answers {
+				ips = append(ips, netip.MustParseAddr(ip))
+			}
+			return ips, nil
+		}
+		dial := func(_ context.Context, _, addr string) (net.Conn, error) {
+			didDial = true
+			if addr != "1.1.1.1:443" {
+				t.Fatalf("dial was not pinned to the checked IP: %q", addr)
+			}
+			client, peer := net.Pipe()
+			peer.Close()
+			return client, nil
+		}
+		conn, err := dialPublicGuide(context.Background(), "tcp", "guide.test:443", lookup, dial)
+		wantDial := len(answers) == 1 && answers[0] == "1.1.1.1"
+		if didDial != wantDial || (err == nil) != wantDial {
+			t.Fatalf("DNS answers %v: dial=%t, err=%v", answers, didDial, err)
+		}
+		if conn != nil {
+			conn.Close()
+		}
 	}
 }
 
