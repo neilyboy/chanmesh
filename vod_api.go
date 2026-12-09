@@ -93,11 +93,11 @@ func (a *App) vodAPI(w http.ResponseWriter, r *http.Request, s *State, user, pas
 	p, now := s.DeviceVOD[user], time.Now()
 	base := baseURL(s, r)
 	query := url.Values{"username": {user}, "password": {pass}}.Encode()
-	image := func(raw string) string {
+	image := func(entryID, raw string) string {
 		if raw == "" || publicVODPoster.MatchString(raw) {
 			return raw
 		}
-		return base + "/img/" + vodArtworkID(raw) + "?" + query
+		return base + "/img/" + vodArtworkID(entryID, raw) + "?" + query
 	}
 	if detail {
 		param := "vod_id"
@@ -106,10 +106,11 @@ func (a *App) vodAPI(w http.ResponseWriter, r *http.Request, s *State, user, pas
 		}
 		e := a.vod.entry(r.URL.Query().Get(param))
 		if sources := e.available(s); e.series == series && len(sources) != 0 && len(e.categories(p, now)) > 0 {
+			render := func(raw string) string { return image(e.id, raw) }
 			if series {
-				textJSON(w, 200, a.vod.seriesInfo(r.Context(), s, e, sources, image))
+				textJSON(w, 200, a.vod.seriesInfo(r.Context(), s, e, sources, render))
 			} else {
-				textJSON(w, 200, a.vod.movieInfo(r.Context(), s, e, sources, image))
+				textJSON(w, 200, a.vod.movieInfo(r.Context(), s, e, sources, render))
 			}
 		} else {
 			textJSON(w, 404, map[string]any{})
@@ -137,7 +138,7 @@ func (a *App) vodAPI(w http.ResponseWriter, r *http.Request, s *State, user, pas
 			}
 			continue
 		}
-		item := e.xtreamItem(sources[0].ext, image(e.poster))
+		item := e.xtreamItem(sources[0].ext, image(e.id, e.poster))
 		cat := cats[0]
 		if filter != "" && filter != "0" {
 			cat = filter

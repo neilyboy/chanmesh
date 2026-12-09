@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -40,9 +41,9 @@ func betterVODArtwork(a, b string) string {
 	return a
 }
 
-func vodArtworkID(raw string) string {
+func vodArtworkID(entryID, raw string) string {
 	sum := sha256.Sum256([]byte(raw))
-	return hex.EncodeToString(sum[:16])
+	return entryID + "-" + hex.EncodeToString(sum[:16])
 }
 
 type vodImageEntry struct {
@@ -104,9 +105,9 @@ func validArtworkDestination(u *url.URL) bool {
 	return err == nil
 }
 
-func (v *vodImages) link(raw string, render func(string) string) string {
+func (v *vodImages) link(entryID, raw string, render func(string) string) string {
 	if raw != "" && !publicVODPoster.MatchString(raw) {
-		id := vodArtworkID(raw)
+		id := vodArtworkID(entryID, raw)
 		v.mu.Lock()
 		if _, ok := v.details[id]; !ok {
 			if len(v.order) >= 4096 {
@@ -150,7 +151,8 @@ func (v *vodImages) fetch(ctx context.Context, raw string) vodImageEntry {
 
 func (a *App) vodImage(w http.ResponseWriter, r *http.Request) {
 	s, _ := a.store.snapshot()
-	if _, _, ok := deviceAuth(s, r); !ok {
+	user, _, ok := deviceAuth(s, r)
+	if !ok {
 		http.Error(w, "Invalid device credentials", http.StatusUnauthorized)
 		return
 	}
@@ -159,10 +161,22 @@ func (a *App) vodImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	entryID, _, ok := strings.Cut(id, "-")
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	item := a.vod.entry(entryID)
+	if item.id != entryID || entryID == "" || len(item.categories(s.DeviceVOD[user], time.Now())) == 0 ||
+		!slices.ContainsFunc(item.sources, func(source vodSource) bool { return source.providerFor(s) != nil }) {
+		http.NotFound(w, r)
+		return
+	}
 	v := a.vod.images
-	a.vod.mu.RLock()
-	raw := a.vod.artwork[id]
-	a.vod.mu.RUnlock()
+	raw := ""
+	if item.poster != "" && !publicVODPoster.MatchString(item.poster) && id == vodArtworkID(entryID, item.poster) {
+		raw = item.poster
+	}
 	v.mu.Lock()
 	if raw == "" {
 		raw = v.details[id]

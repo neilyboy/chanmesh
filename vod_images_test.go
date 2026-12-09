@@ -62,8 +62,53 @@ func TestVODArtworkUsesPrivateCachedRoute(t *testing.T) {
 	if hits != 1 {
 		t.Fatalf("artwork was fetched %d times", hits)
 	}
+	s.DeviceVOD["tv"] = vodProfile{Hidden: []string{"movie-comedy"}}
+	if res := get(link.RequestURI()); res.Code != 404 || hits != 1 {
+		t.Errorf("hidden catalog artwork returned %d, upstream hits %d", res.Code, hits)
+	}
 	if !s.Providers["p"].Enabled {
 		t.Fatal("fixture provider should be enabled")
+	}
+}
+
+func TestVODArtworkFollowsSeriesProfile(t *testing.T) {
+	app, s, _ := vodPlaybackFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"episodes":{"1":[{"id":"7","episode_num":1,"info":{"movie_image":"https://private.invalid/still"}}]}}`)
+	})
+	e := app.vod.entries["42"]
+	e.series, e.genre = true, "Drama"
+	app.vod.entries[e.id] = e
+	hits := 0
+	app.vod.images.client = &http.Client{Transport: guideRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		hits++
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("\x89PNG\r\n\x1a\nfixture"))}, nil
+	})}
+	get := func(path string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		app.handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		return w
+	}
+	res := get("/player_api.php?username=tv&password=device-fixture&action=get_series_info&series_id=42")
+	if res.Code != 200 {
+		t.Fatalf("series info returned %d", res.Code)
+	}
+	series := decodeVODFixture[struct {
+		Episodes map[string][]struct{ Info vodDescription }
+	}](t, res.Body.Bytes())
+	if len(series.Episodes["1"]) != 1 {
+		t.Fatal("missing fixture episode")
+	}
+	link, err := url.Parse(series.Episodes["1"][0].Info.Image)
+	if err != nil || !strings.HasPrefix(link.Path, "/img/") {
+		t.Fatalf("invalid still link: %v", link)
+	}
+	s.DeviceVOD["tv"] = vodProfile{Hidden: []string{"series-drama"}}
+	if res := get(link.RequestURI()); res.Code != 404 || hits != 0 {
+		t.Errorf("hidden episode still returned %d, upstream hits %d", res.Code, hits)
+	}
+	delete(s.DeviceVOD, "tv")
+	if res := get(link.RequestURI()); res.Code != 200 {
+		t.Errorf("visible episode still returned %d", res.Code)
 	}
 }
 

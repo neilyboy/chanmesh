@@ -202,7 +202,7 @@ func (v *vodLibrary) seriesInfo(ctx context.Context, s *State, entry vodEntry, s
 	}
 	for key, pick := range seen {
 		ep := pick.episode
-		ep.Info.Image = v.images.link(pick.still, image)
+		ep.Info.Image = v.images.link(entry.id, pick.still, image)
 		ep.Info.Cover = ""
 		season := strconv.Itoa(key.season)
 		episodes[season] = append(episodes[season], map[string]any{
@@ -215,7 +215,7 @@ func (v *vodLibrary) seriesInfo(ctx context.Context, s *State, entry vodEntry, s
 			return comparePriority(a["episode_num"].(int), b["episode_num"].(int))
 		})
 	}
-	info["cover"] = v.images.link(poster, image)
+	info["cover"] = v.images.link(entry.id, poster, image)
 	return map[string]any{"info": info, "episodes": episodes}
 }
 
@@ -236,6 +236,6 @@ func (v *vodLibrary) movieInfo(ctx context.Context, s *State, entry vodEntry, so
 		}
 	}
 	info.Cover = ""
-	info.Image = v.images.link(poster, image)
+	info.Image = v.images.link(entry.id, poster, image)
 	return map[string]any{"info": info, "movie_data": entry.xtreamItem(sources[0].ext, info.Image)}
 }

@@ -68,7 +68,6 @@ type vodLibrary struct {
 	providers   map[string]vodProvider
 	entries     map[string]vodEntry
 	aliases     map[string]string
-	artwork     map[string]string
 	images      *vodImages
 	detailMu    sync.Mutex
 	details     map[vodDetailKey]*vodCachedDetail
@@ -335,12 +334,6 @@ func (v *vodLibrary) rebuild() {
 	}
 	v.entries = entries
 	v.aliases = aliases
-	v.artwork = map[string]string{}
-	for _, entry := range entries {
-		if entry.poster != "" && !publicVODPoster.MatchString(entry.poster) {
-			v.artwork[vodArtworkID(entry.poster)] = entry.poster
-		}
-	}
 }
 
 func (v *vodLibrary) entry(id string) vodEntry {
