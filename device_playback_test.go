@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"io"
 	"net/http"
@@ -10,6 +11,34 @@ import (
 	"testing"
 	"time"
 )
+
+func TestAdminSavesDevicePlayback(t *testing.T) {
+	store, err := openStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.db.Close()
+	if err := store.update(func(s *State) error {
+		s.Devices["fixture-tv"] = sha256.Sum256([]byte("fictional-device-key"))
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	app := &App{store: store, admin: sha256.Sum256([]byte("fictional-admin-key")), hls: &HLS{ffmpeg: "fixture"}}
+	body := strings.NewReader(`{"MaxStreams":2,"Quality":"720p","NormalizeTimestamps":true}`)
+	r := httptest.NewRequest(http.MethodPut, "/api/devices/fixture-tv/playback", body)
+	r.Header.Set("Content-Type", "application/json")
+	r.SetBasicAuth("admin", "fictional-admin-key")
+	w := httptest.NewRecorder()
+	app.handler().ServeHTTP(w, r)
+	if w.Code != 200 {
+		t.Fatalf("playback settings returned %d: %s", w.Code, w.Body)
+	}
+	state, _ := store.snapshot()
+	if got := state.DevicePlayback["fixture-tv"]; got != (devicePlayback{MaxStreams: 2, Quality: "720p", NormalizeTimestamps: true}) {
+		t.Fatalf("incorrect saved playback profile: %+v", got)
+	}
+}
 
 func TestDevicePlaybackBudgetAcrossTransports(t *testing.T) {
 	app, e := streamFixtureApp(context.Background(), "https://example.invalid/live", "")

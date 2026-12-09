@@ -77,7 +77,7 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 	}
 	p := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	id := ""
-	if len(p) == 3 || len(p) == 4 && p[1] == "devices" && p[3] == "vod" && r.Method == "PUT" {
+	if len(p) == 3 || len(p) == 4 && p[1] == "devices" && (p[3] == "vod" || p[3] == "playback") && r.Method == "PUT" {
 		id = p[2]
 	}
 	switch {
