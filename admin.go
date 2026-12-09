@@ -254,7 +254,40 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 			result = map[string]string{"username": f.Username, "password": pass}
 		}
 	case r.Method == "DELETE" && p[1] == "devices" && id != "":
-		err = mutate(func(s *State) error { delete(s.Devices, id); delete(s.DeviceNames, id); return nil })
+		err = mutate(func(s *State) error {
+			delete(s.Devices, id)
+			delete(s.DeviceNames, id)
+			delete(s.DeviceProfiles, id)
+			return nil
+		})
+	case r.Method == "PUT" && p[1] == "devices" && id != "":
+		var form struct{ Categories []string }
+		if err = decode(w, r, &form); err != nil {
+			break
+		}
+		err = mutate(func(s *State) error {
+			if _, exists := s.Devices[id]; !exists {
+				return errors.New("unknown device")
+			}
+			if form.Categories == nil {
+				delete(s.DeviceProfiles, id)
+				return nil
+			}
+			keys := make([]string, 0, len(form.Categories))
+			seen := map[string]bool{}
+			for _, key := range form.Categories {
+				if s.Categories[key] == nil {
+					return errors.New("unknown category")
+				}
+				if !seen[key] {
+					keys = append(keys, key)
+					seen[key] = true
+				}
+			}
+			sort.Strings(keys)
+			s.DeviceProfiles[id] = keys
+			return nil
+		})
 	default:
 		textJSON(w, 404, map[string]string{"error": "unknown endpoint"})
 		return
@@ -358,11 +391,11 @@ func (a *App) readAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		settings := s.Settings
 		settings.NtfyURL = ""
-		devices := make([]map[string]string, 0, len(s.Devices))
+		devices := make([]map[string]any, 0, len(s.Devices))
 		for user := range s.Devices {
-			devices = append(devices, map[string]string{"Username": user, "Name": s.DeviceNames[user]})
+			devices = append(devices, map[string]any{"Username": user, "Name": s.DeviceNames[user], "Categories": s.DeviceProfiles[user]})
 		}
-		sort.Slice(devices, func(i, j int) bool { return devices[i]["Username"] < devices[j]["Username"] })
+		sort.Slice(devices, func(i, j int) bool { return devices[i]["Username"].(string) < devices[j]["Username"].(string) })
 		counts := map[string]int{}
 		for _, c := range s.Channels {
 			for _, k := range c.Categories {

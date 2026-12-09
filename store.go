@@ -53,11 +53,13 @@ type Programme struct {
 }
 
 type Channel struct {
-	ID         int
-	Name       string
-	Categories []string
-	Sources    []Source
-	Guide      []Programme
+	ID           int
+	Name         string
+	Categories   []string
+	Sources      []Source
+	Guide        []Programme
+	Event        *Programme
+	NumberedSlot bool
 }
 
 type Category struct {
@@ -83,9 +85,10 @@ type Device struct {
 }
 
 type Settings struct {
-	PublicURL, NtfyURL, ZIP         string
-	GuideDays                       int
-	IncludeSpanish, SportsSubgroups bool
+	PublicURL, NtfyURL, ZIP           string
+	GuideDays                         int
+	IncludeSpanish, SportsSubgroups   bool
+	Include247, IncludeNumberedEvents bool
 }
 
 type State struct {
@@ -99,6 +102,7 @@ type State struct {
 	Identities                map[string]int
 	Devices                   map[string][32]byte
 	DeviceNames               map[string]string
+	DeviceProfiles            map[string][]string
 	Settings                  Settings
 	Alerts                    []Alert
 	NextChannel, NextCategory int
@@ -109,7 +113,7 @@ type State struct {
 func newState() *State {
 	return &State{
 		Providers: map[string]*Provider{}, Categories: map[string]*Category{}, Rules: map[string]string{}, RuleLabels: map[string]string{},
-		Forced: map[string]int{}, Identities: map[string]int{}, Devices: map[string][32]byte{}, DeviceNames: map[string]string{},
+		Forced: map[string]int{}, Identities: map[string]int{}, Devices: map[string][32]byte{}, DeviceNames: map[string]string{}, DeviceProfiles: map[string][]string{},
 		Settings: Settings{GuideDays: 3}, NextChannel: 1, NextCategory: 1,
 	}
 }

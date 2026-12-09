@@ -177,7 +177,7 @@ func (a *App) watch(ctx context.Context) {
 	first := true
 	for {
 		state, changed := a.store.snapshot()
-		a.exports.get(state, time.Now())
+		a.exports.get(state, time.Now(), nil)
 		threshold := lastAlert
 		for _, alert := range state.Alerts {
 			if alert.Time.After(lastAlert) {

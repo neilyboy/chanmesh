@@ -9,8 +9,8 @@ type Category = {Key:string;Name:string;Override:string;Number:number;Order:numb
 type Source = {ID:string;Provider:string;Name:string;Group:string;TVG:string}
 type Channel = {ID:number;Name:string;Sources:Source[];Categories:string[];Programmes:number}
 type Review = {ID:string;Provider:string;Group:string;Reason:string;Count:number;English:number;NonEnglish:number}
-type Config = {PublicURL:string;NtfyURL:string;ZIP:string;GuideDays:number;IncludeSpanish:boolean;SportsSubgroups:boolean}
-type Device = {Name:string;Username:string}
+type Config = {PublicURL:string;NtfyURL:string;ZIP:string;GuideDays:number;IncludeSpanish:boolean;SportsSubgroups:boolean;Include247:boolean;IncludeNumberedEvents:boolean}
+type Device = {Name:string;Username:string;Categories:string[]|null}
 type Secret = {username:string;password:string}
 type State = {providers:Provider[];channels:number;sources:number;review:number;epg:number;categories:Category[];categoryCounts:Record<string,number>;settings:Config;devices:Device[];alerts:{Time:string;Text:string}[]|null;rules:Record<string,string>;ruleLabels:Record<string,string>;market:string;ntfy:boolean;base:string}
 type Page<T> = {items:T[];total:number}
@@ -279,7 +279,7 @@ function ConfigForm({data,run,locals}:{data:State;run:Run;locals?:boolean}) {
     <Card title={locals?'Home market':'System configuration'} caption={locals?'ZIP lookup is offline. Leave the field empty to disable the Locals shortcut.':'Use the HTTPS origin of your reverse proxy for remote clients.'}>
       <form className="form" onSubmit={e=>{
         e.preventDefault();const fd=new FormData(e.currentTarget)
-        const body=locals?{...values,ZIP:zip,IncludeSpanish:spanish}:{...values,PublicURL:String(fd.get('public')).trim(),GuideDays:Number(fd.get('days')),NtfyURL:String(fd.get('ntfy')).trim(),SportsSubgroups:fd.has('sports'),ClearNtfy:fd.has('clear')}
+        const body=locals?{...values,ZIP:zip,IncludeSpanish:spanish}:{...values,PublicURL:String(fd.get('public')).trim(),GuideDays:Number(fd.get('days')),NtfyURL:String(fd.get('ntfy')).trim(),SportsSubgroups:fd.has('sports'),Include247:fd.has('always-on'),IncludeNumberedEvents:fd.has('event-slots'),ClearNtfy:fd.has('clear')}
         void run('settings','PUT',body)
       }}>
         {locals?<><Field label="ZIP code" hint={data.market?'Current market: '+data.market:values.ZIP?'This ZIP is outside the bundled market table.':undefined}><input value={zip} onChange={e=>setZip(e.target.value)} inputMode="numeric" pattern="[0-9]{5}" maxLength={5} placeholder="Five-digit ZIP"/></Field><label className="check"><input type="checkbox" checked={spanish} onChange={e=>setSpanish(e.target.checked)}/> Include Spanish-language US stations</label></>:<>
@@ -289,6 +289,8 @@ function ConfigForm({data,run,locals}:{data:State;run:Run;locals?:boolean}) {
             <Field label="ntfy topic URL" hint={data.ntfy?'Configured. Leave blank to retain it.':'Optional. Alerts stay in-app if unconfigured.'}><input name="ntfy" type="url" placeholder="https://…"/></Field>
           </div>
           <label className="check"><input type="checkbox" name="sports" defaultChecked={values.SportsSubgroups}/> Show league and team groups when identified</label>
+          <label className="check"><input type="checkbox" name="always-on" defaultChecked={values.Include247}/> Include 24/7 channels in the default device lineup</label>
+          <label className="check"><input type="checkbox" name="event-slots" defaultChecked={values.IncludeNumberedEvents}/> Include unidentified numbered event slots</label>
           {data.ntfy&&<label className="check"><input type="checkbox" name="clear"/> Remove configured ntfy topic</label>}
         </>}
         <button className="primary"><CircleCheck size={16}/> Save settings</button>
@@ -301,7 +303,7 @@ function Devices({data,run}:View) {
   const [secret,setSecret]=useState<Secret>()
   const query=secret?new URLSearchParams(secret).toString():''
   return <>
-    <Heading title="Devices" detail="Give each player separate credentials for the same catalog and guide."/>
+    <Heading title="Devices" detail="Give each player separate credentials and choose which categories it receives."/>
     {secret&&<div className="banner credentials"><ShieldCheck size={20}/><div className="grow"><h3>Save these credentials now</h3><p>The password is shown only once.</p><dl><dt>Xtream server</dt><dd>{data.base}</dd><dt>Username</dt><dd>{secret.username}</dd><dt>Password</dt><dd>{secret.password}</dd><dt>M3U URL</dt><dd>{data.base}/output/m3u?{query}</dd><dt>XMLTV URL</dt><dd>{data.base}/output/epg?{query}</dd></dl></div><button className="icon" aria-label="Dismiss device credentials" onClick={()=>setSecret(undefined)}><X size={17}/></button></div>}
     <Card title="Add a device" caption="Create a long, generated device password.">
       <form className="toolbar" onSubmit={async e=>{
@@ -310,7 +312,17 @@ function Devices({data,run}:View) {
       }}><input aria-label="Device label" name="Name" required placeholder="Device label"/><input aria-label="Device username" name="Username" pattern="[a-zA-Z0-9_\-]{1,40}" required placeholder="Username"/><button className="primary"><Plus size={16}/> Create device</button></form>
     </Card>
     <Card title="Registered devices">
-      {data.devices.length?data.devices.map(d=><div className="line" key={d.Username}><span className="tile-icon"><Monitor size={17}/></span><div className="grow"><b>{d.Name}</b><small>{d.Username}</small></div><button className="ghost danger" onClick={()=>{if(confirm('Revoke this device’s access?'))void run('devices/'+d.Username,'DELETE')}}>Revoke</button></div>):<Empty icon={Monitor} title="No devices registered">Create an account for a TV box or phone.</Empty>}
+      {data.devices.length?data.devices.map(d=><div key={d.Username}><div className="line"><span className="tile-icon"><Monitor size={17}/></span><div className="grow"><b>{d.Name}</b><small>{d.Username}</small></div><button className="ghost danger" onClick={()=>{if(confirm('Revoke this device’s access?'))void run('devices/'+d.Username,'DELETE')}}>Revoke</button></div>
+        <details><summary>Playlist profile · {d.Categories===null?'Default':d.Categories.length+' selected'}</summary>
+          <form className="form" key={JSON.stringify(d.Categories)} onSubmit={e=>{
+            e.preventDefault();const fd=new FormData(e.currentTarget)
+            void run('devices/'+d.Username,'PUT',{Categories:fd.getAll('category')},'Playlist profile saved')
+          }}>
+            <div className="form-grid">{data.categories.filter(c=>!c.Hidden).map(c=><label className="check" key={c.Key}><input type="checkbox" name="category" value={c.Key} defaultChecked={d.Categories?.includes(c.Key)}/>{c.Override||c.Name}</label>)}</div>
+            <div className="toolbar"><button className="primary">Save selected categories</button><button type="button" className="ghost" onClick={()=>void run('devices/'+d.Username,'PUT',{Categories:null},'Default lineup restored')}>Use default lineup</button></div>
+          </form>
+        </details>
+      </div>):<Empty icon={Monitor} title="No devices registered">Create an account for a TV box or phone.</Empty>}
     </Card>
   </>
 }

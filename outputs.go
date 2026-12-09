@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,26 +19,42 @@ import (
 )
 
 type GuideCache struct {
-	mu          sync.Mutex
-	revision    uint64
-	bucket      time.Time
+	mu       sync.Mutex
+	revision uint64
+	bucket   time.Time
+	payloads map[string]guidePayload
+}
+
+type guidePayload struct {
 	raw, zipped []byte
+	until       time.Time
 }
 
 func tvgID(id int) string { return fmt.Sprintf("chanmesh.%d", id) }
 
-func (g *GuideCache) get(s *State, now time.Time) ([]byte, []byte) {
+func (g *GuideCache) get(s *State, now time.Time, profile []string) ([]byte, []byte) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	bucket := now.Truncate(15 * time.Minute)
-	if g.raw != nil && g.revision == s.Revision && g.bucket.Equal(bucket) {
-		return g.raw, g.zipped
+	key := strings.Join(profile, "\x00")
+	if profile != nil {
+		key = "\x00" + key
+	}
+	current := g.payloads == nil || s.Revision >= g.revision
+	if current && (g.payloads == nil || g.revision != s.Revision || !g.bucket.Equal(bucket)) {
+		g.payloads, g.revision, g.bucket = make(map[string]guidePayload), s.Revision, bucket
+	}
+	if current {
+		if cached, ok := g.payloads[key]; ok && now.Before(cached.until) {
+			return cached.raw, cached.zipped
+		}
 	}
 	var b, z bytes.Buffer
 	b.WriteString(xml.Header)
 	b.WriteString("<tv generator-info-name=\"ChanMesh\">")
 	safe := func(text string) { _ = xml.EscapeText(&b, []byte(text)) }
-	channels := visibleChannels(s)
+	lineup := newLineup(s, profile, now)
+	channels := lineup.channels()
 	for _, c := range channels {
 		fmt.Fprintf(&b, "<channel id=\"%s\"><display-name>", tvgID(c.ID))
 		safe(c.Name)
@@ -47,7 +64,7 @@ func (g *GuideCache) get(s *State, now time.Time) ([]byte, []byte) {
 	for _, c := range channels {
 		seen := map[time.Time]bool{}
 		for _, p := range c.Guide {
-			if !p.Stop.After(from) || !p.Start.Before(to) || seen[p.Start] {
+			if c.Event == nil && (!p.Stop.After(from) || !p.Start.Before(to)) || seen[p.Start] {
 				continue
 			}
 			seen[p.Start] = true
@@ -66,16 +83,72 @@ func (g *GuideCache) get(s *State, now time.Time) ([]byte, []byte) {
 	zw := gzip.NewWriter(&z)
 	_, _ = zw.Write(b.Bytes())
 	_ = zw.Close()
-	if g.raw == nil || s.Revision >= g.revision {
-		g.raw, g.zipped, g.revision, g.bucket = b.Bytes(), z.Bytes(), s.Revision, bucket
+	if current {
+		until := bucket.Add(15 * time.Minute)
+		for _, c := range s.Channels {
+			if c.Event == nil {
+				continue
+			}
+			for _, change := range []time.Time{c.Event.Start.Add(-24 * time.Hour), c.Event.Stop} {
+				if change.After(now) && change.Before(until) {
+					until = change
+				}
+			}
+		}
+		g.payloads[key] = guidePayload{b.Bytes(), z.Bytes(), until}
 	}
 	return b.Bytes(), z.Bytes()
 }
 
-func visibleChannels(s *State) []Channel {
+type lineup struct {
+	state   *State
+	allowed map[string]bool
+	now     time.Time
+}
+
+func newLineup(s *State, profile []string, now time.Time) lineup {
+	l := lineup{state: s, now: now}
+	if profile != nil {
+		l.allowed = make(map[string]bool, len(profile))
+		for _, key := range profile {
+			l.allowed[key] = true
+		}
+	}
+	return l
+}
+
+func (l lineup) category(c Channel) *Category {
+	if c.Event != nil {
+		if !c.Event.Stop.After(l.now) || c.Event.Start.After(l.now.Add(24*time.Hour)) {
+			return nil
+		}
+	} else if slices.Contains(c.Categories, "events") && !(c.NumberedSlot && l.state.Settings.IncludeNumberedEvents) {
+		return nil
+	}
+	var best *Category
+	for _, key := range c.Categories {
+		cat := l.state.Categories[key]
+		if cat == nil || cat.Hidden {
+			continue
+		}
+		if l.allowed != nil {
+			if !l.allowed[key] {
+				continue
+			}
+		} else if key == "247" && !l.state.Settings.Include247 || cat.Dynamic && strings.HasPrefix(key, "provider:") && !seasonal.MatchString(strings.TrimPrefix(key, "provider:")) {
+			continue
+		}
+		if best == nil || cat.Order < best.Order || cat.Order == best.Order && cat.Number < best.Number {
+			best = cat
+		}
+	}
+	return best
+}
+
+func (l lineup) channels() []Channel {
 	var out []Channel
-	for _, c := range s.Channels {
-		if primaryCategory(s, c) != nil {
+	for _, c := range l.state.Channels {
+		if l.category(c) != nil {
 			out = append(out, c)
 		}
 	}
@@ -178,30 +251,31 @@ func (a *App) playlist(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid device credentials", 401)
 		return
 	}
-	base := baseURL(s, r)
-	q := url.Values{"username": {name}, "password": {pass}}.Encode()
-	var out strings.Builder
-	fmt.Fprintf(&out, "#EXTM3U x-tvg-url=\"%s/output/epg?%s\" url-tvg=\"%s/output/epg?%s\"\n", tag(base), q, tag(base), q)
-	groups := map[string][]Channel{}
 	extension := ".ts"
 	if r.URL.Query().Get("output") == "m3u8" && a.hls != nil && a.hls.ffmpeg != "" {
 		extension = ".m3u8"
 	}
-	for _, c := range visibleChannels(s) {
-		primary := primaryCategory(s, c)
-		for _, key := range c.Categories {
-			if cat := s.Categories[key]; cat != nil && !cat.Hidden && (cat.Key == primary.Key || cat.Dynamic || cat.Key == "locals" || strings.HasPrefix(cat.Key, "sports:") || strings.HasPrefix(cat.Key, "us-local:")) {
-				groups[key] = append(groups[key], c)
-			}
+	data := playlistPayload(newLineup(s, s.DeviceProfiles[name], time.Now()), baseURL(s, r), name, pass, extension)
+	servePayload(w, r, "audio/x-mpegurl; charset=utf-8", "", data)
+}
+
+func playlistPayload(l lineup, base, name, pass, extension string) []byte {
+	q := url.Values{"username": {name}, "password": {pass}}.Encode()
+	var out strings.Builder
+	fmt.Fprintf(&out, "#EXTM3U x-tvg-url=\"%s/output/epg?%s\" url-tvg=\"%s/output/epg?%s\"\n", tag(base), q, tag(base), q)
+	groups := map[string][]Channel{}
+	for _, c := range l.state.Channels {
+		if cat := l.category(c); cat != nil {
+			groups[cat.Key] = append(groups[cat.Key], c)
 		}
 	}
-	for _, cat := range sortedCategories(s) {
+	for _, cat := range sortedCategories(l.state) {
 		for _, c := range groups[cat.Key] {
 			fmt.Fprintf(&out, "#EXTINF:-1 tvg-id=\"%s\" tvg-chno=\"%d\" tvg-name=\"%s\" tvg-logo=\"%s/logo/%d?%s\" group-title=\"%s\",%s\n%s/live/%s/%s/%d%s\n",
 				tvgID(c.ID), c.ID, tag(c.Name), tag(base), c.ID, q, tag(categoryName(cat)), tag(c.Name), base, url.PathEscape(name), url.PathEscape(pass), c.ID, extension)
 		}
 	}
-	servePayload(w, r, "audio/x-mpegurl; charset=utf-8", "", []byte(out.String()))
+	return []byte(out.String())
 }
 
 func acceptsGzip(header string) bool {
@@ -223,11 +297,12 @@ func acceptsGzip(header string) bool {
 
 func (a *App) epg(w http.ResponseWriter, r *http.Request) {
 	s, _ := a.store.snapshot()
-	if _, _, ok := deviceAuth(s, r); !ok {
+	user, _, ok := deviceAuth(s, r)
+	if !ok {
 		http.Error(w, "Invalid device credentials", 401)
 		return
 	}
-	raw, gz := a.exports.get(s, time.Now())
+	raw, gz := a.exports.get(s, time.Now(), s.DeviceProfiles[user])
 	w.Header().Set("Vary", "Accept-Encoding")
 	if acceptsGzip(r.Header.Get("Accept-Encoding")) {
 		servePayload(w, r, "application/xml; charset=utf-8", "gzip", gz)
@@ -271,10 +346,17 @@ func (a *App) xtream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result := make([]map[string]any, 0)
+	lineup := newLineup(s, s.DeviceProfiles[user], time.Now())
 	switch action {
 	case "get_live_categories":
+		used := map[string]bool{}
+		for _, stream := range s.Channels {
+			if c := lineup.category(stream); c != nil {
+				used[c.Key] = true
+			}
+		}
 		for _, c := range sortedCategories(s) {
-			if !c.Hidden {
+			if used[c.Key] {
 				result = append(result, map[string]any{"category_id": strconv.Itoa(c.Number), "category_name": categoryName(c), "parent_id": 0})
 			}
 		}
@@ -282,21 +364,12 @@ func (a *App) xtream(w http.ResponseWriter, r *http.Request) {
 		filter := q.Get("category_id")
 		query := url.Values{"username": {user}, "password": {pass}}.Encode()
 		base := baseURL(s, r)
-		for _, c := range visibleChannels(s) {
-			cat := primaryCategory(s, c)
-			var ids []int
-			for _, k := range c.Categories {
-				if v := s.Categories[k]; v != nil && !v.Hidden {
-					ids = append(ids, v.Number)
-					if strconv.Itoa(v.Number) == filter {
-						cat = v
-					}
-				}
-			}
-			if filter != "" && strconv.Itoa(cat.Number) != filter {
+		for _, c := range s.Channels {
+			cat := lineup.category(c)
+			if cat == nil || filter != "" && strconv.Itoa(cat.Number) != filter {
 				continue
 			}
-			result = append(result, map[string]any{"num": c.ID, "stream_id": c.ID, "name": c.Name, "stream_type": "live", "category_id": strconv.Itoa(cat.Number), "category_ids": ids, "epg_channel_id": tvgID(c.ID), "stream_icon": fmt.Sprintf("%s/logo/%d?%s", base, c.ID, query), "tv_archive": 0, "direct_source": "", "added": "0"})
+			result = append(result, map[string]any{"num": c.ID, "stream_id": c.ID, "name": c.Name, "stream_type": "live", "category_id": strconv.Itoa(cat.Number), "category_ids": []int{cat.Number}, "epg_channel_id": tvgID(c.ID), "stream_icon": fmt.Sprintf("%s/logo/%d?%s", base, c.ID, query), "tv_archive": 0, "direct_source": "", "added": "0"})
 		}
 	case "get_short_epg", "get_simple_data_table":
 		id, _ := strconv.Atoi(q.Get("stream_id"))
@@ -309,8 +382,8 @@ func (a *App) xtream(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		lim = min(lim, 500)
-		if c := findChannel(s, id); c != nil && primaryCategory(s, *c) != nil {
-			now := time.Now()
+		if c := findChannel(s, id); c != nil && lineup.category(*c) != nil {
+			now := lineup.now
 			for _, p := range c.Guide {
 				if !p.Stop.After(now) || p.Start.After(now.Add(time.Duration(s.Settings.GuideDays)*24*time.Hour)) {
 					continue
@@ -337,13 +410,14 @@ func findChannel(s *State, id int) *Channel {
 
 func (a *App) logo(w http.ResponseWriter, r *http.Request) {
 	s, _ := a.store.snapshot()
-	if _, _, ok := deviceAuth(s, r); !ok {
+	user, _, ok := deviceAuth(s, r)
+	if !ok {
 		http.Error(w, "Invalid device credentials", 401)
 		return
 	}
 	id, _ := strconv.Atoi(r.PathValue("id"))
 	c := findChannel(s, id)
-	if c == nil || primaryCategory(s, *c) == nil {
+	if c == nil || newLineup(s, s.DeviceProfiles[user], time.Now()).category(*c) == nil {
 		http.NotFound(w, r)
 		return
 	}
@@ -377,7 +451,7 @@ func (a *App) live(w http.ResponseWriter, r *http.Request) {
 	stream := r.PathValue("stream")
 	id, _ := strconv.Atoi(strings.TrimSuffix(strings.TrimSuffix(stream, ".ts"), ".m3u8"))
 	c := findChannel(s, id)
-	if c == nil || primaryCategory(s, *c) == nil {
+	if c == nil || newLineup(s, s.DeviceProfiles[user], time.Now()).category(*c) == nil {
 		http.NotFound(w, r)
 		return
 	}
@@ -404,13 +478,14 @@ func (a *App) live(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) hlsOutput(w http.ResponseWriter, r *http.Request) {
 	s, _ := a.store.snapshot()
-	if _, _, ok := deviceAuth(s, r); !ok {
+	user, _, ok := deviceAuth(s, r)
+	if !ok {
 		http.Error(w, "Invalid device credentials", 401)
 		return
 	}
 	id, _ := strconv.Atoi(r.PathValue("channel"))
 	c := findChannel(s, id)
-	if c == nil || primaryCategory(s, *c) == nil || a.hls == nil {
+	if c == nil || newLineup(s, s.DeviceProfiles[user], time.Now()).category(*c) == nil || a.hls == nil {
 		http.NotFound(w, r)
 		return
 	}

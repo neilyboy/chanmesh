@@ -1,8 +1,11 @@
 package main
 
 import (
+	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"golang.org/x/text/unicode/norm"
@@ -17,7 +20,14 @@ var episodeTitle = regexp.MustCompile(`(?i)(?:\s*[[(](?:new|repeat|premiere|hd|l
 var eventGroup = regexp.MustCompile(`(?i)(?:\b(?:ppv|events?|replays?|pay[ -]+per[ -]+view|nfhs|flosports|fite|triller|dazn|ifollow|league pass|match extra|nba team pass)\b|(?:espn|kayo|flo sports)[ +])`)
 var emptyEvent = regexp.MustCompile(`(?i)\b(?:no (?:live |scheduled )?event(?:s)?(?: scheduled)?|off[ -]air|not in use|no game scheduled|placeholder|no stream available)\b`)
 var numberedEvent = regexp.MustCompile(`\b\d{1,5}\s*$`)
-var datedEvent = regexp.MustCompile(`(?i)\b(20\d{2}-\d{2}-\d{2})[T ](\d{1,2}):(\d{2})(?::\d{2})?`)
+
+const eventClock = `(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?\s*(Z|[+-]\d{2}:?\d{2}|UTC|GMT|[ECMP][SD]T|BST)?\b`
+const eventMonth = `Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?`
+
+var datedEvent = regexp.MustCompile(`(?i)\b(20\d{2}-\d{2}-\d{2})[T ]` + eventClock)
+var dayMonthEvent = regexp.MustCompile(`(?i)\b(\d{1,2})(?:st|nd|rd|th)?\s+(` + eventMonth + `)(?:,?\s+(20\d{2}))?\s*(?:@|at|,|-)?\s+` + eventClock)
+var monthDayEvent = regexp.MustCompile(`(?i)\b(` + eventMonth + `)\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(20\d{2}))?\s*(?:@|at|,|-)?\s+` + eventClock)
+var slotTitle = regexp.MustCompile(`(?i)^(?:(?:ppv|(?:live )?event|slot|feed|channel|stream)\s*[-#:]?\s*)?\d{1,5}$`)
 var matchup = regexp.MustCompile(`(?i)\s+(?:vs\.?|versus|v\.|@)\s+`)
 var eventPrefix = regexp.MustCompile(`(?i)^(?:(?:[\p{L}\p{N} .+&'’\-]{2,45})\s*[:|]\s*|(?:[^-]{2,30}\b(?:live|\d{1,2}:\d{2}))\s*-\s*)`)
 var regionalStation = regexp.MustCompile(`^([A-Z]{2})\s*\|\s*[^|]+\|`)
@@ -61,14 +71,8 @@ func normalizedTVG(tvg string) string {
 
 func isEvent(s Source) bool { return eventGroup.MatchString(s.Group) || event.MatchString(s.Name) }
 
-// Numbered slots are provider allocations, not cross-provider programme identities.
-func scheduledEventKey(source Source) string {
-	stamp := datedEvent.FindStringSubmatchIndex(source.Name)
-	if len(stamp) == 0 {
-		return ""
-	}
-	title := strings.TrimSpace(source.Name[:stamp[0]])
-	title = strings.TrimRight(title, " ([-")
+func eventTitle(title string) string {
+	title = strings.TrimRight(strings.TrimSpace(title), " ([-")
 	if last := strings.LastIndex(title, " ("); last >= 0 && strings.HasSuffix(title, ")") && matchup.MatchString(title[last:]) {
 		title = strings.Trim(title[last:], " ()")
 	}
@@ -79,19 +83,135 @@ func scheduledEventKey(source Source) string {
 		}
 		title = next
 	}
-	sides := matchup.Split(title, 2)
-	if len(sides) != 2 {
+	title = streamName(title)
+	if len(normalProgramme(title)) < 3 || emptyEvent.MatchString(title) || slotTitle.MatchString(title) {
 		return ""
 	}
-	a, b := normalizedName(sides[0]), normalizedName(sides[1])
-	if len(a) < 3 || len(b) < 3 || a == b {
+	switch normalProgramme(title) {
+	case "event", "events", "live", "live event", "live events", "ppv", "to be announced", "tba", "upcoming event", "programming":
 		return ""
+	default:
+		return title
 	}
-	hour := source.Name[stamp[4]:stamp[5]]
-	if len(hour) == 1 {
-		hour = "0" + hour
+}
+
+func eventKey(p Programme) string {
+	title := normalizedName(p.Title)
+	if sides := matchup.Split(p.Title, 2); len(sides) == 2 {
+		a, b := normalizedName(sides[0]), normalizedName(sides[1])
+		if a > b {
+			a, b = b, a
+		}
+		title = a + ":" + b
 	}
-	return "event:" + source.Name[stamp[2]:stamp[3]] + "T" + hour + source.Name[stamp[6]:stamp[7]] + ":" + a + ":" + b
+	return "event:" + p.Start.UTC().Format("2006-01-02T15:04") + ":" + title
+}
+
+func eventTime(date string, clock []string) (time.Time, error) {
+	offset := strings.ToUpper(clock[3])
+	switch offset {
+	case "EST":
+		offset = "-0500"
+	case "EDT":
+		offset = "-0400"
+	case "CST":
+		offset = "-0600"
+	case "CDT":
+		offset = "-0500"
+	case "MST":
+		offset = "-0700"
+	case "MDT":
+		offset = "-0600"
+	case "PST":
+		offset = "-0800"
+	case "PDT":
+		offset = "-0700"
+	case "BST":
+		offset = "+0100"
+	case "", "Z", "UTC", "GMT":
+		offset = "+0000"
+	}
+	timestamp, layout := date+" "+clock[0]+":"+clock[1], "2006-01-02 15:04"
+	if clock[2] != "" {
+		timestamp, layout = timestamp+" "+strings.ToUpper(clock[2]), "2006-01-02 3:04 PM"
+	}
+	return time.Parse(layout+" -0700", timestamp+" "+strings.ReplaceAll(offset, ":", ""))
+}
+
+func namedEvent(name string, now time.Time) Programme {
+	for i, pattern := range []*regexp.Regexp{datedEvent, dayMonthEvent, monthDayEvent} {
+		index := pattern.FindStringIndex(name)
+		if index == nil {
+			continue
+		}
+		stamp := pattern.FindStringSubmatch(name[index[0]:])
+		title := eventTitle(name[:index[0]])
+		if title == "" {
+			title = eventTitle(strings.TrimLeft(name[index[1]:], " )]:|-"))
+		}
+		if title == "" {
+			continue
+		}
+		if i == 0 {
+			if start, err := eventTime(stamp[1], stamp[2:]); err == nil {
+				return Programme{Title: title, Start: start, Stop: start.Add(3 * time.Hour)}
+			}
+			continue
+		}
+		day, month := stamp[1], stamp[2]
+		if i == 2 {
+			day, month = month, day
+		}
+		m, err := time.Parse("Jan", month[:3])
+		if err != nil {
+			continue
+		}
+		year, err := strconv.Atoi(stamp[3])
+		if err != nil {
+			year = now.Year()
+		}
+		if len(day) == 1 {
+			day = "0" + day
+		}
+		parse := func(y int) (time.Time, error) {
+			return eventTime(fmt.Sprintf("%04d-%02d-%s", y, m.Month(), day), stamp[4:])
+		}
+		start, err := parse(year)
+		if err != nil {
+			continue
+		}
+		if stamp[3] == "" && start.Sub(now) > 180*24*time.Hour {
+			start, err = parse(year - 1)
+		}
+		if stamp[3] == "" && now.Sub(start) > 180*24*time.Hour {
+			start, err = parse(year + 1)
+		}
+		if err == nil {
+			return Programme{Title: title, Start: start, Stop: start.Add(3 * time.Hour)}
+		}
+	}
+	return Programme{}
+}
+
+func scheduledEvent(source Source, guide []Programme, now time.Time) Programme {
+	named := namedEvent(source.Name, now)
+	var best Programme
+	for _, p := range guide {
+		p.Title = eventTitle(p.Title)
+		if p.Title == "" || !p.Stop.After(p.Start) || !p.Stop.After(now) {
+			continue
+		}
+		if !named.Start.IsZero() && eventKey(p) != eventKey(named) {
+			continue
+		}
+		if best.Start.IsZero() || p.Start.Before(best.Start) {
+			best = p
+		}
+	}
+	if !best.Start.IsZero() {
+		return best
+	}
+	return named
 }
 
 func qualifiedLocal(s Source) string {

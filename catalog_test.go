@@ -1,11 +1,9 @@
 package main
 
 import (
-	"crypto/sha256"
 	"encoding/csv"
 	"fmt"
 	"io"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sort"
@@ -149,7 +147,7 @@ func TestPrivateCatalog(t *testing.T) {
 			if decisions[src.ID] == "keep" && isEvent(src) && len(p.Guide[strings.ToLower(strings.TrimSpace(src.TVG))]) == 0 {
 				if emptyEvent.MatchString(src.Name) {
 					idle++
-				} else if numberedEvent.MatchString(src.Name) && scheduledEventKey(src) == "" {
+				} else if numberedEvent.MatchString(src.Name) && namedEvent(src.Name, now).Start.IsZero() {
 					unnamedEvent++
 				}
 			}
@@ -182,6 +180,9 @@ func TestPrivateCatalog(t *testing.T) {
 	t.Logf("event inputs: explicit_idle=%d unidentified_numbered_slots=%d", idle, unnamedEvent)
 	type bucket struct{ Channels, Singleton, NoGuide int }
 	totals := map[string]bucket{}
+	exported := newLineup(s, nil, now)
+	exportedTotals := map[string]int{}
+	otherGroups := map[string]bool{}
 	for _, c := range s.Channels {
 		primary := primaryCategory(s, c)
 		key := "hidden"
@@ -192,6 +193,7 @@ func TestPrivateCatalog(t *testing.T) {
 		case strings.HasPrefix(key, "us-local:") || key == "locals":
 			key = "us-local"
 		case strings.HasPrefix(key, "provider:"):
+			otherGroups[key] = true
 			key = "other provider groups"
 		case strings.HasPrefix(key, "sports:"):
 			key = "sports"
@@ -205,6 +207,18 @@ func TestPrivateCatalog(t *testing.T) {
 			v.NoGuide++
 		}
 		totals[key] = v
+		if cat := exported.category(c); cat != nil {
+			k := cat.Key
+			switch {
+			case strings.HasPrefix(k, "us-local:") || k == "locals":
+				k = "us-local"
+			case strings.HasPrefix(k, "provider:"):
+				k = "other provider groups"
+			case strings.HasPrefix(k, "sports:"):
+				k = "sports"
+			}
+			exportedTotals[k]++
+		}
 	}
 	keys := make([]string, 0, len(totals))
 	for key := range totals {
@@ -214,17 +228,11 @@ func TestPrivateCatalog(t *testing.T) {
 	for _, key := range keys {
 		v := totals[key]
 		t.Logf("category %s: channels=%d singleton=%d no_guide=%d", key, v.Channels, v.Singleton, v.NoGuide)
+		t.Logf("default category %s: channels=%d", key, exportedTotals[key])
 	}
-	s.Devices["fixture"] = sha256.Sum256([]byte("fixture-preview-password"))
-	store := &Store{state: s}
-	app := &App{store: store}
-	req := httptest.NewRequest("GET", "http://chanmesh.test/output/m3u?username=fixture&password=fixture-preview-password", nil)
-	out := httptest.NewRecorder()
-	app.playlist(out, req)
-	if out.Code != 200 {
-		t.Fatal(out.Code)
-	}
+	t.Logf("remaining provider-defined categories=%d", len(otherGroups))
+	out := playlistPayload(exported, "http://chanmesh.test", "fixture", "fixture-preview-password", ".ts")
 	var cache GuideCache
-	raw, gzip := cache.get(s, now)
-	t.Logf("exports: m3u_bytes=%d playlist_rows=%d xmltv_bytes=%d xmltv_gzip_bytes=%d programmes=%d", out.Body.Len(), strings.Count(out.Body.String(), "#EXTINF:"), len(raw), len(gzip), strings.Count(string(raw), "<programme "))
+	raw, gzip := cache.get(s, now, nil)
+	t.Logf("exports: m3u_bytes=%d playlist_rows=%d xmltv_bytes=%d xmltv_gzip_bytes=%d programmes=%d", len(out), strings.Count(string(out), "#EXTINF:"), len(raw), len(gzip), strings.Count(string(raw), "<programme "))
 }

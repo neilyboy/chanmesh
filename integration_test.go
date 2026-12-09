@@ -136,6 +136,27 @@ func TestProviderToDevice(t *testing.T) {
 	if w := request("GET", "/api/state", "", "", "", true); w.Code != 200 || strings.Contains(w.Body.String(), testprovider.Password) {
 		t.Fatal("admin state exposes provider credentials")
 	}
+	if w := request("PUT", "/api/devices/"+creds["username"], `{"Categories":[]}`, "", "", true); w.Code != 200 {
+		t.Fatalf("save empty device profile: %d %s", w.Code, w.Body)
+	}
+	for _, path := range []string{"/output/m3u?", "/xmltv.php?", "/player_api.php?action=get_live_streams&"} {
+		if w := request("GET", path+q, "", "", "", false); w.Code != 200 || strings.Contains(w.Body.String(), "chanmesh.1") {
+			t.Fatalf("empty profile leaked a channel on %s: %d", path, w.Code)
+		}
+	}
+	if w := request("GET", "/stream/1.ts?"+q, "", "", "", false); w.Code != 404 {
+		t.Fatalf("profile did not restrict playback: %d", w.Code)
+	}
+	restore, _ := json.Marshal(map[string][]string{"Categories": first.Categories})
+	if w := request("PUT", "/api/devices/"+creds["username"], string(restore), "", "", true); w.Code != 200 {
+		t.Fatalf("save selected categories: %d %s", w.Code, w.Body)
+	}
+	if w := request("GET", "/xmltv.php?"+q, "", "", "", false); w.Code != 200 || !strings.Contains(w.Body.String(), "chanmesh.1") {
+		t.Fatal("selected category did not restore its guide")
+	}
+	if w := request("PUT", "/api/devices/"+creds["username"], `{"Categories":null}`, "", "", true); w.Code != 200 {
+		t.Fatalf("restore default profile: %d %s", w.Code, w.Body)
+	}
 
 	splitBody, _ := json.Marshal(map[string]any{"Channel": first.ID, "Source": first.Sources[1].ID})
 	if w := request("POST", "/api/split", string(splitBody), "", "", true); w.Code != 200 {

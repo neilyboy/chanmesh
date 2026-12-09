@@ -1,9 +1,56 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestScheduledEventLineup(t *testing.T) {
+	now := time.Date(2026, 6, 2, 14, 0, 0, 0, time.UTC)
+	s := newState()
+	s.Providers["a"] = &Provider{ID: "a", Enabled: true, Priority: 10, Streams: []Source{
+		{ID: "a1", Provider: "a", Group: "USA | Events", Name: "Circuit 25: Tridents vs Bullfrogs (2026-06-02 10:30 EDT)"},
+		{ID: "a2", Provider: "a", Group: "USA | Events", Name: "Circuit 23"},
+		{ID: "a3", Provider: "a", Group: "USA | Events", Name: "Fictional Awards (2026-06-03 14:30 UTC)"},
+		{ID: "a4", Provider: "a", Group: "USA | Events", Name: "Fictional Conference (2026-06-02 10:00 UTC)"},
+		{ID: "a5", Provider: "a", Group: "UK | 24/7", Name: "Endless Stories"},
+	}}
+	s.Providers["b"] = &Provider{ID: "b", Enabled: true, Streams: []Source{
+		{ID: "b1", Provider: "b", Group: "UK | PPV", Name: "Game Network: Bullfrogs versus Tridents (2 June at 2:30 PM UTC)"},
+	}}
+	rebuild(s, now)
+	at := func(when time.Time, profile []string) []Channel { return newLineup(s, profile, when).channels() }
+	initial := at(now, nil)
+	if len(initial) != 1 || len(initial[0].Sources) != 2 || initial[0].Name != "Tridents vs Bullfrogs" || len(initial[0].Guide) != 1 {
+		t.Fatalf("unexpected scheduled event lineup: %+v", initial)
+	}
+	var cache GuideCache
+	before, _ := cache.get(s, now, nil)
+	if !strings.Contains(string(before), "Tridents vs Bullfrogs") || strings.Contains(string(before), "Fictional Awards") {
+		t.Fatal("bad initial event XMLTV")
+	}
+	if len(at(now, []string{"247"})) != 1 || len(at(now, []string{})) != 0 {
+		t.Fatal("device categories not applied")
+	}
+	// Move the event across the 24-hour cutoff within an already cached period.
+	for i := range s.Channels {
+		if s.Channels[i].Name == "Fictional Awards" {
+			s.Channels[i].Event.Start = now.Add(24*time.Hour + time.Minute)
+			s.Channels[i].Guide[0] = *s.Channels[i].Event
+		}
+	}
+	s.Revision++
+	cache.get(s, now, nil)
+	after, _ := cache.get(s, now.Add(time.Minute), nil)
+	if !strings.Contains(string(after), "Fictional Awards") {
+		t.Fatal("cached event failed to enter the visibility window")
+	}
+	s.Settings.Include247, s.Settings.IncludeNumberedEvents = true, true
+	if len(at(now, nil)) != 3 {
+		t.Fatal("default inclusion toggles not applied")
+	}
+}
 
 func TestCatalogEventAndNameIdentity(t *testing.T) {
 	state := newState()

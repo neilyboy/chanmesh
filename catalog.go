@@ -136,6 +136,12 @@ func taxonomy(s Source, settings Settings) []family {
 		}
 		return false
 	}
+	if alwaysOn(s) {
+		return []family{{"247", "24/7", 65, false}}
+	}
+	if isEvent(s) {
+		return []family{{"events", "PPV / Events", 66, false}}
+	}
 	if st := station(s.Name); st != "" || contains("local", "locals", "affiliate", "affiliates") {
 		m := stations[st]
 		state := states[strings.ToLower(m.State)]
@@ -162,15 +168,9 @@ func taxonomy(s Source, settings Settings) []family {
 	switch {
 	case contains("adult", "xxx") || strings.HasPrefix(group, "18+"):
 		return []family{{"adult", "Adult", 95, false}}
-	case contains("24 7", "247"):
-		return []family{{"247", "24/7", 65, false}}
-	case isEvent(s):
-		return []family{{"events", "PPV / Events", 66, false}}
-	case contains("entertainment", "general", "variety"):
-		return []family{{"entertainment", "Entertainment", 10, false}}
-	case contains("news"):
+	case contains("news", "business news", "weather", "cspan", "c span", "bloomberg", "cnbc", "msnbc", "cnn"):
 		return []family{{"news", "News", 25, false}}
-	case contains("sports", "sport", "espn", "nfl", "nba", "mlb", "nhl", "mls", "premier league", "f1"):
+	case contains("sports", "sport", "espn", "nfl", "nba", "mlb", "nhl", "mls", "premier league", "f1", "football", "soccer", "cricket", "rugby", "racing", "hockey", "basketball", "baseball", "golf", "tennis", "motor sports", "motorsport", "bein"):
 		out := []family{{"sports", "Sports", 45, false}}
 		if settings.SportsSubgroups {
 			for _, league := range []string{"nfl", "nba", "mlb", "nhl", "mls", "premier league", "f1"} {
@@ -184,14 +184,16 @@ func taxonomy(s Source, settings Settings) []family {
 			}
 		}
 		return out
-	case contains("movie", "movies", "cinema", "films", "hbo"):
+	case contains("movie", "movies", "cinema", "films", "hbo", "cinemax", "starz", "showtime", "turner classic movies", "tcm"):
 		return []family{{"movies", "Movies", 30, false}}
-	case contains("kids", "children", "cartoons", "cbeebies", "nickelodeon"):
+	case contains("kids", "children", "cartoon", "cartoons", "cbeebies", "nickelodeon", "nick jr", "disney channel", "disney junior", "disney xd", "babytv", "pbs kids"):
 		return []family{{"kids", "Kids", 32, false}}
-	case contains("documentary", "documentaries", "discovery", "nature"):
+	case contains("documentary", "documentaries", "discovery", "nature", "national geographic", "nat geo", "animal planet", "smithsonian", "science channel", "history channel"):
 		return []family{{"documentary", "Documentary", 34, false}}
-	case contains("music"):
+	case contains("music", "radio", "mtv", "stingray", "vevo"):
 		return []family{{"music", "Music", 36, false}}
+	case contains("entertainment", "general", "variety", "lifestyle", "reality", "comedy", "drama", "talk shows", "food network", "hgtv", "travel channel", "game show"):
+		return []family{{"entertainment", "Entertainment", 10, false}}
 	case label != "" && !containsOnlyRegion(label):
 		return []family{{"provider:" + label, regionPrefix.ReplaceAllString(group, ""), 80, true}}
 	case contains("uk", "british", "united kingdom"):
@@ -203,6 +205,11 @@ func taxonomy(s Source, settings Settings) []family {
 	default:
 		return []family{{"entertainment", "Entertainment", 10, false}}
 	}
+}
+
+func alwaysOn(s Source) bool {
+	text := " " + normal(s.Group+" "+s.Name) + " "
+	return strings.Contains(text, " 24 7 ") || strings.Contains(text, " 247 ") || strings.Contains(text, " always on ")
 }
 
 var teamLabel = regexp.MustCompile(`(?i)^(?:nfl|nba|mlb|nhl|mls)\s+.+`)
@@ -256,6 +263,8 @@ func guideKeys(guide []Programme, now time.Time) []string {
 }
 
 type candidate struct {
+	event                  Programme
+	numbered               bool
 	source                 Source
 	guide                  []Programme
 	aliases                []string
@@ -320,18 +329,26 @@ func rebuild(s *State, now time.Time) {
 				continue
 			}
 			guide := p.Guide[strings.ToLower(strings.TrimSpace(source.TVG))]
-			isEventSource := isEvent(source)
+			always := alwaysOn(source)
+			isEventSource := isEvent(source) && !always
 			if isEventSource && len(guide) == 0 && emptyEvent.MatchString(source.Name) {
 				continue
 			}
 			c := candidate{source: source, guide: guide, variant: strings.ReplaceAll(strings.ToLower(shift.FindString(source.Name)), " ", ""), callsign: station(source.Name), forced: s.Forced[source.ID], geo: region(source)}
+			if always {
+				c.variant = "247:" + c.variant
+			}
 			if c.forced != 0 {
 				c.aliases = append(c.aliases, fmt.Sprintf("forced:%d", c.forced))
 			}
-			if knownEvent := scheduledEventKey(source); isEventSource && knownEvent != "" {
-				c.aliases = append(c.aliases, knownEvent)
-			}
-			if !isEventSource || len(guide) > 0 {
+			if isEventSource {
+				c.event = scheduledEvent(source, guide, now)
+				c.numbered = c.event.Start.IsZero() && numberedEvent.MatchString(strings.TrimSpace(source.Name)) && !matchup.MatchString(source.Name)
+				c.callsign, c.geo, c.variant = "", "", ""
+				if !c.event.Start.IsZero() {
+					c.aliases = append(c.aliases, eventKey(c.event))
+				}
+			} else {
 				c.aliases = append(c.aliases, guideKeys(guide, now)...)
 				tvg := normalizedTVG(source.TVG)
 				if tvg != "" {
@@ -488,6 +505,11 @@ func rebuild(s *State, now time.Time) {
 				}
 			}
 			channel.Sources = append(channel.Sources, c.source)
+			channel.NumberedSlot = channel.NumberedSlot || c.numbered
+			if !c.event.Start.IsZero() && channel.Event == nil {
+				event := c.event
+				channel.Event = &event
+			}
 			coverage := 0
 			for _, programme := range c.guide {
 				if programme.Stop.After(now) {
@@ -515,6 +537,10 @@ func rebuild(s *State, now time.Time) {
 				}
 				cat.LastSeen = now
 			}
+		}
+		if channel.Event != nil {
+			channel.Name = channel.Event.Title
+			channel.Guide = []Programme{*channel.Event}
 		}
 		out = append(out, channel)
 	}
