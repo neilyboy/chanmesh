@@ -1,0 +1,196 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"embed"
+	"encoding/json"
+	"errors"
+	"flag"
+	"io"
+	"io/fs"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+)
+
+//go:embed all:web/dist
+var assets embed.FS
+
+type App struct {
+	store     *Store
+	scheduler *Scheduler
+	exports   GuideCache
+	admin     [32]byte
+	tuner     Tuner
+}
+
+func main() {
+	addr := flag.String("listen", "127.0.0.1:8080", "HTTP listen address")
+	dir := flag.String("data", "data", "private database directory")
+	flag.Parse()
+	pass := os.Getenv("CHANMESH_ADMIN_PASSWORD")
+	if len(pass) < 12 {
+		log.Fatal("set CHANMESH_ADMIN_PASSWORD to at least 12 characters")
+	}
+	store, err := openStore(*dir)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer store.db.Close()
+	scheduler := &Scheduler{store: store, fetcher: newFetcher(), wake: make(chan struct{}, 1)}
+	app := &App{store: store, scheduler: scheduler, admin: sha256.Sum256([]byte(pass)), tuner: DisabledTuner{}}
+	if os.Getenv("CHANMESH_ALLOW_STREAM_REDIRECT") == "1" {
+		app.tuner = RedirectTuner{}
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	go scheduler.run(ctx)
+	go app.watch(ctx)
+	srv := &http.Server{Addr: *addr, Handler: app.handler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, BaseContext: func(_ net.Listener) context.Context { return ctx }}
+	go func() {
+		<-ctx.Done()
+		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(closeCtx)
+	}()
+	log.Printf("ChanMesh listening on %s", *addr)
+	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Fatal(err)
+	}
+}
+
+func (a *App) handler() http.Handler {
+	m := http.NewServeMux()
+	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { textJSON(w, 200, map[string]string{"status": "ok"}) })
+	m.Handle("GET /output/m3u", http.HandlerFunc(a.playlist))
+	m.Handle("GET /get.php", http.HandlerFunc(a.playlist))
+	m.Handle("GET /output/epg", http.HandlerFunc(a.epg))
+	m.Handle("GET /xmltv.php", http.HandlerFunc(a.epg))
+	m.Handle("GET /player_api.php", http.HandlerFunc(a.xtream))
+	m.Handle("GET /logo/{id}", http.HandlerFunc(a.logo))
+	m.Handle("GET /live/{user}/{pass}/{stream}", http.HandlerFunc(a.live))
+	m.Handle("GET /stream/{stream}", http.HandlerFunc(a.live))
+	m.Handle("GET /api/events", a.authorize(http.HandlerFunc(a.events)))
+	m.Handle("/api/", a.authorize(http.HandlerFunc(a.api)))
+	web, _ := fs.Sub(assets, "web/dist")
+	files := http.FileServer(http.FS(web))
+	m.Handle("/", a.authorize(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			index, err := fs.ReadFile(web, "index.html")
+			if err != nil {
+				http.Error(w, "Build the web UI before compiling ChanMesh", 503)
+				return
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write(index)
+			return
+		}
+		files.ServeHTTP(w, r)
+	})))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		m.ServeHTTP(w, r)
+	})
+}
+
+func (a *App) authorize(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		name, pass, ok := r.BasicAuth()
+		hash := sha256.Sum256([]byte(pass))
+		if !ok || name != "admin" || subtle.ConstantTimeCompare(hash[:], a.admin[:]) != 1 {
+			w.Header().Set("WWW-Authenticate", `Basic realm="ChanMesh Admin", charset="UTF-8"`)
+			textJSON(w, 401, map[string]string{"error": "Admin authentication required"})
+			return
+		}
+		if r.Method != "GET" && r.Method != "HEAD" && (r.Header.Get("Sec-Fetch-Site") == "cross-site" ||
+			!strings.HasPrefix(r.Header.Get("Content-Type"), "application/json")) {
+			textJSON(w, 403, map[string]string{"error": "Expected a same-origin JSON request"})
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func textJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func decode(w http.ResponseWriter, r *http.Request, v any) error {
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	d.DisallowUnknownFields()
+	if d.Decode(v) != nil || d.Decode(new(any)) != io.EOF {
+		return errors.New("invalid request body")
+	}
+	return nil
+}
+
+func (a *App) events(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "Streaming not supported", 500)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("X-Accel-Buffering", "no")
+	ticker := time.NewTicker(20 * time.Second)
+	defer ticker.Stop()
+	for {
+		_, changed := a.store.snapshot()
+		if _, err := io.WriteString(w, "data: state\n\n"); err != nil {
+			return
+		}
+		flusher.Flush()
+		select {
+		case <-r.Context().Done():
+			return
+		case <-changed:
+		case <-ticker.C:
+		}
+	}
+}
+
+func (a *App) watch(ctx context.Context) {
+	ticker := time.NewTicker(15 * time.Minute)
+	defer ticker.Stop()
+	var lastAlert time.Time
+	first := true
+	for {
+		state, changed := a.store.snapshot()
+		a.exports.get(state, time.Now())
+		threshold := lastAlert
+		for _, alert := range state.Alerts {
+			if alert.Time.After(lastAlert) {
+				lastAlert = alert.Time
+			}
+			if !first && alert.Time.After(threshold) && state.Settings.NtfyURL != "" {
+				req, err := http.NewRequestWithContext(ctx, http.MethodPost, state.Settings.NtfyURL, strings.NewReader(alert.Text))
+				if err == nil {
+					client := http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+					resp, e := client.Do(req)
+					if e == nil {
+						_ = resp.Body.Close()
+					}
+				}
+			}
+		}
+		first = false
+		select {
+		case <-ctx.Done():
+			return
+		case <-changed:
+		case <-ticker.C:
+		}
+	}
+}

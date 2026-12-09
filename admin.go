@@ -1,0 +1,423 @@
+package main
+
+import (
+	"crypto/sha256"
+	"errors"
+	"net/http"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type providerForm struct {
+	Name, Kind, URL, Username, Password, EPG string
+	Enabled, ClearEPG                        bool
+	MaxConnections, Priority, RefreshMinutes int
+}
+
+type providerView struct {
+	ID, Name, Kind, Origin, Error, GuideError                                            string
+	Enabled, HasEPG                                                                      bool
+	MaxConnections, Priority, RefreshMinutes, Active, AccountMax, Streams, GuideChannels int
+	Expiry                                                                               int64
+	LastAttempt, LastSuccess, Next                                                       time.Time
+}
+
+func publicProvider(p *Provider) providerView {
+	origin := ""
+	if u, e := webURL(p.URL); e == nil {
+		origin = u.Hostname()
+	}
+	return providerView{p.ID, p.Name, p.Kind, origin, p.Error, p.GuideError, p.Enabled, p.EPG != "", p.MaxConnections, p.Priority, p.RefreshMinutes, p.Active, p.AccountMax, len(p.Streams), len(p.Guide), p.Expiry, p.LastAttempt, p.LastSuccess, p.Next}
+}
+
+type sourceView struct{ ID, Provider, Name, Group, TVG string }
+type channelView struct {
+	ID         int
+	Name       string
+	Categories []string
+	Sources    []sourceView
+	Programmes int
+}
+
+var (
+	deviceName = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,40}$`)
+	zipCode    = regexp.MustCompile(`^[0-9]{5}$`)
+)
+
+func page(r *http.Request, total int) (int, int) {
+	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	return min(total, max(0, offset)), min(total, min(total, max(0, offset))+50)
+}
+
+func (a *App) api(w http.ResponseWriter, r *http.Request) {
+	if r.Method == "GET" {
+		a.readAPI(w, r)
+		return
+	}
+	var result any = map[string]bool{"ok": true}
+	var err error
+	mutate := func(fn func(*State) error) error { return a.store.update(fn) }
+	refresh := func(fn func(*State) error) error {
+		return mutate(func(s *State) error {
+			if err := fn(s); err != nil {
+				return err
+			}
+			rebuild(s, time.Now())
+			return nil
+		})
+	}
+	p := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	id := ""
+	if len(p) == 3 {
+		id = p[2]
+	}
+	switch {
+	case (r.Method == "POST" && r.URL.Path == "/api/providers") || (r.Method == "PUT" && p[1] == "providers" && id != ""):
+		var form providerForm
+		if err = decode(w, r, &form); err != nil {
+			break
+		}
+		if id == "" {
+			id = randomID(8)
+		}
+		err = refresh(func(s *State) error {
+			previous := s.Providers[id]
+			if r.Method == "PUT" && previous == nil {
+				return errors.New("provider not found")
+			}
+			next, e := updateProvider(previous, id, form)
+			if e != nil {
+				return e
+			}
+			s.Providers[id] = next
+			return nil
+		})
+		if err == nil {
+			a.scheduler.notify()
+		}
+	case r.Method == "DELETE" && p[1] == "providers" && id != "":
+		err = refresh(func(s *State) error { delete(s.Providers, id); return nil })
+	case r.Method == "POST" && p[1] == "refresh" && id != "":
+		err = a.scheduler.refresh(r.Context(), id, true)
+	case r.Method == "PUT" && r.URL.Path == "/api/settings":
+		var form struct {
+			Settings
+			ClearNtfy bool
+		}
+		if err = decode(w, r, &form); err != nil {
+			break
+		}
+		err = refresh(func(s *State) error {
+			if form.GuideDays < 1 || form.GuideDays > 7 {
+				return errors.New("guide window must be 1–7 days")
+			}
+			if form.ZIP != "" && !zipCode.MatchString(form.ZIP) {
+				return errors.New("enter a five-digit ZIP or leave it blank")
+			}
+			if form.PublicURL != "" {
+				u, e := webURL(form.PublicURL)
+				if e != nil || u.RawQuery != "" || (u.Path != "" && u.Path != "/") {
+					return errors.New("public URL must be an HTTP(S) origin")
+				}
+			}
+			if form.NtfyURL != "" {
+				if _, e := webURL(form.NtfyURL); e != nil {
+					return e
+				}
+			} else if !form.ClearNtfy {
+				form.NtfyURL = s.Settings.NtfyURL
+			}
+			s.Settings = form.Settings
+			return nil
+		})
+	case r.Method == "POST" && r.URL.Path == "/api/rules":
+		var f struct{ ID, Scope, Decision string }
+		if err = decode(w, r, &f); err != nil {
+			break
+		}
+		err = refresh(func(s *State) error {
+			if f.Decision != "keep" && f.Decision != "drop" {
+				return errors.New("invalid decision")
+			}
+			for _, item := range s.Reviews {
+				if item.ID != f.ID {
+					continue
+				}
+				var key string
+				switch f.Scope {
+				case "source":
+					key = "source:" + item.ID
+				case "group":
+					if normal(item.Group) != "" {
+						key = "group:" + normal(item.Group)
+					}
+				case "name":
+					if normal(item.Name) != "" {
+						key = "name:" + normal(item.Name)
+					}
+				}
+				if key == "" {
+					return errors.New("invalid or empty rule scope")
+				}
+				s.Rules[key] = f.Decision
+				return nil
+			}
+			return errors.New("review item no longer exists")
+		})
+	case r.Method == "DELETE" && r.URL.Path == "/api/rules":
+		err = refresh(func(s *State) error { delete(s.Rules, r.URL.Query().Get("key")); return nil })
+	case r.Method == "PUT" && p[1] == "categories" && id != "":
+		var f struct {
+			Name   string
+			Order  int
+			Hidden bool
+		}
+		if err = decode(w, r, &f); err != nil {
+			break
+		}
+		err = mutate(func(s *State) error {
+			number, _ := strconv.Atoi(id)
+			for _, c := range s.Categories {
+				if c.Number == number {
+					c.Override = strings.TrimSpace(f.Name)
+					c.Order = f.Order
+					c.Hidden = f.Hidden
+					return nil
+				}
+			}
+			return errors.New("category not found")
+		})
+	case r.Method == "POST" && r.URL.Path == "/api/merge":
+		var f struct{ Target, Other int }
+		if err = decode(w, r, &f); err != nil {
+			break
+		}
+		err = refresh(func(s *State) error {
+			left, right := findChannel(s, f.Target), findChannel(s, f.Other)
+			if left == nil || right == nil || f.Target == f.Other {
+				return errors.New("choose two different channel IDs")
+			}
+			// Update persisted choices, including sources temporarily missing.
+			for k, v := range s.Forced {
+				if v == f.Other {
+					s.Forced[k] = f.Target
+				}
+			}
+			for _, ch := range []*Channel{left, right} {
+				for _, src := range ch.Sources {
+					s.Forced[src.ID] = f.Target
+				}
+			}
+			return nil
+		})
+	case r.Method == "POST" && r.URL.Path == "/api/split":
+		var f struct {
+			Channel int
+			Source  string
+		}
+		if err = decode(w, r, &f); err != nil {
+			break
+		}
+		err = refresh(func(s *State) error {
+			ch := findChannel(s, f.Channel)
+			if ch == nil || len(ch.Sources) < 2 {
+				return errors.New("pick a channel with multiple sources")
+			}
+			exists := false
+			for _, src := range ch.Sources {
+				if src.ID == f.Source {
+					exists = true
+				}
+			}
+			if !exists {
+				return errors.New("source not found")
+			}
+			for _, src := range ch.Sources {
+				s.Forced[src.ID] = ch.ID
+			}
+			s.Forced[f.Source] = s.NextChannel
+			s.NextChannel++
+			return nil
+		})
+	case r.Method == "POST" && r.URL.Path == "/api/devices":
+		var f struct{ Name, Username string }
+		if err = decode(w, r, &f); err != nil {
+			break
+		}
+		if !deviceName.MatchString(f.Username) || f.Username == "admin" || strings.TrimSpace(f.Name) == "" {
+			err = errors.New("enter a device label and a unique username (letters, digits, dash, underscore)")
+			break
+		}
+		pass := randomID(18)
+		err = mutate(func(s *State) error {
+			if _, ok := s.Devices[f.Username]; ok {
+				return errors.New("device username already exists")
+			}
+			s.Devices[f.Username] = sha256.Sum256([]byte(pass))
+			s.DeviceNames[f.Username] = strings.TrimSpace(f.Name)
+			return nil
+		})
+		if err == nil {
+			result = map[string]string{"username": f.Username, "password": pass}
+		}
+	case r.Method == "DELETE" && p[1] == "devices" && id != "":
+		err = mutate(func(s *State) error { delete(s.Devices, id); delete(s.DeviceNames, id); return nil })
+	default:
+		textJSON(w, 404, map[string]string{"error": "unknown endpoint"})
+		return
+	}
+	if err != nil {
+		textJSON(w, 400, map[string]string{"error": err.Error()})
+		return
+	}
+	textJSON(w, 200, result)
+}
+
+func updateProvider(previous *Provider, id string, form providerForm) (*Provider, error) {
+	p := Provider{ID: id}
+	if previous != nil {
+		p = *previous
+	}
+	p.Name = strings.TrimSpace(form.Name)
+	p.Kind = form.Kind
+	p.Enabled = form.Enabled
+	if p.Name == "" || (p.Kind != "xtream" && p.Kind != "m3u") {
+		return nil, errors.New("provider name and type are required")
+	}
+	if form.URL != "" {
+		p.URL = strings.TrimSpace(form.URL)
+	}
+	if form.Username != "" {
+		p.Username = form.Username
+	}
+	if form.Password != "" {
+		p.Password = form.Password
+	}
+	if form.ClearEPG {
+		p.EPG = ""
+	}
+	if form.EPG != "" {
+		p.EPG = strings.TrimSpace(form.EPG)
+	}
+	if _, err := webURL(p.URL); err != nil {
+		return nil, err
+	}
+	if p.EPG != "" {
+		if _, err := webURL(p.EPG); err != nil {
+			return nil, err
+		}
+	}
+	if p.Kind == "xtream" && (p.Username == "" || p.Password == "") {
+		return nil, errors.New("Xtream username and password are required")
+	}
+	if p.Kind == "m3u" {
+		p.Username, p.Password = "", ""
+	}
+	if form.RefreshMinutes == 0 {
+		form.RefreshMinutes = 60
+	}
+	if form.MaxConnections == 0 {
+		form.MaxConnections = 1
+	}
+	if form.RefreshMinutes < 30 || form.RefreshMinutes > 1440 || form.MaxConnections < 1 || form.MaxConnections > 100 || form.Priority > 100 || form.Priority < 0 {
+		return nil, errors.New("refresh 30–1440 min, max connections 1–100, priority 0–100")
+	}
+	p.MaxConnections, p.Priority, p.RefreshMinutes = form.MaxConnections, form.Priority, form.RefreshMinutes
+	if previous != nil && (p.URL != previous.URL || p.Kind != previous.Kind || p.Username != previous.Username || p.Password != previous.Password || p.EPG != previous.EPG) {
+		p.LastGuideAttempt = time.Time{}
+		p.Guide, p.Streams = nil, nil
+		p.Error, p.GuideError = "", ""
+		p.Next = maxTime(time.Now(), p.LastAttempt.Add(30*time.Minute))
+	} else if previous != nil && p.RefreshMinutes != previous.RefreshMinutes && p.Failures == 0 {
+		p.Next = maxTime(time.Now(), p.LastAttempt.Add(time.Duration(p.RefreshMinutes)*time.Minute))
+	}
+	return &p, nil
+}
+
+func maxTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return b
+	}
+	return a
+}
+
+func (a *App) readAPI(w http.ResponseWriter, r *http.Request) {
+	s, _ := a.store.snapshot()
+	switch r.URL.Path {
+	case "/api/state":
+		providers := make([]providerView, 0, len(s.Providers))
+		totalSources, epg := 0, 0
+		for _, p := range s.Providers {
+			providers = append(providers, publicProvider(p))
+			totalSources += len(p.Streams)
+		}
+		sort.Slice(providers, func(i, j int) bool { return providers[i].Name < providers[j].Name })
+		for _, c := range s.Channels {
+			if len(c.Guide) > 0 {
+				epg++
+			}
+		}
+		settings := s.Settings
+		settings.NtfyURL = ""
+		devices := make([]map[string]string, 0, len(s.Devices))
+		for user := range s.Devices {
+			devices = append(devices, map[string]string{"Username": user, "Name": s.DeviceNames[user]})
+		}
+		sort.Slice(devices, func(i, j int) bool { return devices[i]["Username"] < devices[j]["Username"] })
+		counts := map[string]int{}
+		for _, c := range s.Channels {
+			for _, k := range c.Categories {
+				counts[k]++
+			}
+		}
+		textJSON(w, 200, map[string]any{"providers": providers, "channels": len(s.Channels), "sources": totalSources, "review": len(s.Reviews),
+			"epg": epg, "categories": sortedCategories(s), "categoryCounts": counts, "settings": settings, "devices": devices,
+			"alerts": s.Alerts, "rules": s.Rules, "market": zipMarket(settings.ZIP), "ntfy": s.Settings.NtfyURL != "", "base": baseURL(s, r)})
+	case "/api/channels":
+		q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+		var found []Channel
+		filter := r.URL.Query().Get("category")
+		for _, c := range s.Channels {
+			if filter != "" {
+				matched := false
+				for _, k := range c.Categories {
+					if k == filter || filter == "locals:*" && (strings.HasPrefix(k, "us-local:") || k == "locals") {
+						matched = true
+						break
+					}
+				}
+				if !matched {
+					continue
+				}
+			}
+			if strings.Contains(strings.ToLower(c.Name), q) || q == strconv.Itoa(c.ID) {
+				found = append(found, c)
+			}
+		}
+		start, end := page(r, len(found))
+		rows := make([]channelView, 0, end-start)
+		for _, c := range found[start:end] {
+			src := make([]sourceView, 0, len(c.Sources))
+			for _, s := range c.Sources {
+				src = append(src, sourceView{s.ID, s.Provider, s.Name, s.Group, s.TVG})
+			}
+			rows = append(rows, channelView{c.ID, c.Name, c.Categories, src, len(c.Guide)})
+		}
+		textJSON(w, 200, map[string]any{"total": len(found), "items": rows})
+	case "/api/review":
+		q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+		found := make([]Review, 0)
+		for _, v := range s.Reviews {
+			if strings.Contains(strings.ToLower(v.Name+" "+v.Group), q) {
+				found = append(found, v)
+			}
+		}
+		start, end := page(r, len(found))
+		textJSON(w, 200, map[string]any{"total": len(found), "items": found[start:end]})
+	default:
+		textJSON(w, 404, map[string]string{"error": "unknown endpoint"})
+	}
+}

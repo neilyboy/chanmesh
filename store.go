@@ -1,0 +1,246 @@
+package main
+
+import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+type Provider struct {
+	ID               string
+	Name             string
+	Kind             string
+	URL              string
+	Username         string
+	Password         string
+	EPG              string
+	Enabled          bool
+	MaxConnections   int
+	Priority         int
+	RefreshMinutes   int
+	LastAttempt      time.Time
+	LastSuccess      time.Time
+	Next             time.Time
+	Error            string
+	Failures         int
+	Expiry           int64
+	Active           int
+	AccountMax       int
+	LastGuideAttempt time.Time
+	GuideError       string
+	Streams          []Source
+	Guide            map[string][]Programme
+}
+
+type Source struct {
+	ID, Provider, Name, Group, TVG, URL, Logo, Language string
+}
+
+type Programme struct {
+	Start, Stop time.Time
+	Title       string
+	Language    string
+}
+
+type Channel struct {
+	ID         int
+	Name       string
+	Categories []string
+	Sources    []Source
+	Guide      []Programme
+}
+
+type Category struct {
+	Key, Name, Override string
+	Number, Order       int
+	Hidden, Dynamic     bool
+	FirstSeen, LastSeen time.Time
+}
+
+type Review struct {
+	ID, Provider, Name, Group, Reason string
+}
+
+type Alert struct {
+	Time time.Time
+	Text string
+}
+
+type Device struct {
+	Name, Username string
+	Hash           [32]byte `json:"-"`
+}
+
+type Settings struct {
+	PublicURL, NtfyURL, ZIP         string
+	GuideDays                       int
+	IncludeSpanish, SportsSubgroups bool
+}
+
+type State struct {
+	Providers                 map[string]*Provider
+	Channels                  []Channel
+	Categories                map[string]*Category
+	Reviews                   []Review
+	Rules                     map[string]string
+	Forced                    map[string]int
+	Identities                map[string]int
+	Devices                   map[string][32]byte
+	DeviceNames               map[string]string
+	Settings                  Settings
+	Alerts                    []Alert
+	NextChannel, NextCategory int
+	Revision                  uint64
+}
+
+func newState() *State {
+	return &State{
+		Providers: map[string]*Provider{}, Categories: map[string]*Category{}, Rules: map[string]string{},
+		Forced: map[string]int{}, Identities: map[string]int{}, Devices: map[string][32]byte{}, DeviceNames: map[string]string{},
+		Settings: Settings{GuideDays: 3}, NextChannel: 1, NextCategory: 1,
+	}
+}
+
+type Store struct {
+	mu      sync.RWMutex
+	db      *sql.DB
+	box     cipher.AEAD
+	state   *State
+	changed chan struct{}
+}
+
+func openStore(dir string) (*Store, error) {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
+	}
+	keypath := filepath.Join(dir, "key")
+	key, err := os.ReadFile(keypath)
+	if errors.Is(err, os.ErrNotExist) {
+		if _, dbErr := os.Stat(filepath.Join(dir, "chanmesh.db")); !errors.Is(dbErr, os.ErrNotExist) {
+			return nil, errors.New("database exists but its encryption key is missing")
+		}
+		key = make([]byte, 32)
+		if _, err = rand.Read(key); err != nil {
+			return nil, err
+		}
+		f, e := os.OpenFile(keypath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if e != nil {
+			return nil, e
+		}
+		_, err = f.Write(key)
+		closeErr := f.Close()
+		if err == nil {
+			err = closeErr
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	box, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	db, err := sql.Open("sqlite", filepath.Join(dir, "chanmesh.db"))
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	s := &Store{db: db, box: box, state: newState(), changed: make(chan struct{})}
+	err = s.load()
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Store) load() error {
+	if _, err := s.db.Exec("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY CHECK(id=1), payload BLOB NOT NULL)"); err != nil {
+		return err
+	}
+	var raw []byte
+	err := s.db.QueryRow("SELECT payload FROM state WHERE id=1").Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	n := s.box.NonceSize()
+	if len(raw) < n {
+		return errors.New("invalid database payload")
+	}
+	value, err := s.box.Open(nil, raw[:n], raw[n:], nil)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(value, s.state)
+}
+
+func (s *Store) update(fn func(*State) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := newState()
+	raw, err := json.Marshal(s.state)
+	if err != nil {
+		return err
+	}
+	if err = json.Unmarshal(raw, next); err != nil {
+		return err
+	}
+	if err = fn(next); err != nil {
+		return err
+	}
+	next.Revision++
+	raw, err = json.Marshal(next)
+	if err != nil {
+		return err
+	}
+	nonce := make([]byte, s.box.NonceSize())
+	if _, err = rand.Read(nonce); err != nil {
+		return err
+	}
+	payload := s.box.Seal(nonce, nonce, raw, nil)
+	if _, err = s.db.Exec("INSERT INTO state VALUES(1,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload", payload); err != nil {
+		return err
+	}
+	s.state = next
+	close(s.changed)
+	s.changed = make(chan struct{})
+	return nil
+}
+
+func (s *Store) snapshot() (*State, <-chan struct{}) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.state, s.changed
+}
+
+func randomID(n int) string {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(b)
+}
+
+func (s *State) alert(now time.Time, msg string) {
+	s.Alerts = append(s.Alerts, Alert{now, msg})
+	if len(s.Alerts) > 100 {
+		s.Alerts = s.Alerts[len(s.Alerts)-100:]
+	}
+}

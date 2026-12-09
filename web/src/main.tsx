@@ -1,0 +1,320 @@
+import { useEffect, useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import type { FormEvent, ReactNode } from 'react'
+import { Activity, ArrowRight, Bell, Boxes, ChevronLeft, ChevronRight, CircleCheck, Globe2, Layers, ListFilter, Monitor, Plus, RadioTower, RefreshCw, Search, Server, Settings2, ShieldCheck, Split, Tv, X } from 'lucide-react'
+import './style.css'
+
+type Provider = {ID:string;Name:string;Kind:string;Origin:string;Enabled:boolean;HasEPG:boolean;Error:string;GuideError:string;Priority:number;RefreshMinutes:number;MaxConnections:number;Streams:number;GuideChannels:number;Active:number;AccountMax:number;Expiry:number;LastSuccess:string;Next:string}
+type Category = {Key:string;Name:string;Override:string;Number:number;Order:number;Hidden:boolean;Dynamic:boolean;FirstSeen:string;LastSeen:string}
+type Source = {ID:string;Provider:string;Name:string;Group:string;TVG:string}
+type Channel = {ID:number;Name:string;Sources:Source[];Categories:string[];Programmes:number}
+type Review = {ID:string;Provider:string;Name:string;Group:string;Reason:string}
+type Config = {PublicURL:string;NtfyURL:string;ZIP:string;GuideDays:number;IncludeSpanish:boolean;SportsSubgroups:boolean}
+type Device = {Name:string;Username:string}
+type Secret = {username:string;password:string}
+type State = {providers:Provider[];channels:number;sources:number;review:number;epg:number;categories:Category[];categoryCounts:Record<string,number>;settings:Config;devices:Device[];alerts:{Time:string;Text:string}[]|null;rules:Record<string,string>;market:string;ntfy:boolean;base:string}
+type Page<T> = {items:T[];total:number}
+
+const nav = [
+  {id:'dashboard', name:'Overview',icon:Activity}, {id:'providers',name:'Providers',icon:Server},
+  {id:'channels',name:'Channels',icon:Tv}, {id:'review',name:'Review queue',icon:ListFilter},
+  {id:'categories',name:'Categories',icon:Layers}, {id:'locals',name:'Locals',icon:Globe2},
+  {id:'devices',name:'Devices',icon:Monitor}, {id:'settings',name:'Settings',icon:Settings2},
+  {id:'alerts',name:'Alerts',icon:Bell},
+] as const
+type Section = typeof nav[number]['id']
+const fmt = new Intl.NumberFormat()
+const stamp = (date:string) => date.startsWith('0001') ? 'Not yet' : new Date(date).toLocaleString()
+const nameOf = (c:Category) => c.Override || c.Name
+const recently = (date:string) => Date.now() - new Date(date).getTime() < 86400000
+
+async function request<T>(path:string, method='GET', body:unknown={}) {
+  const res = await fetch('/api/'+path, method==='GET' ? undefined : {method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+  if (!res.ok) throw new Error((await res.json().catch(()=>({}))).error || 'Request failed')
+  return await res.json() as T
+}
+
+function Pill({children,tone='neutral'}:{children:ReactNode;tone?:string}) {
+  return <span className={'pill '+tone}>{children}</span>
+}
+
+function Empty({icon:Icon=Boxes,title,children}:{icon?:typeof Boxes;title:string;children:ReactNode}) {
+  return <div className="empty"><Icon size={25}/><h3>{title}</h3><p>{children}</p></div>
+}
+
+function Card({title,caption,action,children}:{title:string;caption?:string;action?:ReactNode;children:ReactNode}) {
+  return <section className="panel"><header className="panel-head"><div><h2>{title}</h2>{caption && <p>{caption}</p>}</div>{action}</header>{children}</section>
+}
+
+function Field({label,hint,children}:{label:string;hint?:string;children:ReactNode}) {
+  return <label className="field"><span>{label}</span>{children}{hint&&<small>{hint}</small>}</label>
+}
+
+function arrayPage<T>():Page<T> {return {items:[],total:0}}
+
+function App() {
+  const [data,setData]=useState<State>()
+  const [section,setSection]=useState<Section>(()=>nav.find(n=>n.id===location.hash.slice(1))?.id || 'dashboard')
+  const [notice,setNotice]=useState('')
+  const [problem,setProblem]=useState('')
+  const [live,setLive]=useState(false)
+  const reload=async()=>setData(await request<State>('state'))
+  useEffect(()=>{
+    reload().catch(e=>setProblem(e.message))
+    const es=new EventSource('/api/events')
+    es.onopen=()=>setLive(true)
+    es.onerror=()=>setLive(false)
+    es.onmessage=()=>reload().catch(e=>setProblem(e.message))
+    const onHash=()=>setSection(nav.find(n=>n.id===location.hash.slice(1))?.id || 'dashboard')
+    window.addEventListener('hashchange',onHash)
+    return ()=>{es.close();window.removeEventListener('hashchange',onHash)}
+  },[])
+  const go=(next:Section)=>{location.hash=next;setSection(next)}
+  const run=async<T,>(path:string,method:string,body?:unknown,message='Changes saved')=>{
+    setProblem('')
+    try {
+      const result=await request<T>(path,method,body)
+      setNotice(message)
+      await reload()
+      return result
+    } catch(e) {setProblem((e as Error).message);return undefined}
+  }
+  useEffect(()=>{if(!notice)return; const t=setTimeout(()=>setNotice(''),4500);return()=>clearTimeout(t)},[notice])
+  const title=nav.find(n=>n.id===section)?.name
+  return <div className="shell">
+    <aside className="rail">
+      <a href="#dashboard" className="brand"><img src="/mesh.svg" width="42" height="42" alt=""/><span>Chan<span className="brand-accent">Mesh</span><small>CONTROL PLANE</small></span></a>
+      <div className="nav-group">WORKSPACE</div>
+      <nav>{nav.map(({id,name,icon:Icon},i)=><div key={id}>{i===6&&<div className="nav-group secondary">SYSTEM</div>}<a className={section===id?'active':''} href={'#'+id} aria-current={section===id?'page':undefined}><Icon size={17}/><span>{name}</span>{id==='review'&&!!data?.review&&<small>{fmt.format(data.review)}</small>}</a></div>)}</nav>
+      <div className="rail-bottom"><span className={'dot '+(live?'':'offline')}/><div>{live?'Live connection':'Connecting'}<small>Self-hosted workspace</small></div></div>
+    </aside>
+    <main className="workspace">
+      <div className="top"><span>Workspace <ChevronRight size={13}/> <b>{title}</b></span><Pill tone={live?'green':'neutral'}><span className="dot"/>{live?'Live updates':'Reconnecting'}</Pill></div>
+      <div className="content">
+        {problem&&<div className="banner error" role="alert">{problem}<button title="Dismiss error" className="icon" onClick={()=>setProblem('')}><X size={17}/></button></div>}
+        {!data?<Empty icon={Activity} title="Connecting to ChanMesh">Loading your workspace…</Empty>:<>
+          {section==='dashboard'&&<Dashboard data={data} go={go}/>}
+          {section==='providers'&&<Providers data={data} run={run}/>}
+          {section==='channels'&&<Channels key="channels" data={data} run={run} fail={setProblem}/>}
+          {section==='review'&&<Reviews data={data} run={run} fail={setProblem}/>}
+          {section==='categories'&&<Categories data={data} run={run}/>}
+          {section==='locals'&&<><ConfigForm data={data} run={run} locals/><Channels key="locals" data={data} run={run} fail={setProblem} locals/></>}
+          {section==='devices'&&<Devices data={data} run={run}/>}
+          {section==='settings'&&<ConfigForm data={data} run={run}/>}
+          {section==='alerts'&&<><Heading title="Alerts" detail="Provider health, guide issues, and newly discovered categories."/><ActivityList data={data}/></>}
+        </>}
+      </div>
+      {notice&&<div className="toast" role="status"><CircleCheck size={19}/>{notice}</div>}
+    </main>
+  </div>
+}
+
+type Run = <T=unknown>(path:string,method:string,body?:unknown,message?:string)=>Promise<T|undefined>
+type View = {data:State;run:Run}
+
+function Heading({title,detail,action}:{title:string;detail:string;action?:ReactNode}) {
+  return <header className="heading"><div><h1>{title}</h1><p>{detail}</p></div>{action}</header>
+}
+
+function Dashboard({data,go}:{data:State;go:(s:Section)=>void}) {
+  const coverage=data.channels?Math.round(data.epg/data.channels*100):0
+  return <>
+    <div className="hero"><div className="hero-copy"><div className="eyebrow"><RadioTower size={15}/> IPTV CONTROL PLANE</div>
+      <h1>Your channel network.</h1><p>Many sources. One lineup. Keep your live TV catalog, program guide, and devices in sync from one workspace.</p>
+      <button className="primary" onClick={()=>go('providers')}><Server size={16}/> Manage providers <ArrowRight size={15}/></button>
+    </div><div className="mesh-art" aria-hidden="true"><div className="orbit one"/><div className="orbit two"/><div className="orbit three"/><img src="/mesh.svg" alt=""/><i/><i/><i/></div></div>
+    <div className="stats">
+      {[
+        {title:'Canonical channels',value:data.channels,detail:'One identity per matched station',icon:Tv},
+        {title:'Source streams',value:data.sources,detail:fmt.format(data.providers.length)+' configured providers',icon:Boxes},
+        {title:'Guide coverage',value:coverage,suffix:'%',detail:fmt.format(data.epg)+' channels with guide data',icon:Activity},
+        {title:'Needs review',value:data.review,detail:'Language decisions to resolve',icon:ListFilter},
+      ].map(({title,value,suffix,detail,icon:Icon})=><div className="stat panel" key={title}><span className="tile-icon"><Icon size={19}/></span><span className="stat-title">{title}</span><strong>{fmt.format(value)}{suffix}</strong><small>{detail}</small></div>)}
+    </div>
+    <div className="dash-grid">
+      <Card title="Provider health" caption="Metadata refresh and account status" action={<button className="ghost" onClick={()=>go('providers')}>Details <ArrowRight size={14}/></button>}>
+        {data.providers.length?data.providers.map(p=><div className="line" key={p.ID}><span className="tile-icon"><Server size={16}/></span><div className="grow min-w-0"><b>{p.Name}</b><small>{fmt.format(p.Streams)} sources · {p.Kind.toUpperCase()}</small></div><Health p={p}/></div>):<Empty icon={Server} title="No providers connected">Add a provider to build your lineup.</Empty>}
+      </Card>
+      <ActivityList data={data} short action={<button className="ghost" onClick={()=>go('alerts')}>View all <ArrowRight size={14}/></button>}/>
+    </div>
+  </>
+}
+
+function ActivityList({data,action,short}:{data:State;action?:ReactNode;short?:boolean}) {
+  const alerts=[...(data.alerts||[])].reverse().slice(0,short?5:100)
+  return <Card title="Activity feed" caption="Changes detected by ChanMesh" action={action}>
+    {alerts.length?alerts.map((a,i)=><div className="line" key={a.Time+i}><span className="tile-icon"><Bell size={16}/></span><div className="grow"><b>{a.Text}</b><small>{stamp(a.Time)}</small></div></div>):<Empty icon={Bell} title="Nothing to report">New categories and provider issues will appear here.</Empty>}
+  </Card>
+}
+
+function Health({p}:{p:Provider}) {
+  return <Pill tone={!p.Enabled?'neutral':p.Error||p.GuideError?'amber':p.LastSuccess.startsWith('0001')?'neutral':'green'}>{!p.Enabled?'Disabled':p.Error?'Refresh error':p.GuideError?'Guide error':p.LastSuccess.startsWith('0001')?'Pending':'Healthy'}</Pill>
+}
+
+function Providers({data,run}:View) {
+  const [edit,setEdit]=useState<Provider|null>()
+  const [busy,setBusy]=useState('')
+  const submit=async(e:FormEvent<HTMLFormElement>)=>{
+    e.preventDefault()
+    const fd=new FormData(e.currentTarget)
+    const form=Object.fromEntries(fd)
+    const values={...form,Enabled:fd.has('Enabled'),ClearEPG:fd.has('ClearEPG'),Priority:Number(form.Priority),RefreshMinutes:Number(form.RefreshMinutes),MaxConnections:Number(form.MaxConnections)}
+    if(await run(edit?'providers/'+edit.ID:'providers',edit?'PUT':'POST',values,'Provider saved'))setEdit(undefined)
+  }
+  return <>
+    <Heading title="Providers" detail="Manage source catalogs and their refresh schedules." action={<button className="primary" onClick={()=>setEdit(null)}><Plus size={17}/> Add provider</button>}/>
+    {edit!==undefined&&<Card title={edit?'Edit '+edit.Name:'Connect a provider'} caption="Passwords and full URLs are encrypted and never displayed." action={<button className="icon" aria-label="Close provider editor" onClick={()=>setEdit(undefined)}><X size={20}/></button>}>
+      <form className="form" onSubmit={submit} key={edit?.ID||'new'}>
+        <div className="form-grid">
+          <Field label="Provider name"><input name="Name" defaultValue={edit?.Name} required placeholder="Provider label"/></Field>
+          <Field label="Provider type"><select name="Kind" defaultValue={edit?.Kind||'xtream'}><option value="xtream">Xtream Codes</option><option value="m3u">M3U + XMLTV</option></select></Field>
+          <Field label="Server or M3U URL" hint={edit?'Leave blank to keep the current URL.':undefined}><input type="url" name="URL" required={!edit} placeholder="https://…"/></Field>
+          <Field label="Custom XMLTV URL" hint={edit?.HasEPG?'Custom guide configured. Leave blank to keep it.':'Optional for Xtream; configure an XMLTV URL for M3U guide data.'}><input type="url" name="EPG" placeholder="https://…"/></Field>
+          <Field label="Xtream username"><input name="Username" autoComplete="off"/></Field>
+          <Field label="Xtream password"><input type="password" name="Password" autoComplete="new-password"/></Field>
+          <Field label="Refresh interval (minutes)"><input type="number" name="RefreshMinutes" min="30" max="1440" defaultValue={edit?.RefreshMinutes||60}/></Field>
+          <Field label="Priority" hint="Higher values rank this provider first."><input type="number" name="Priority" min="0" max="100" defaultValue={edit?.Priority||0}/></Field>
+          <Field label="Max connections"><input type="number" name="MaxConnections" min="1" max="100" defaultValue={edit?.MaxConnections||1}/></Field>
+        </div>
+        <label className="check"><input type="checkbox" name="Enabled" defaultChecked={edit?.Enabled??true}/> Enabled</label>
+        {edit?.HasEPG&&<label className="check"><input type="checkbox" name="ClearEPG"/> Remove custom guide URL</label>}
+        <button className="primary" type="submit"><CircleCheck size={16}/> Save provider</button>
+      </form>
+    </Card>}
+    <Card title="Connected providers" caption="Refreshes fetch catalogs and guide metadata only.">
+      {data.providers.length?data.providers.map(p=><div key={p.ID} className="line provider-line">
+        <span className="tile-icon"><Server size={17}/></span>
+        <div className="grow"><b>{p.Name}</b><small>{p.Kind.toUpperCase()} · {p.Origin} · {fmt.format(p.Streams)} sources · {fmt.format(p.GuideChannels)} guide IDs</small>
+          <small>Last successful: {stamp(p.LastSuccess)} · Next: {p.Enabled?stamp(p.Next):'Paused'}</small>
+          {p.Kind==='xtream'&&<small>Account {p.Active}/{p.AccountMax||'—'} active · Expires {p.Expiry?new Date(p.Expiry*1000).toLocaleDateString():'—'}</small>}
+          {(p.Error||p.GuideError)&&<small className="warn">{[p.Error,p.GuideError].filter(Boolean).join(' · ')}</small>}
+        </div>
+        <Health p={p}/>
+        <button disabled={!p.Enabled||busy===p.ID} className="ghost" onClick={async()=>{setBusy(p.ID);await run('refresh/'+p.ID,'POST',{},'Refresh finished');setBusy('')}}><RefreshCw size={15}/> Refresh</button>
+        <button className="ghost" onClick={()=>setEdit(p)}>Edit</button>
+        <button className="ghost danger" onClick={()=>{if(confirm('Remove this provider and its sources?'))void run('providers/'+p.ID,'DELETE')}}>Remove</button>
+      </div>):<Empty icon={Server} title="No providers connected">Connect an Xtream or M3U source to get started.</Empty>}
+    </Card>
+  </>
+}
+
+function Pager({page,setPage,total}:{page:number;setPage:(p:number)=>void;total:number}) {
+  return <div className="pager"><span>{total?fmt.format(page*50+1)+'–'+fmt.format(Math.min(total,page*50+50)):'0'} of {fmt.format(total)}</span><button className="icon" aria-label="Previous page" disabled={page<1} onClick={()=>setPage(page-1)}><ChevronLeft size={17}/></button><button className="icon" aria-label="Next page" disabled={(page+1)*50>=total} onClick={()=>setPage(page+1)}><ChevronRight size={17}/></button></div>
+}
+
+function Channels({data,run,fail,locals}:{data:State;run:Run;fail:(s:string)=>void;locals?:boolean}) {
+  const [q,query]=useState('')
+  const [category,filter]=useState(locals?'locals:*':'')
+  const [page,setPage]=useState(0)
+  const [results,setResults]=useState(arrayPage<Channel>)
+  const [opened,open]=useState<number>()
+  const [merge,setMerge]=useState('')
+  useEffect(()=>{
+    let current=true
+    const timer=setTimeout(()=>request<Page<Channel>>('channels?'+new URLSearchParams({q,category,offset:String(page*50)})).then(res=>{if(current)setResults(res)}).catch(e=>{if(current)fail(e.message)}),120)
+    return()=>{current=false;clearTimeout(timer)}
+  },[q,category,page,data])
+  const categories=data.categories.filter(c=>!locals||c.Key==='locals'||c.Key.startsWith('us-local:'))
+  return <>
+    {!locals&&<Heading title="Channels" detail="Find canonical channels and manage their source matches."/>}
+    <Card title={locals?'Browse local stations':'Channel catalog'} caption="Open a channel to inspect every matched source.">
+      <div className="toolbar"><label className="search"><Search size={16}/><input value={q} placeholder="Search channel name or ID" onChange={e=>{query(e.target.value);setPage(0)}}/></label>
+        <select aria-label="Category filter" value={category} onChange={e=>{filter(e.target.value);setPage(0)}}><option value={locals?'locals:*':''}>{locals?'All local stations':'All categories'}</option>{categories.map(c=><option key={c.Key} value={c.Key}>{nameOf(c)}</option>)}</select></div>
+      {results.items.length?results.items.map(c=><div key={c.ID}><button className="line channel-line" aria-expanded={opened===c.ID} onClick={()=>{open(opened===c.ID?undefined:c.ID);setMerge('')}}><span className="num">#{c.ID}</span><span className="grow"><b>{c.Name}</b><small>{c.Categories.map(k=>{const category=data.categories.find(x=>x.Key===k);return category?nameOf(category):''}).filter(Boolean).join(' · ')}</small></span><Pill>{c.Sources.length} {c.Sources.length===1?'source':'sources'}</Pill>{c.Programmes>0&&<Pill tone="green">Guide</Pill>}<ChevronRight size={17}/></button>
+        {opened===c.ID&&<div className="details">{c.Sources.map(s=><div className="line" key={s.ID}><span className="tile-icon"><Server size={16}/></span><div className="grow"><b>{s.Name}</b><small>{data.providers.find(p=>p.ID===s.Provider)?.Name} · {s.Group}{s.TVG&&' · '+s.TVG}</small></div>{c.Sources.length>1&&<button className="ghost" onClick={()=>void run('split','POST',{Channel:c.ID,Source:s.ID},'Source split into a new channel')}><Split size={15}/> Split source</button>}</div>)}
+          <form className="toolbar" onSubmit={async e=>{e.preventDefault();if(await run('merge','POST',{Target:c.ID,Other:Number(merge)},'Channels merged'))setMerge('')}}><input aria-label="Other channel number" min="1" type="number" required placeholder="Other channel number" value={merge} onChange={e=>setMerge(e.target.value)}/><button className="ghost">Merge into #{c.ID}</button></form>
+        </div>}</div>):<Empty icon={Tv} title="No channels found">Try another filter, or connect a provider to start building your catalog.</Empty>}
+      <Pager page={page} setPage={setPage} total={results.total}/>
+    </Card>
+  </>
+}
+
+function Reviews({data,run,fail}:{data:State;run:Run;fail:(s:string)=>void}) {
+  const [q,query]=useState('')
+  const [scope,setScope]=useState('source')
+  const [page,setPage]=useState(0)
+  const [results,setResults]=useState(arrayPage<Review>)
+  useEffect(()=>{
+    let current=true
+    const timer=setTimeout(()=>request<Page<Review>>('review?'+new URLSearchParams({q,offset:String(page*50)})).then(res=>{if(current)setResults(res)}).catch(e=>{if(current)fail(e.message)}),120)
+    return()=>{current=false;clearTimeout(timer)}
+  },[q,page,data])
+  return <>
+    <Heading title="Review queue" detail="Resolve sources that don’t have enough evidence to classify automatically."/>
+    <Card title="Pending decisions" caption="Keep or hide individual sources, matching names, or whole provider groups.">
+      <div className="toolbar"><label className="search"><Search size={16}/><input placeholder="Search names or groups" value={q} onChange={e=>{query(e.target.value);setPage(0)}}/></label>
+        <select aria-label="Apply decision to" value={scope} onChange={e=>setScope(e.target.value)}><option value="source">This source</option><option value="group">Same group name</option><option value="name">Same channel name</option></select></div>
+      {results.items.length?results.items.map(item=><div className="line" key={item.ID}><div className="grow"><b>{item.Name}</b><small>{item.Group||'Ungrouped'} · {item.Reason}</small></div><button className="ghost" onClick={()=>void run('rules','POST',{ID:item.ID,Scope:scope,Decision:'keep'})}>Keep</button><button className="ghost danger" onClick={()=>void run('rules','POST',{ID:item.ID,Scope:scope,Decision:'drop'})}>Hide</button></div>):<Empty icon={CircleCheck} title="No decisions found">Sources with unclear language clues appear here.</Empty>}
+      <Pager page={page} setPage={setPage} total={results.total}/>
+    </Card>
+    <Card title="Saved rules">
+      {Object.entries(data.rules).length?Object.entries(data.rules).map(([key,decision])=><div className="line" key={key}><b className="grow">{key}</b><Pill>{decision}</Pill><button className="ghost danger" onClick={()=>void run('rules?key='+encodeURIComponent(key),'DELETE')}>Remove rule</button></div>):<Empty icon={ListFilter} title="No saved rules">Decisions you apply will appear here.</Empty>}
+    </Card>
+  </>
+}
+
+function Categories({data,run}:View) {
+  const [q,setQ]=useState('')
+  const [id,setID]=useState<number>()
+  return <>
+    <Heading title="Categories" detail="Set the order, visibility, and display name for each category."/>
+    <Card title="Category directory" caption="Dynamic groups expire 24 hours after they disappear from every provider.">
+      <div className="toolbar"><label className="search"><Search size={16}/><input value={q} onChange={e=>setQ(e.target.value)} placeholder="Search categories"/></label></div>
+      {data.categories.filter(c=>nameOf(c).toLowerCase().includes(q.toLowerCase())).map(c=><div key={c.Number}>
+        <div className="line"><div className="grow"><b>{nameOf(c)}</b><small>Order {c.Order} · {data.categoryCounts[c.Key]||0} channels</small></div>{c.Dynamic&&<Pill tone={recently(c.FirstSeen)?'green':'neutral'}>{recently(c.FirstSeen)?'New':'Dynamic'}</Pill>}{c.Hidden&&<Pill>Hidden</Pill>}<button className="ghost" onClick={()=>setID(id===c.Number?undefined:c.Number)}>Edit</button></div>
+        {id===c.Number&&<form className="toolbar" onSubmit={async e=>{
+          e.preventDefault();const form=new FormData(e.currentTarget)
+          if(await run('categories/'+id,'PUT',{Name:form.get('name'),Order:Number(form.get('order')),Hidden:form.has('hidden')}))setID(undefined)
+        }}><input name="name" aria-label="Display name" placeholder={c.Name} defaultValue={c.Override}/><input name="order" aria-label="Sort order" type="number" defaultValue={c.Order}/><label className="check"><input type="checkbox" name="hidden" defaultChecked={c.Hidden}/> Hide</label><button className="primary">Save</button></form>}
+      </div>)}
+      {!data.categories.length&&<Empty icon={Layers} title="No categories yet">Categories appear after channels are imported.</Empty>}
+    </Card>
+  </>
+}
+
+function ConfigForm({data,run,locals}:{data:State;run:Run;locals?:boolean}) {
+  const [zip,setZip]=useState(data.settings.ZIP)
+  const [spanish,setSpanish]=useState(data.settings.IncludeSpanish)
+  const values=data.settings
+  return <>
+    <Heading title={locals?'Local stations':'Settings'} detail={locals?'Highlight nearby stations, or browse national locals by state and network.':'Configure guide exports, public endpoints, and notifications.'}/>
+    <Card title={locals?'Home market':'System configuration'} caption={locals?'ZIP lookup is offline. Leave the field empty to disable the Locals shortcut.':'Use the HTTPS origin of your reverse proxy for remote clients.'}>
+      <form className="form" onSubmit={e=>{
+        e.preventDefault();const fd=new FormData(e.currentTarget)
+        const body=locals?{...values,ZIP:zip,IncludeSpanish:spanish}:{...values,PublicURL:String(fd.get('public')).trim(),GuideDays:Number(fd.get('days')),NtfyURL:String(fd.get('ntfy')).trim(),SportsSubgroups:fd.has('sports'),ClearNtfy:fd.has('clear')}
+        void run('settings','PUT',body)
+      }}>
+        {locals?<><Field label="ZIP code" hint={data.market?'Current market: '+data.market:values.ZIP?'This ZIP is outside the bundled market table.':undefined}><input value={zip} onChange={e=>setZip(e.target.value)} inputMode="numeric" pattern="[0-9]{5}" maxLength={5} placeholder="Five-digit ZIP"/></Field><label className="check"><input type="checkbox" checked={spanish} onChange={e=>setSpanish(e.target.checked)}/> Include Spanish-language US stations</label></>:<>
+          <div className="form-grid">
+            <Field label="Public base URL"><input name="public" type="url" defaultValue={values.PublicURL} placeholder="https://…"/></Field>
+            <Field label="Guide lookahead (days)"><input name="days" type="number" min="1" max="7" defaultValue={values.GuideDays}/></Field>
+            <Field label="ntfy topic URL" hint={data.ntfy?'Configured. Leave blank to retain it.':'Optional. Alerts stay in-app if unconfigured.'}><input name="ntfy" type="url" placeholder="https://…"/></Field>
+          </div>
+          <label className="check"><input type="checkbox" name="sports" defaultChecked={values.SportsSubgroups}/> Show league and team groups when identified</label>
+          {data.ntfy&&<label className="check"><input type="checkbox" name="clear"/> Remove configured ntfy topic</label>}
+        </>}
+        <button className="primary"><CircleCheck size={16}/> Save settings</button>
+      </form>
+    </Card>
+  </>
+}
+
+function Devices({data,run}:View) {
+  const [secret,setSecret]=useState<Secret>()
+  const query=secret?new URLSearchParams(secret).toString():''
+  return <>
+    <Heading title="Devices" detail="Give each player separate credentials for the same catalog and guide."/>
+    {secret&&<div className="banner credentials"><ShieldCheck size={20}/><div className="grow"><h3>Save these credentials now</h3><p>The password is shown only once.</p><dl><dt>Xtream server</dt><dd>{data.base}</dd><dt>Username</dt><dd>{secret.username}</dd><dt>Password</dt><dd>{secret.password}</dd><dt>M3U URL</dt><dd>{data.base}/output/m3u?{query}</dd><dt>XMLTV URL</dt><dd>{data.base}/output/epg?{query}</dd></dl></div><button className="icon" aria-label="Dismiss device credentials" onClick={()=>setSecret(undefined)}><X size={17}/></button></div>}
+    <Card title="Add a device" caption="Create a long, generated device password.">
+      <form className="toolbar" onSubmit={async e=>{
+        e.preventDefault(); const form=e.currentTarget;const values=Object.fromEntries(new FormData(form));const result=await run<Secret>('devices','POST',values,'Device created')
+        if(result){setSecret(result);form.reset()}
+      }}><input aria-label="Device label" name="Name" required placeholder="Device label"/><input aria-label="Device username" name="Username" pattern="[a-zA-Z0-9_\-]{1,40}" required placeholder="Username"/><button className="primary"><Plus size={16}/> Create device</button></form>
+    </Card>
+    <Card title="Registered devices">
+      {data.devices.length?data.devices.map(d=><div className="line" key={d.Username}><span className="tile-icon"><Monitor size={17}/></span><div className="grow"><b>{d.Name}</b><small>{d.Username}</small></div><button className="ghost danger" onClick={()=>{if(confirm('Revoke this device’s access?'))void run('devices/'+d.Username,'DELETE')}}>Revoke</button></div>):<Empty icon={Monitor} title="No devices registered">Create an account for a TV box or phone.</Empty>}
+    </Card>
+  </>
+}
+
+createRoot(document.getElementById('root')!).render(<App/>)

@@ -1,0 +1,613 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"net/http"
+	"net/url"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const maxMetadata = 96 << 20
+
+type cachedMetadata struct {
+	body           []byte
+	etag, modified string
+}
+
+type Fetcher struct {
+	client *http.Client
+	cache  map[[32]byte]cachedMetadata
+	guides map[string]guideValidator
+	size   int
+}
+
+type guideValidator struct {
+	key            [32]byte
+	etag, modified string
+}
+
+func newFetcher() *Fetcher {
+	return &Fetcher{
+		client: &http.Client{Timeout: 90 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 4 || req.URL.Host != via[0].URL.Host || (via[0].URL.Scheme == "https" && req.URL.Scheme != "https") {
+				return http.ErrUseLastResponse
+			}
+			return nil
+		}},
+		cache:  map[[32]byte]cachedMetadata{},
+		guides: map[string]guideValidator{},
+	}
+}
+
+func webURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.Fragment != "" {
+		return nil, errors.New("enter an HTTP(S) URL without userinfo or fragment")
+	}
+	return u, nil
+}
+
+func (f *Fetcher) get(ctx context.Context, raw string) ([]byte, error) {
+	key := sha256.Sum256([]byte(raw))
+	prev, ok := f.cache[key]
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
+	if err != nil {
+		return nil, errors.New("invalid metadata URL")
+	}
+	req.Header.Set("User-Agent", "ChanMesh/0.1")
+	if ok {
+		if prev.etag != "" {
+			req.Header.Set("If-None-Match", prev.etag)
+		}
+		if prev.modified != "" {
+			req.Header.Set("If-Modified-Since", prev.modified)
+		}
+	}
+	resp, err := f.client.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, errors.New("metadata connection failed or timed out")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotModified && ok {
+		return prev.body, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("metadata HTTP %d", resp.StatusCode)
+	}
+	buffered := bufio.NewReader(resp.Body)
+	var r io.Reader = buffered
+	if magic, _ := buffered.Peek(2); bytes.Equal(magic, []byte{0x1f, 0x8b}) {
+		zr, err := gzip.NewReader(buffered)
+		if err != nil {
+			return nil, errors.New("invalid gzip metadata")
+		}
+		defer zr.Close()
+		r = zr
+	}
+	body, err := io.ReadAll(io.LimitReader(r, maxMetadata+1))
+	if err != nil {
+		return nil, errors.New("metadata read failed")
+	}
+	if len(body) > maxMetadata {
+		return nil, errors.New("metadata exceeds decompressed size limit")
+	}
+	if ok {
+		delete(f.cache, key)
+		f.size -= len(prev.body)
+	}
+	if etag, modified := resp.Header.Get("ETag"), resp.Header.Get("Last-Modified"); etag != "" || modified != "" {
+		for k, v := range f.cache {
+			if f.size+len(body) <= 2*maxMetadata {
+				break
+			}
+			delete(f.cache, k)
+			f.size -= len(v.body)
+		}
+		f.cache[key] = cachedMetadata{body, etag, modified}
+		f.size += len(body)
+	}
+	return body, nil
+}
+
+type xtText string
+
+func (x *xtText) UnmarshalJSON(raw []byte) error {
+	if bytes.Equal(raw, []byte("null")) {
+		return nil
+	}
+	if len(raw) > 0 && raw[0] == '"' {
+		var s string
+		if err := json.Unmarshal(raw, &s); err != nil {
+			return err
+		}
+		*x = xtText(s)
+	} else {
+		*x = xtText(raw)
+	}
+	return nil
+}
+
+func (x xtText) number() int64 { v, _ := strconv.ParseInt(string(x), 10, 64); return v }
+
+func xtURL(p Provider, file, action string) string {
+	u, _ := url.Parse(p.URL)
+	u.Path = strings.TrimRight(u.Path, "/") + "/" + file
+	q := u.Query()
+	q.Set("username", p.Username)
+	q.Set("password", p.Password)
+	if action != "" {
+		q.Set("action", action)
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+func (f *Fetcher) xtream(ctx context.Context, p *Provider) ([]Source, error) {
+	read := func(action string, out any) error {
+		b, err := f.get(ctx, xtURL(*p, "player_api.php", action))
+		if err != nil {
+			return err
+		}
+		if len(b) == 0 || bytes.Equal(bytes.TrimSpace(b), []byte("null")) || json.Unmarshal(b, out) != nil {
+			return errors.New("invalid Xtream metadata")
+		}
+		return nil
+	}
+	var account struct {
+		User struct {
+			Auth   xtText `json:"auth"`
+			Status string `json:"status"`
+			Expiry xtText `json:"exp_date"`
+			Active xtText `json:"active_cons"`
+			Max    xtText `json:"max_connections"`
+		} `json:"user_info"`
+	}
+	if err := read("", &account); err != nil {
+		return nil, err
+	}
+	if account.User.Auth != "1" {
+		return nil, errors.New("Xtream account rejected")
+	}
+	if account.User.Status != "" && !strings.EqualFold(account.User.Status, "active") {
+		return nil, errors.New("Xtream account is not active")
+	}
+	p.Expiry, p.Active, p.AccountMax = account.User.Expiry.number(), int(account.User.Active.number()), int(account.User.Max.number())
+	var categories []struct {
+		ID   xtText `json:"category_id"`
+		Name string `json:"category_name"`
+	}
+	if err := read("get_live_categories", &categories); err != nil {
+		return nil, err
+	}
+	names := map[xtText]string{}
+	for _, c := range categories {
+		names[c.ID] = c.Name
+	}
+	var streams []struct {
+		ID       xtText `json:"stream_id"`
+		Name     string `json:"name"`
+		Category xtText `json:"category_id"`
+		TVG      string `json:"epg_channel_id"`
+		Logo     string `json:"stream_icon"`
+	}
+	if err := read("get_live_streams", &streams); err != nil {
+		return nil, err
+	}
+	out := make([]Source, 0, len(streams))
+	for _, s := range streams {
+		if s.ID.number() <= 0 || strings.TrimSpace(s.Name) == "" {
+			continue
+		}
+		u, _ := url.Parse(p.URL)
+		u.Path = strings.TrimRight(u.Path, "/") + "/live/" + p.Username + "/" + p.Password + "/" + string(s.ID) + ".ts"
+		base, _ := url.Parse(p.URL)
+		u.RawPath = strings.TrimRight(base.EscapedPath(), "/") + "/live/" + url.PathEscape(p.Username) + "/" + url.PathEscape(p.Password) + "/" + string(s.ID) + ".ts"
+		out = append(out, Source{ID: p.ID + ":" + string(s.ID), Provider: p.ID, Name: s.Name, Group: names[s.Category], TVG: s.TVG, URL: u.String(), Logo: s.Logo})
+	}
+	return out, nil
+}
+
+var m3uAttribute = regexp.MustCompile(`([\w-]+)\s*=\s*"([^"]*)"`)
+
+func m3uSplit(line string) (string, string) {
+	quoted := false
+	for i, r := range line {
+		if r == '"' {
+			quoted = !quoted
+		}
+		if r == ',' && !quoted {
+			return line[:i], line[i+1:]
+		}
+	}
+	return line, ""
+}
+
+func parseM3U(raw []byte, p Provider) ([]Source, string, error) {
+	b := bufio.NewScanner(bytes.NewReader(raw))
+	b.Buffer(make([]byte, 64<<10), 1<<20)
+	if !b.Scan() || !strings.HasPrefix(strings.TrimPrefix(b.Text(), "\ufeff"), "#EXTM3U") {
+		return nil, "", errors.New("invalid M3U header")
+	}
+	epg := ""
+	for _, m := range m3uAttribute.FindAllStringSubmatch(b.Text(), -1) {
+		if m[1] == "x-tvg-url" || m[1] == "url-tvg" {
+			if _, err := webURL(m[2]); err == nil {
+				epg = m[2]
+				break
+			}
+		}
+	}
+	var out []Source
+	var pending *Source
+	seen := map[string]bool{}
+	for b.Scan() {
+		line := strings.TrimSpace(b.Text())
+		if strings.HasPrefix(line, "#EXTINF:") {
+			attrs, name := m3uSplit(line)
+			pending = &Source{Provider: p.ID, Name: strings.TrimSpace(name)}
+			for _, m := range m3uAttribute.FindAllStringSubmatch(attrs, -1) {
+				switch m[1] {
+				case "tvg-id":
+					pending.TVG = m[2]
+				case "group-title":
+					pending.Group = m[2]
+				case "tvg-logo":
+					pending.Logo = m[2]
+				case "tvg-language":
+					pending.Language = m[2]
+				case "tvg-name":
+					if pending.Name == "" {
+						pending.Name = m[2]
+					}
+				}
+			}
+		} else if strings.HasPrefix(line, "#EXTGRP:") && pending != nil && pending.Group == "" {
+			pending.Group = strings.TrimSpace(strings.TrimPrefix(line, "#EXTGRP:"))
+		} else if pending != nil && line != "" && !strings.HasPrefix(line, "#") {
+			if _, err := webURL(line); err == nil && pending.Name != "" {
+				pending.URL = line
+				key := sha256.Sum256([]byte(line + "\x00" + pending.Group + "\x00" + pending.Name))
+				pending.ID = fmt.Sprintf("%s:%x", p.ID, key[:12])
+				if !seen[pending.ID] {
+					seen[pending.ID] = true
+					out = append(out, *pending)
+				}
+			}
+			pending = nil
+		}
+	}
+	if b.Err() != nil {
+		return nil, "", errors.New("M3U exceeds line size limit")
+	}
+	return out, epg, nil
+}
+
+func xmlTime(value string) time.Time {
+	value = strings.TrimSpace(value)
+	for _, format := range []string{"20060102150405 -0700", "20060102150405-0700", "20060102150405", time.RFC3339} {
+		if t, err := time.Parse(format, value); err == nil {
+			return t.UTC()
+		}
+	}
+	return time.Time{}
+}
+
+func parseXMLTV(raw io.Reader, wanted map[string]bool, now time.Time) (map[string][]Programme, error) {
+	d := xml.NewDecoder(raw)
+	d.CharsetReader = func(charset string, r io.Reader) (io.Reader, error) {
+		switch strings.ToLower(charset) {
+		case "utf-8", "us-ascii":
+			return r, nil
+		default:
+			return nil, errors.New("unsupported XMLTV charset")
+		}
+	}
+	guide := map[string][]Programme{}
+	root := false
+	from, to := now.Add(-14*time.Hour), now.Add(7*24*time.Hour)
+	for {
+		token, err := d.Token()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, errors.New("invalid XMLTV")
+		}
+		element, ok := token.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		if !root {
+			if element.Name.Local != "tv" {
+				return nil, errors.New("expected XMLTV document")
+			}
+			root = true
+			continue
+		}
+		if element.Name.Local != "programme" {
+			continue
+		}
+		var key string
+		var programme Programme
+		for _, a := range element.Attr {
+			switch a.Name.Local {
+			case "channel":
+				key = strings.ToLower(strings.TrimSpace(a.Value))
+			case "start":
+				programme.Start = xmlTime(a.Value)
+			case "stop":
+				programme.Stop = xmlTime(a.Value)
+			}
+		}
+		if !wanted[key] || programme.Start.IsZero() || programme.Stop.IsZero() || !programme.Stop.After(programme.Start) || !programme.Stop.After(from) || !programme.Start.Before(to) {
+			if d.Skip() != nil {
+				return nil, errors.New("invalid XMLTV programme")
+			}
+			continue
+		}
+		var entry struct {
+			Titles []struct {
+				Text string `xml:",chardata"`
+				Lang string `xml:"lang,attr"`
+			} `xml:"title"`
+		}
+		if d.DecodeElement(&entry, &element) != nil {
+			return nil, errors.New("invalid XMLTV title")
+		}
+		for _, title := range entry.Titles {
+			if value := strings.TrimSpace(title.Text); value != "" {
+				programme.Title, programme.Language = value, title.Lang
+				if strings.HasPrefix(strings.ToLower(title.Lang), "en") {
+					break
+				}
+			}
+		}
+		if programme.Title != "" {
+			guide[key] = append(guide[key], programme)
+		}
+	}
+	if !root {
+		return nil, errors.New("empty XMLTV document")
+	}
+	for _, entries := range guide {
+		sort.SliceStable(entries, func(i, j int) bool { return entries[i].Start.Before(entries[j].Start) })
+	}
+	return guide, nil
+}
+
+func (f *Fetcher) getGuide(ctx context.Context, raw string, p *Provider, wanted map[string]bool, now time.Time) error {
+	ids := make([]string, 0, len(wanted))
+	for id := range wanted {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	key := sha256.Sum256([]byte(raw + "\x00" + strings.Join(ids, "\x00")))
+	prior := f.guides[p.ID]
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
+	if err != nil {
+		return errors.New("invalid guide URL")
+	}
+	req.Header.Set("User-Agent", "ChanMesh/0.1")
+	if key == prior.key && p.Guide != nil {
+		if prior.etag != "" {
+			req.Header.Set("If-None-Match", prior.etag)
+		}
+		if prior.modified != "" {
+			req.Header.Set("If-Modified-Since", prior.modified)
+		}
+	}
+	resp, err := f.client.Do(req)
+	if err != nil {
+		return errors.New("guide connection failed or timed out")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotModified && key == prior.key && p.Guide != nil {
+		return nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("guide HTTP %d", resp.StatusCode)
+	}
+	buffer := bufio.NewReader(resp.Body)
+	var reader io.Reader = buffer
+	if magic, _ := buffer.Peek(2); bytes.Equal(magic, []byte{0x1f, 0x8b}) {
+		z, err := gzip.NewReader(buffer)
+		if err != nil {
+			return errors.New("invalid gzip guide")
+		}
+		defer z.Close()
+		reader = z
+	}
+	limit := &io.LimitedReader{R: reader, N: 512 << 20}
+	guide, err := parseXMLTV(limit, wanted, now)
+	if limit.N == 0 {
+		return errors.New("guide exceeds decompressed size limit")
+	}
+	if err != nil {
+		return err
+	}
+	p.Guide = guide
+	f.guides[p.ID] = guideValidator{key: key, etag: resp.Header.Get("ETag"), modified: resp.Header.Get("Last-Modified")}
+	return nil
+}
+
+func (f *Fetcher) ingest(ctx context.Context, p *Provider, now time.Time) error {
+	epg := p.EPG
+	var streams []Source
+	var err error
+	if p.Kind == "xtream" {
+		streams, err = f.xtream(ctx, p)
+		if epg == "" {
+			epg = xtURL(*p, "xmltv.php", "")
+		}
+	} else {
+		var raw []byte
+		raw, err = f.get(ctx, p.URL)
+		if err == nil {
+			var headerEPG string
+			streams, headerEPG, err = parseM3U(raw, *p)
+			// Only fetch guide URLs explicitly configured by the administrator.
+			_ = headerEPG
+		}
+	}
+	if err != nil {
+		return err
+	}
+	sort.SliceStable(streams, func(i, j int) bool { return streams[i].ID < streams[j].ID })
+	p.Streams = streams
+	if epg == "" {
+		p.Guide = nil
+		p.GuideError = ""
+		return nil
+	}
+	wait := 8 * time.Hour
+	if p.GuideError != "" {
+		wait = 2 * time.Hour
+	}
+	if now.Sub(p.LastGuideAttempt) < wait {
+		return nil
+	}
+	p.LastGuideAttempt = now
+	wanted := map[string]bool{}
+	for _, s := range streams {
+		if key := strings.ToLower(strings.TrimSpace(s.TVG)); key != "" {
+			wanted[key] = true
+		}
+	}
+	if len(wanted) == 0 {
+		p.Guide = nil
+		return nil
+	}
+	err = f.getGuide(ctx, epg, p, wanted, now)
+	p.GuideError = ""
+	if err != nil {
+		p.GuideError = err.Error()
+	}
+	return nil
+}
+
+type Scheduler struct {
+	store   *Store
+	fetcher *Fetcher
+	wake    chan struct{}
+	mu      sync.Mutex
+}
+
+func (s *Scheduler) notify() {
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Scheduler) run(ctx context.Context) {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		now := time.Now()
+		data, _ := s.store.snapshot()
+		var due []*Provider
+		for _, p := range data.Providers {
+			if p.Enabled && !p.Next.After(now) {
+				due = append(due, p)
+			}
+		}
+		sort.Slice(due, func(i, j int) bool { return due[i].Next.Before(due[j].Next) })
+		for _, p := range due {
+			_ = s.refresh(ctx, p.ID, false)
+		}
+		data, _ = s.store.snapshot()
+		for _, c := range data.Categories {
+			if c.Dynamic && now.Sub(c.LastSeen) >= 24*time.Hour {
+				_ = s.store.update(func(state *State) error { rebuild(state, now); return nil })
+				break
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		case <-s.wake:
+		}
+	}
+}
+
+func (s *Scheduler) refresh(ctx context.Context, id string, manual bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	snapshot, _ := s.store.snapshot()
+	before := snapshot.Providers[id]
+	if before == nil || !before.Enabled {
+		return errors.New("enabled provider not found")
+	}
+	now := time.Now()
+	if manual && !before.LastAttempt.IsZero() && (now.Sub(before.LastAttempt) < 30*time.Minute || before.Failures > 0 && now.Before(before.Next)) {
+		return errors.New("provider cooldown is still in effect")
+	}
+	if !manual && now.Before(before.Next) {
+		return nil
+	}
+	next := *before
+	next.LastAttempt = now
+	err := s.fetcher.ingest(ctx, &next, now)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		next.Failures++
+		next.Error = err.Error()
+		backoff := max(before.RefreshMinutes, 30) * (1 << min(next.Failures, 5))
+		next.Next = now.Add(time.Duration(min(backoff, 12*60)) * time.Minute)
+	} else {
+		next.Failures = 0
+		next.Error = ""
+		next.LastSuccess = now
+		next.Next = now.Add(time.Duration(max(30, next.RefreshMinutes+rand.IntN(21)-10)) * time.Minute)
+	}
+	return s.store.update(func(state *State) error {
+		current := state.Providers[id]
+		if current == nil || !current.Enabled || current.Kind != before.Kind || current.URL != before.URL || current.EPG != before.EPG ||
+			current.Username != before.Username || current.Password != before.Password {
+			return errors.New("provider changed during refresh")
+		}
+		next.Name, next.Priority, next.RefreshMinutes, next.MaxConnections = current.Name, current.Priority, current.RefreshMinutes, current.MaxConnections
+		if before.Error != next.Error && next.Error != "" {
+			state.alert(now, next.Name+": "+next.Error)
+		}
+		if before.GuideError != next.GuideError && next.GuideError != "" {
+			state.alert(now, next.Name+" guide: "+next.GuideError)
+		}
+		if next.Expiry > now.Unix() && next.Expiry < now.Add(7*24*time.Hour).Unix() && (before.Expiry != next.Expiry || before.LastAttempt.Before(time.Unix(next.Expiry, 0).Add(-7*24*time.Hour))) {
+			state.alert(now, next.Name+" expires within seven days")
+		}
+		state.Providers[id] = &next
+		if err == nil {
+			previousReview := len(state.Reviews)
+			rebuild(state, now)
+			if len(state.Reviews) > previousReview {
+				state.alert(now, fmt.Sprintf("%d more sources need a language decision", len(state.Reviews)-previousReview))
+			}
+		}
+		return nil
+	})
+}

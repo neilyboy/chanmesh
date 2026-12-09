@@ -1,0 +1,203 @@
+package main
+
+import (
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/neilyboy/chanmesh/internal/testprovider"
+)
+
+func TestProviderToDevice(t *testing.T) {
+	dir := t.TempDir()
+	store, err := openStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.db.Close()
+	scheduler := &Scheduler{store: store, fetcher: newFetcher(), wake: make(chan struct{}, 1)}
+	app := &App{store: store, scheduler: scheduler, admin: sha256.Sum256([]byte("fictional-test-admin")), tuner: DisabledTuner{}}
+	var media, conditional atomic.Int32
+	now := time.Now()
+	fixture := func(v string) *httptest.Server {
+		upstream := testprovider.Handler(v, now)
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/live/") {
+				media.Add(1)
+			}
+			if r.Header.Get("If-None-Match") != "" && r.Header.Get("If-Modified-Since") != "" {
+				conditional.Add(1)
+			}
+			upstream.ServeHTTP(w, r)
+		}))
+	}
+	p1, p2 := fixture("primary"), fixture("alternate")
+	defer p1.Close()
+	defer p2.Close()
+	request := func(method, path, body, encoding, etag string, admin bool) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, "http://chanmesh.test"+path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		if encoding != "" {
+			req.Header.Set("Accept-Encoding", encoding)
+		}
+		if etag != "" {
+			req.Header.Set("If-None-Match", etag)
+		}
+		if admin {
+			req.SetBasicAuth("admin", "fictional-test-admin")
+		}
+		w := httptest.NewRecorder()
+		app.handler().ServeHTTP(w, req)
+		return w
+	}
+	for i, f := range []*httptest.Server{p1, p2} {
+		body, _ := json.Marshal(providerForm{Name: fmt.Sprintf("Synthetic %d", i+1), Kind: "xtream", URL: f.URL, Username: testprovider.Username, Password: testprovider.Password, Enabled: true, Priority: 10 - i})
+		if r := request("POST", "/api/providers", string(body), "", "", true); r.Code != 200 {
+			t.Fatalf("create provider: %d %s", r.Code, r.Body)
+		}
+	}
+	state, _ := store.snapshot()
+	for id := range state.Providers {
+		if err := scheduler.refresh(context.Background(), id, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state, _ = store.snapshot()
+	if len(state.Channels) != 3 || len(state.Reviews) != 2 {
+		t.Fatalf("channels=%d review=%d", len(state.Channels), len(state.Reviews))
+	}
+	first := state.Channels[0]
+	if first.Name != "Northstar" || len(first.Sources) != 2 || len(first.Guide) != 5 {
+		t.Fatalf("expected renamed schedule match: %s %d %d", first.Name, len(first.Sources), len(first.Guide))
+	}
+	p := *state.Providers[first.Sources[0].Provider]
+	if err := scheduler.fetcher.ingest(context.Background(), &p, now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if conditional.Load() != 3 || len(p.Streams) != 5 {
+		t.Fatalf("conditional requests=%d, retained streams=%d", conditional.Load(), len(p.Streams))
+	}
+	if r := request("POST", "/api/refresh/"+p.ID, "{}", "", "", true); r.Code != 400 {
+		t.Fatalf("manual refresh did not respect cooldown: %d", r.Code)
+	}
+
+	r := request("POST", "/api/devices", `{"Name":"Demo tablet","Username":"demo-tablet"}`, "", "", true)
+	var creds map[string]string
+	if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &creds) != nil || creds["password"] == "" {
+		t.Fatal("creating device failed")
+	}
+	q := url.Values{"username": {creds["username"]}, "password": {creds["password"]}}.Encode()
+	r = request("GET", "/output/m3u?"+q, "", "", "", false)
+	if r.Code != 200 || !strings.Contains(r.Body.String(), `tvg-id="chanmesh.1"`) || !strings.Contains(r.Body.String(), "/output/epg?") ||
+		!strings.Contains(r.Body.String(), "http://chanmesh.test/live/") || strings.Contains(r.Body.String(), testprovider.Password) || strings.Contains(r.Body.String(), "Foreign station") {
+		t.Fatalf("unexpected playlist: %d %s", r.Code, r.Body)
+	}
+	r = request("GET", "/xmltv.php?"+q, "", "gzip", "", false)
+	if r.Code != 200 || r.Header().Get("Content-Encoding") != "gzip" || r.Header().Get("ETag") == "" {
+		t.Fatal("XMLTV missing gzip or ETag")
+	}
+	zr, err := gzip.NewReader(r.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guide, err := io.ReadAll(zr)
+	_ = zr.Close()
+	if err != nil || strings.Count(string(guide), `<channel id="chanmesh.1"`) != 1 || !strings.Contains(string(guide), `channel="chanmesh.1"`) {
+		t.Fatal("guide ID or programme mismatch")
+	}
+	if w := request("GET", "/xmltv.php?"+q, "", "gzip", r.Header().Get("ETag"), false); w.Code != 304 || w.Body.Len() != 0 {
+		t.Fatalf("XMLTV not conditional: %d", w.Code)
+	}
+	if w := request("GET", "/xmltv.php?"+q, "", "gzip;q=0", "", false); w.Code != 200 || w.Header().Get("Content-Encoding") != "" {
+		t.Fatal("gzip refusal not respected")
+	}
+	if w := request("GET", "/player_api.php?"+q+"&action=get_live_streams", "", "", "", false); w.Code != 200 || !strings.Contains(w.Body.String(), `"epg_channel_id":"chanmesh.1"`) {
+		t.Fatal("Xtream stream export failed")
+	}
+	if w := request("GET", "/player_api.php?"+q+"&action=get_short_epg&stream_id=1&limit=1", "", "", "", false); w.Code != 200 || strings.Count(w.Body.String(), `"title"`) != 1 {
+		t.Fatal("Xtream short EPG failed")
+	}
+	if w := request("GET", "/stream/1.ts?"+q, "", "", "", false); w.Code != 503 || media.Load() != 0 {
+		t.Fatal("phase 1 opened a stream")
+	}
+	if w := request("GET", "/api/state", "", "", "", true); w.Code != 200 || strings.Contains(w.Body.String(), testprovider.Password) {
+		t.Fatal("admin state exposes provider credentials")
+	}
+
+	splitBody, _ := json.Marshal(map[string]any{"Channel": first.ID, "Source": first.Sources[1].ID})
+	if w := request("POST", "/api/split", string(splitBody), "", "", true); w.Code != 200 {
+		t.Fatalf("split: %d", w.Code)
+	}
+	state, _ = store.snapshot()
+	if ch := findChannel(state, first.ID); ch == nil || len(ch.Sources) != 1 {
+		t.Fatal("split failed to keep original ID")
+	}
+	if w := request("POST", "/api/merge", fmt.Sprintf(`{"Target":%d,"Other":%d}`, first.ID, state.NextChannel-1), "", "", true); w.Code != 200 {
+		t.Fatalf("merge: %d", w.Code)
+	}
+	if w := request("DELETE", "/api/devices/"+creds["username"], "{}", "", "", true); w.Code != 200 {
+		t.Fatal("device deletion failed")
+	}
+	if w := request("GET", "/output/m3u?"+q, "", "", "", false); w.Code != 401 {
+		t.Fatal("revoked device retained access")
+	}
+	for _, name := range []string{"chanmesh.db", "chanmesh.db-wal"} {
+		raw, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), testprovider.Password) || strings.Contains(string(raw), creds["password"]) {
+			t.Fatal("database stored cleartext credentials")
+		}
+	}
+	reopened, err := openStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.db.Close()
+	loaded, _ := reopened.snapshot()
+	if len(loaded.Channels) != 3 || loaded.Channels[0].ID != first.ID {
+		t.Fatal("persisted lineup did not reopen")
+	}
+}
+
+func TestM3UWithExplicitGuide(t *testing.T) {
+	now := time.Now().UTC()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/index":
+			fmt.Fprintf(w, `#EXTM3U url-tvg="http://invalid.test/ignore"
+#EXTINF:-1 group-title="EN | News, National" tvg-id="good.test",Example News
+http://media.invalid/watch
+#EXTINF:-1 group-title="Latino",Example Spanish
+http://media.invalid/spanish
+`)
+		case "/guide":
+			fmt.Fprintf(w, `<tv><programme channel="good.test" start="%s" stop="%s"><title>Good Morning</title></programme></tv>`, now.Format("20060102150405 -0700"), now.Add(time.Hour).Format("20060102150405 -0700"))
+		default:
+			t.Error("unexpected metadata path")
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	p := Provider{ID: "p", Kind: "m3u", URL: server.URL + "/index", EPG: server.URL + "/guide"}
+	if err := newFetcher().ingest(context.Background(), &p, now); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Streams) != 2 || p.Streams[0].Name != "Example News" && p.Streams[1].Name != "Example News" || len(p.Guide["good.test"]) != 1 {
+		t.Fatal("M3U/guide metadata did not parse")
+	}
+}
