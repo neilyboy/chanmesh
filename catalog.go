@@ -136,6 +136,9 @@ func taxonomy(s Source, settings Settings) []family {
 		}
 		return false
 	}
+	if adultSource(s) {
+		return []family{{"adult", "Adult", 95, false}}
+	}
 	if alwaysOn(s) {
 		return []family{{"247", "24/7", 65, false}}
 	}
@@ -166,8 +169,6 @@ func taxonomy(s Source, settings Settings) []family {
 		return []family{{"provider:" + label, regionPrefix.ReplaceAllString(group, ""), 80, true}}
 	}
 	switch {
-	case contains("adult", "xxx") || strings.HasPrefix(group, "18+"):
-		return []family{{"adult", "Adult", 95, false}}
 	case contains("news", "business news", "weather", "cspan", "c span", "bloomberg", "cnbc", "msnbc", "cnn"):
 		return []family{{"news", "News", 25, false}}
 	case contains("sports", "sport", "espn", "nfl", "nba", "mlb", "nhl", "mls", "premier league", "f1", "football", "soccer", "cricket", "rugby", "racing", "hockey", "basketball", "baseball", "golf", "tennis", "motor sports", "motorsport", "bein"):
@@ -205,6 +206,12 @@ func taxonomy(s Source, settings Settings) []family {
 	default:
 		return []family{{"entertainment", "Entertainment", 10, false}}
 	}
+}
+
+func adultSource(s Source) bool {
+	text := " " + normal(s.Group+" "+s.Name) + " "
+	group := strings.TrimSpace(regionPrefix.ReplaceAllString(s.Group, ""))
+	return strings.Contains(text, " adult ") || strings.Contains(text, " xxx ") || strings.HasPrefix(group, "18+")
 }
 
 func alwaysOn(s Source) bool {
@@ -364,6 +371,9 @@ func rebuild(s *State, now time.Time) {
 				if len(name) >= 3 && (c.callsign != "" || !strings.Contains(normal(source.Group), "local")) {
 					c.aliases = append(c.aliases, "name:"+name)
 				}
+			}
+			if adultSource(source) {
+				c.variant = "adult:" + c.variant
 			}
 			list = append(list, c)
 		}
@@ -541,6 +551,9 @@ func rebuild(s *State, now time.Time) {
 		if channel.Event != nil {
 			channel.Name = channel.Event.Title
 			channel.Guide = []Programme{*channel.Event}
+		}
+		if categories["adult"] {
+			channel.Categories = []string{"adult"}
 		}
 		out = append(out, channel)
 	}

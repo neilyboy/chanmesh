@@ -6,6 +6,22 @@ import (
 	"time"
 )
 
+func TestAdultFeedsDoNotEnterDeviceLineup(t *testing.T) {
+	now := time.Date(2026, 6, 2, 14, 0, 0, 0, time.UTC)
+	s := newState()
+	s.Settings.Include247 = true
+	s.Providers["a"] = &Provider{ID: "a", Enabled: true, Streams: []Source{
+		{ID: "a1", Provider: "a", Group: "UK | Adult 24/7", Name: "Endless Stories"},
+		{ID: "a2", Provider: "a", Group: "UK | 18+ PPV", Name: "Fictional Awards (2026-06-02 14:00 UTC)"},
+		{ID: "a3", Provider: "a", Group: "UK | 24/7", Name: "Endless Stories"},
+	}}
+	rebuild(s, now)
+	got := newLineup(s, []string{"247", "events"}, now).channels()
+	if len(s.Channels) != 3 || len(got) != 1 || len(got[0].Sources) != 1 || got[0].Sources[0].ID != "a3" {
+		t.Fatalf("expected only the non-adult 24/7 feed, got %+v", got)
+	}
+}
+
 func TestScheduledEventLineup(t *testing.T) {
 	now := time.Date(2026, 6, 2, 14, 0, 0, 0, time.UTC)
 	s := newState()
