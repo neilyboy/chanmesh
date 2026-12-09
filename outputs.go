@@ -64,7 +64,7 @@ func (g *GuideCache) get(s *State, now time.Time, profile []string) ([]byte, []b
 	for _, c := range channels {
 		seen := map[time.Time]bool{}
 		for _, p := range c.Guide {
-			if c.Event == nil && (!p.Stop.After(from) || !p.Start.Before(to)) || seen[p.Start] {
+			if c.Event == nil && len(c.EventSchedule) == 0 && (!p.Stop.After(from) || !p.Start.Before(to)) || seen[p.Start] {
 				continue
 			}
 			seen[p.Start] = true
@@ -85,14 +85,19 @@ func (g *GuideCache) get(s *State, now time.Time, profile []string) ([]byte, []b
 	_ = zw.Close()
 	if current {
 		until := bucket.Add(15 * time.Minute)
-		for _, c := range s.Channels {
-			if c.Event == nil {
-				continue
-			}
-			for _, change := range []time.Time{c.Event.Start.Add(-24 * time.Hour), c.Event.Stop} {
+		consider := func(p Programme) {
+			for _, change := range []time.Time{p.Start.Add(-24 * time.Hour), p.Stop} {
 				if change.After(now) && change.Before(until) {
 					until = change
 				}
+			}
+		}
+		for _, c := range s.Channels {
+			if c.Event != nil {
+				consider(*c.Event)
+			}
+			for _, p := range c.EventSchedule {
+				consider(p)
 			}
 		}
 		g.payloads[key] = guidePayload{b.Bytes(), z.Bytes(), until}
@@ -119,7 +124,11 @@ func newLineup(s *State, profile []string, now time.Time) lineup {
 
 func (l lineup) category(c Channel) *Category {
 	if c.Event != nil {
-		if !c.Event.Stop.After(l.now) || c.Event.Start.After(l.now.Add(24*time.Hour)) {
+		if !l.inWindow(*c.Event) {
+			return nil
+		}
+	} else if len(c.EventSchedule) > 0 {
+		if _, ok := l.currentEvent(c); !ok {
 			return nil
 		}
 	} else if slices.Contains(c.Categories, "events") && !(c.NumberedSlot && l.state.Settings.IncludeNumberedEvents) {
@@ -145,11 +154,35 @@ func (l lineup) category(c Channel) *Category {
 	return best
 }
 
+func (l lineup) inWindow(event Programme) bool {
+	return event.Stop.After(l.now) && !event.Start.After(l.now.Add(24*time.Hour))
+}
+
+func (l lineup) currentEvent(c Channel) (Programme, bool) {
+	var best Programme
+	for _, p := range c.EventSchedule {
+		if l.inWindow(p) && (best.Start.IsZero() || p.Start.Before(best.Start)) {
+			best = p
+		}
+	}
+	return best, !best.Start.IsZero()
+}
+
+func (l lineup) display(c Channel) Channel {
+	if c.Event == nil {
+		if p, ok := l.currentEvent(c); ok {
+			c.Name = p.Title
+			c.Guide = []Programme{p}
+		}
+	}
+	return c
+}
+
 func (l lineup) channels() []Channel {
 	var out []Channel
 	for _, c := range l.state.Channels {
 		if l.category(c) != nil {
-			out = append(out, c)
+			out = append(out, l.display(c))
 		}
 	}
 	return out
@@ -266,7 +299,7 @@ func playlistPayload(l lineup, base, name, pass, extension string) []byte {
 	groups := map[string][]Channel{}
 	for _, c := range l.state.Channels {
 		if cat := l.category(c); cat != nil {
-			groups[cat.Key] = append(groups[cat.Key], c)
+			groups[cat.Key] = append(groups[cat.Key], l.display(c))
 		}
 	}
 	for _, cat := range sortedCategories(l.state) {
@@ -369,6 +402,7 @@ func (a *App) xtream(w http.ResponseWriter, r *http.Request) {
 			if cat == nil || filter != "" && strconv.Itoa(cat.Number) != filter {
 				continue
 			}
+			c = lineup.display(c)
 			result = append(result, map[string]any{"num": c.ID, "stream_id": c.ID, "name": c.Name, "stream_type": "live", "category_id": strconv.Itoa(cat.Number), "category_ids": []int{cat.Number}, "epg_channel_id": tvgID(c.ID), "stream_icon": fmt.Sprintf("%s/logo/%d?%s", base, c.ID, query), "tv_archive": 0, "direct_source": "", "added": "0"})
 		}
 	case "get_short_epg", "get_simple_data_table":
@@ -384,7 +418,7 @@ func (a *App) xtream(w http.ResponseWriter, r *http.Request) {
 		lim = min(lim, 500)
 		if c := findChannel(s, id); c != nil && lineup.category(*c) != nil {
 			now := lineup.now
-			for _, p := range c.Guide {
+			for _, p := range lineup.display(*c).Guide {
 				if !p.Stop.After(now) || p.Start.After(now.Add(time.Duration(s.Settings.GuideDays)*24*time.Hour)) {
 					continue
 				}

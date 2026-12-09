@@ -270,6 +270,7 @@ func guideKeys(guide []Programme, now time.Time) []string {
 }
 
 type candidate struct {
+	schedule               []Programme
 	event                  Programme
 	numbered               bool
 	source                 Source
@@ -349,8 +350,8 @@ func rebuild(s *State, now time.Time) {
 				c.aliases = append(c.aliases, fmt.Sprintf("forced:%d", c.forced))
 			}
 			if isEventSource {
-				c.event = scheduledEvent(source, guide, now)
-				c.numbered = c.event.Start.IsZero() && numberedEvent.MatchString(strings.TrimSpace(source.Name)) && !matchup.MatchString(source.Name)
+				c.event, c.schedule = scheduledEvent(source, guide, now)
+				c.numbered = c.event.Start.IsZero() && len(c.schedule) == 0 && numberedEvent.MatchString(strings.TrimSpace(source.Name)) && !matchup.MatchString(source.Name)
 				c.callsign, c.geo, c.variant = "", "", ""
 				if !c.event.Start.IsZero() {
 					c.aliases = append(c.aliases, eventKey(c.event))
@@ -516,6 +517,9 @@ func rebuild(s *State, now time.Time) {
 			}
 			channel.Sources = append(channel.Sources, c.source)
 			channel.NumberedSlot = channel.NumberedSlot || c.numbered
+			if len(channel.EventSchedule) == 0 {
+				channel.EventSchedule = c.schedule
+			}
 			if !c.event.Start.IsZero() && channel.Event == nil {
 				event := c.event
 				channel.Event = &event

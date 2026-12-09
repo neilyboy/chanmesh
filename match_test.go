@@ -37,6 +37,36 @@ func TestSportsBrandAloneDoesNotCreateAnEvent(t *testing.T) {
 	}
 }
 
+func TestUnnamedEventSlotAdvancesWithoutRebuild(t *testing.T) {
+	now := time.Date(2026, 6, 2, 14, 0, 0, 0, time.UTC)
+	cutover := now.Add(5 * time.Minute)
+	stop := now.Add(10 * time.Minute)
+	s := newState()
+	s.Providers["a"] = &Provider{ID: "a", Enabled: true, Streams: []Source{
+		{ID: "a1", Provider: "a", Group: "UK | PPV", Name: "PPV 12", TVG: "slot12"},
+	}, Guide: map[string][]Programme{"slot12": {
+		{Title: "Fictional Awards", Start: now, Stop: cutover},
+		{Title: "Fictional Conference", Start: cutover, Stop: stop},
+	}}}
+	rebuild(s, now)
+	var cache GuideCache
+	for _, tc := range []struct {
+		at    time.Time
+		title string
+	}{{now, "Fictional Awards"}, {cutover, "Fictional Conference"}, {stop, ""}} {
+		l := newLineup(s, nil, tc.at)
+		m3u := string(playlistPayload(l, "http://chanmesh.test", "fixture", "fixture", ".ts"))
+		xmltv, _ := cache.get(s, tc.at, nil)
+		if tc.title == "" {
+			if strings.Contains(m3u, "#EXTINF") || strings.Contains(string(xmltv), "<programme ") {
+				t.Fatal("expired slot still exported")
+			}
+		} else if !strings.Contains(m3u, tc.title) || strings.Count(string(xmltv), tc.title) != 2 {
+			t.Fatalf("expected %q in both lineup and guide", tc.title)
+		}
+	}
+}
+
 func TestScheduledEventLineup(t *testing.T) {
 	now := time.Date(2026, 6, 2, 14, 0, 0, 0, time.UTC)
 	s := newState()

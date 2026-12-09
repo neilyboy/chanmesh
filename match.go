@@ -196,25 +196,26 @@ func namedEvent(name string, now time.Time) Programme {
 	return Programme{}
 }
 
-func scheduledEvent(source Source, guide []Programme, now time.Time) Programme {
+func scheduledEvent(source Source, guide []Programme, now time.Time) (Programme, []Programme) {
 	named := namedEvent(source.Name, now)
-	var best Programme
+	var schedule []Programme
 	for _, p := range guide {
 		p.Title = eventTitle(p.Title)
-		if p.Title == "" || !p.Stop.After(p.Start) || !p.Stop.After(now) {
+		if p.Title == "" || !p.Stop.After(p.Start) {
 			continue
 		}
-		if !named.Start.IsZero() && eventKey(p) != eventKey(named) {
-			continue
-		}
-		if best.Start.IsZero() || p.Start.Before(best.Start) {
-			best = p
+		if !named.Start.IsZero() {
+			if eventKey(p) == eventKey(named) {
+				return p, nil
+			}
+		} else {
+			schedule = append(schedule, p)
 		}
 	}
-	if !best.Start.IsZero() {
-		return best
+	if len(schedule) == 1 {
+		return schedule[0], nil
 	}
-	return named
+	return named, schedule
 }
 
 func qualifiedLocal(s Source) string {
