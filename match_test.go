@@ -22,6 +22,21 @@ func TestAdultFeedsDoNotEnterDeviceLineup(t *testing.T) {
 	}
 }
 
+func TestSportsBrandAloneDoesNotCreateAnEvent(t *testing.T) {
+	now := time.Date(2026, 6, 2, 14, 0, 0, 0, time.UTC)
+	s := newState()
+	s.Providers["a"] = &Provider{ID: "a", Enabled: true, Streams: []Source{
+		{ID: "a1", Provider: "a", Group: "UK | DAZN", Name: "DAZN 1"},
+		{ID: "a2", Provider: "a", Group: "UK | DAZN", Name: "DAZN 2", TVG: "dazn2"},
+		{ID: "a3", Provider: "a", Group: "UK | DAZN", Name: "DAZN PPV 3"},
+	}, Guide: map[string][]Programme{"dazn2": {{Title: "Cycling roundup", Start: now, Stop: now.Add(time.Hour)}}}}
+	rebuild(s, now)
+	got := newLineup(s, nil, now.Add(2*time.Hour)).channels()
+	if len(got) != 2 || got[0].Name != "DAZN 1" || got[1].Name != "DAZN 2" || len(got[1].Guide) != 1 {
+		t.Fatalf("expected both continuous channels but not the PPV slot, got %+v", got)
+	}
+}
+
 func TestScheduledEventLineup(t *testing.T) {
 	now := time.Date(2026, 6, 2, 14, 0, 0, 0, time.UTC)
 	s := newState()

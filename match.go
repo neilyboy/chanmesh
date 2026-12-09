@@ -17,7 +17,7 @@ var leadDecoration = regexp.MustCompile(`^[\s\p{P}\p{S}]+`)
 var nameRegion = regexp.MustCompile(`(?i)^(?:live\s*[|:]\s*)?(?:us|usa|uk|gb|gbr|can|ca|au|aus|nz|ie|en|eng|english|united states|united kingdom|canada|australia|new zealand|ireland)(?:\s*[:|/•\])—–-]+\s*|\s+)`)
 var endRegion = regexp.MustCompile(`(?i)\s*\((?:us|usa|uk|gb|canada|can|ca|au|aus|nz|ie|en|eng)\)\s*$`)
 var episodeTitle = regexp.MustCompile(`(?i)(?:\s*[[(](?:new|repeat|premiere|hd|live)[\])]\s*)+$`)
-var eventGroup = regexp.MustCompile(`(?i)(?:\b(?:ppv|events?|replays?|pay[ -]+per[ -]+view|nfhs|flosports|fite|triller|dazn|ifollow|league pass|match extra|nba team pass)\b|(?:espn|kayo|flo sports)[ +])`)
+var eventGroup = regexp.MustCompile(`(?i)\b(?:ppv|events?|replays?|pay[ -]+per[ -]+view)\b`)
 var emptyEvent = regexp.MustCompile(`(?i)\b(?:no (?:live |scheduled )?event(?:s)?(?: scheduled)?|off[ -]air|not in use|no game scheduled|placeholder|no stream available)\b`)
 var numberedEvent = regexp.MustCompile(`\b\d{1,5}\s*$`)
 
@@ -69,7 +69,10 @@ func normalizedTVG(tvg string) string {
 	return slug
 }
 
-func isEvent(s Source) bool { return eventGroup.MatchString(s.Group) || event.MatchString(s.Name) }
+func isEvent(s Source) bool {
+	return eventGroup.MatchString(s.Group) || event.MatchString(s.Name) || matchup.MatchString(s.Name) ||
+		datedEvent.MatchString(s.Name) || dayMonthEvent.MatchString(s.Name) || monthDayEvent.MatchString(s.Name)
+}
 
 func eventTitle(title string) string {
 	title = strings.TrimRight(strings.TrimSpace(title), " ([-")

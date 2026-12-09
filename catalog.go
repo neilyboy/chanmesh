@@ -171,7 +171,7 @@ func taxonomy(s Source, settings Settings) []family {
 	switch {
 	case contains("news", "business news", "weather", "cspan", "c span", "bloomberg", "cnbc", "msnbc", "cnn"):
 		return []family{{"news", "News", 25, false}}
-	case contains("sports", "sport", "espn", "nfl", "nba", "mlb", "nhl", "mls", "premier league", "f1", "football", "soccer", "cricket", "rugby", "racing", "hockey", "basketball", "baseball", "golf", "tennis", "motor sports", "motorsport", "bein"):
+	case contains("sports", "sport", "espn", "nfl", "nba", "mlb", "nhl", "mls", "premier league", "f1", "football", "soccer", "cricket", "rugby", "racing", "hockey", "basketball", "baseball", "golf", "tennis", "motor sports", "motorsport", "bein", "dazn", "kayo", "flosports", "flo sports", "ifollow", "league pass", "triller", "nfhs") || label == "fite":
 		out := []family{{"sports", "Sports", 45, false}}
 		if settings.SportsSubgroups {
 			for _, league := range []string{"nfl", "nba", "mlb", "nhl", "mls", "premier league", "f1"} {
