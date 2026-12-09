@@ -33,7 +33,7 @@ func TestVODCatalogRefreshAndDeduplication(t *testing.T) {
 			if q.Get("username") == "a" {
 				fmt.Fprint(w, `[{"stream_id":1,"name":"UK | Flight (2025)","category_id":5,"tmdb_id":100,"stream_icon":"https://private.invalid/credential"},{"stream_id":2,"name":"Moon (2024)","category_id":5,"stream_icon":"https://image.tmdb.org/t/p/w500/poster.jpg"},{"stream_id":3,"name":"Foreign (2024)","category_id":9},{"stream_id":4,"name":"FR: Foreign (2025)","category_id":5},{"stream_id":5,"name":"Hidden (2025)","is_adult":true}]`)
 			} else {
-				fmt.Fprint(w, `[{"stream_id":30,"name":"Flight (2025)","category_id":5},{"stream_id":31,"name":"Alternate title","tmdb":100,"category_id":5},{"stream_id":32,"name":"MOON","year":2024,"category_id":5},{"stream_id":33,"name":"Moon","year":2025,"category_id":5},{"stream_id":34,"name":"Untranslated","language":"fr","category_id":5}]`)
+				fmt.Fprint(w, `[{"stream_id":30,"name":"Flight (2025)","category_id":5},{"stream_id":31,"name":"Alternate title","tmdb":100,"category_id":5},{"stream_id":32,"name":"MOON [FHD] (2024) [Multi-sub]","category_id":5},{"stream_id":33,"name":"Moon","year":2025,"category_id":5},{"stream_id":34,"name":"Untranslated","language":"fr","category_id":5}]`)
 			}
 		case "get_series":
 			fmt.Fprint(w, `[{"series_id":89,"name":"The Series (2024)","category_id":5,"tmdb_id":100}]`)
@@ -60,13 +60,16 @@ func TestVODCatalogRefreshAndDeduplication(t *testing.T) {
 	}
 	flight := v.entries[vodID("movie:tmdb:100")]
 	moon := v.entries[vodID("movie:title:moon:2024")]
+	if prior := v.entry(vodID("movie:provider:b:32")); prior.id != moon.id {
+		t.Fatal("quality-tag deduplication broke the previously published provider-based ID")
+	}
 	series := v.entries[vodID("series:tmdb:100")]
 	if flight.name != "Flight" || flight.genre != "Action" || len(flight.sources) != 3 ||
 		len(moon.sources) != 2 || series.genre != "Drama" || len(series.sources) != 2 {
 		t.Fatalf("unexpected merge: %s/%s (%d), moon (%d), series %s (%d)", flight.name, flight.genre, len(flight.sources), len(moon.sources), series.genre, len(series.sources))
 	}
-	if flight.poster != "" || moon.poster != "https://image.tmdb.org/t/p/w500/poster.jpg" {
-		t.Fatal("only public TMDB poster URLs should reach clients")
+	if flight.poster != "https://private.invalid/credential" || moon.poster != "https://image.tmdb.org/t/p/w500/poster.jpg" {
+		t.Fatal("provider and public TMDB poster URLs should both be retained internally")
 	}
 	for _, p := range v.providers {
 		if delay := p.due.Sub(now); delay < 6*time.Hour || delay > 12*time.Hour {
@@ -90,7 +93,7 @@ func TestDeviceVODAPIAndPlayback(t *testing.T) {
 		if r.URL.Path == "/player_api.php" {
 			switch r.URL.Query().Get("action") {
 			case "get_series_info":
-				fmt.Fprint(w, `{"info":{"name":"Fixture","plot":"A show"},"episodes":{"1":[{"id":"93","season":1,"episode_num":2,"title":"Second","container_extension":"mp4","direct_source":"https://private.invalid/token"}]}}`)
+				fmt.Fprint(w, `{"info":{"name":"Fixture","plot":"A show","cover":"https://private.invalid/token"},"episodes":{"1":[{"id":"93","season":1,"episode_num":2,"title":"Second","container_extension":"mp4","info":{"movie_image":"https://private.invalid/still?token=upstream-token"},"direct_source":"https://private.invalid/token"}]}}`)
 			case "get_vod_info":
 				fmt.Fprint(w, `{"info":{"plot":"A film","rating":"8.0","direct_source":"https://private.invalid/token"}}`)
 			default:

@@ -24,6 +24,8 @@ type vodDescription struct {
 	Plot     string `json:"plot,omitempty"`
 	Rating   xtText `json:"rating,omitempty"`
 	Duration xtText `json:"duration,omitempty"`
+	Cover    string `json:"cover,omitempty"`
+	Image    string `json:"movie_image,omitempty"`
 }
 
 type vodEpisodeKey struct{ season, number int }
@@ -167,12 +169,19 @@ func episodeID(id string, key vodEpisodeKey) string {
 	return id + "-" + strconv.Itoa(key.season) + "-" + strconv.Itoa(key.number)
 }
 
-func (v *vodLibrary) seriesInfo(ctx context.Context, s *State, entry vodEntry, sources []vodSource) map[string]any {
+func (v *vodLibrary) seriesInfo(ctx context.Context, s *State, entry vodEntry, sources []vodSource, image func(string) string) map[string]any {
 	info := map[string]any{"name": entry.name, "genre": entry.genre, "year": entry.year}
 	episodes := map[string][]map[string]any{}
-	seen := map[vodEpisodeKey]bool{}
+	type artworkEpisode struct {
+		episode vodEpisode
+		still   string
+	}
+	seen := map[vodEpisodeKey]artworkEpisode{}
+	poster := entry.poster
 	for _, source := range sources {
-		detail := v.detail(ctx, s.Providers[source.provider], source, true)
+		provider := s.Providers[source.provider]
+		detail := v.detail(ctx, provider, source, true)
+		poster = betterVODArtwork(poster, vodArtworkURL(provider, detail.Info.Cover))
 		if info["plot"] == nil && detail.Info.Plot != "" {
 			info["plot"] = detail.Info.Plot
 		}
@@ -180,39 +189,53 @@ func (v *vodLibrary) seriesInfo(ctx context.Context, s *State, entry vodEntry, s
 			info["rating"] = detail.Info.Rating
 		}
 		for key, ep := range detail.episodes {
-			if seen[key] {
-				continue
+			pick, ok := seen[key]
+			if !ok {
+				pick.episode = ep
 			}
-			seen[key] = true
-			season := strconv.Itoa(key.season)
-			episodes[season] = append(episodes[season], map[string]any{
-				"id": episodeID(entry.id, key), "season": key.season, "episode_num": key.number,
-				"title": ep.Title, "info": ep.Info, "container_extension": vodExt(ep.Extension),
-			})
+			pick.still = betterVODArtwork(pick.still, vodArtworkURL(provider, ep.Info.Image))
+			seen[key] = pick
 		}
 		if ctx.Err() != nil {
 			break
 		}
+	}
+	for key, pick := range seen {
+		ep := pick.episode
+		ep.Info.Image = v.images.link(pick.still, image)
+		ep.Info.Cover = ""
+		season := strconv.Itoa(key.season)
+		episodes[season] = append(episodes[season], map[string]any{
+			"id": episodeID(entry.id, key), "season": key.season, "episode_num": key.number,
+			"title": ep.Title, "info": ep.Info, "container_extension": vodExt(ep.Extension),
+		})
 	}
 	for _, ep := range episodes {
 		slices.SortFunc(ep, func(a, b map[string]any) int {
 			return comparePriority(a["episode_num"].(int), b["episode_num"].(int))
 		})
 	}
+	info["cover"] = v.images.link(poster, image)
 	return map[string]any{"info": info, "episodes": episodes}
 }
 
-func (v *vodLibrary) movieInfo(ctx context.Context, s *State, entry vodEntry, sources []vodSource) map[string]any {
+func (v *vodLibrary) movieInfo(ctx context.Context, s *State, entry vodEntry, sources []vodSource, image func(string) string) map[string]any {
 	info := vodDescription{}
+	poster := entry.poster
 	for _, source := range sources {
-		detail := v.detail(ctx, s.Providers[source.provider], source, false)
+		provider := s.Providers[source.provider]
+		detail := v.detail(ctx, provider, source, false)
 		if detail.Info != (vodDescription{}) {
 			info = detail.Info
+			poster = betterVODArtwork(poster, vodArtworkURL(provider, detail.Movie.Icon))
+			poster = betterVODArtwork(poster, vodArtworkURL(provider, info.Image))
 			break
 		}
 		if ctx.Err() != nil {
 			break
 		}
 	}
-	return map[string]any{"info": info, "movie_data": entry.xtreamItem(sources[0].ext)}
+	info.Cover = ""
+	info.Image = v.images.link(poster, image)
+	return map[string]any{"info": info, "movie_data": entry.xtreamItem(sources[0].ext, info.Image)}
 }

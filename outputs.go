@@ -355,7 +355,7 @@ func (a *App) xtream(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if a.vodAPI(w, r, s, user, action) {
+	if a.vodAPI(w, r, s, user, pass, action) {
 		return
 	}
 	result := make([]map[string]any, 0)

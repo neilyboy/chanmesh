@@ -59,6 +59,7 @@ type vodProvider struct {
 type vodCandidate struct {
 	vodEntry
 	titleKey, tmdb string
+	legacyKey      string
 	source         vodSource
 }
 
@@ -67,13 +68,15 @@ type vodLibrary struct {
 	providers   map[string]vodProvider
 	entries     map[string]vodEntry
 	aliases     map[string]string
+	artwork     map[string]string
+	images      *vodImages
 	detailMu    sync.Mutex
 	details     map[vodDetailKey]*vodCachedDetail
 	detailSlots chan struct{}
 }
 
 func newVODLibrary() *vodLibrary {
-	return &vodLibrary{providers: map[string]vodProvider{}, entries: map[string]vodEntry{}, details: map[vodDetailKey]*vodCachedDetail{}, detailSlots: make(chan struct{}, 4)}
+	return &vodLibrary{providers: map[string]vodProvider{}, entries: map[string]vodEntry{}, details: map[vodDetailKey]*vodCachedDetail{}, detailSlots: make(chan struct{}, 4), images: newVODImages()}
 }
 
 func vodAccount(p *Provider) [32]byte {
@@ -109,6 +112,36 @@ func vodRead(ctx context.Context, f *Fetcher, p *Provider, action, param, id str
 }
 
 var vodYearSuffix = regexp.MustCompile(`\s*[\[(]\s*((?:19|20)\d{2})\s*[\])]\s*$`)
+var vodQualitySuffix = regexp.MustCompile(`(?i)(?:\s*[\[(]\s*(?:4k|uhd|fhd|1080p|720p|2160p|multi[ -]?sub)\s*[\])]|\s+(?:4k|uhd|fhd|1080p|720p|2160p|multi[ -]?sub))\s*$`)
+
+func vodTitleYear(name string, year int) (string, int) {
+	if match := vodYearSuffix.FindStringSubmatchIndex(name); match != nil {
+		if year == 0 {
+			year, _ = strconv.Atoi(name[match[2]:match[3]])
+		}
+		name = strings.TrimSpace(name[:match[0]])
+	}
+	return name, year
+}
+
+func vodTrimQuality(name string) string {
+	for {
+		trimmed := vodQualitySuffix.ReplaceAllString(name, "")
+		if trimmed == name || strings.TrimSpace(trimmed) == "" {
+			return name
+		}
+		name = trimmed
+	}
+}
+
+func vodTitleKey(kind, name string, year int, provider string, id xtText, now time.Time) string {
+	title := normal(fold(name))
+	if title == "" || year < 1888 || year > now.Year()+2 {
+		return kind + "provider:" + provider + ":" + string(id)
+	}
+	return kind + "title:" + title + ":" + strconv.Itoa(year)
+}
+
 var vodExtension = regexp.MustCompile(`^[a-zA-Z0-9]{1,8}$`)
 var vodLanguagePrefix = regexp.MustCompile(`(?i)^\s*([a-z]{2,3})\s*[|:]\s*`)
 var publicVODPoster = regexp.MustCompile(`^https://image\.tmdb\.org/t/p/(?:original|w[0-9]{2,4})/[a-zA-Z0-9_-]+\.(?:jpg|jpeg|png|webp)$`)
@@ -200,11 +233,14 @@ func fetchVODCatalog(ctx context.Context, f *Fetcher, p *Provider, now time.Time
 					year, _ = strconv.Atoi(release[:4])
 				}
 			}
-			if match := vodYearSuffix.FindStringSubmatchIndex(name); match != nil {
-				if year == 0 {
-					year, _ = strconv.Atoi(name[match[2]:match[3]])
-				}
-				name = strings.TrimSpace(name[:match[0]])
+			legacyName, legacyYear := vodTitleYear(name, year)
+			name, year = vodTitleYear(vodTrimQuality(name), year)
+			if name != legacyName && year == 0 {
+				name, year = vodTitleYear(vodTrimQuality(legacyName), legacyYear)
+			}
+			identityName := vodTrimQuality(name)
+			if year != 0 {
+				name = identityName
 			}
 			if name == "" {
 				continue
@@ -221,24 +257,16 @@ func fetchVODCatalog(ctx context.Context, f *Fetcher, p *Provider, now time.Time
 			if series {
 				kind = "series:"
 			}
-			base := kind + "title:" + normal(fold(name)) + ":" + strconv.Itoa(year)
-			if year == 0 || normal(fold(name)) == "" {
-				base = kind + "provider:" + p.ID + ":" + string(id)
-			}
+			base := vodTitleKey(kind, identityName, year, p.ID, id, now)
+			legacy := vodTitleKey(kind, legacyName, legacyYear, p.ID, id, now)
 			tmdbKey := ""
 			if tmdb > 0 {
 				tmdbKey = kind + "tmdb:" + strconv.FormatInt(tmdb, 10)
 			}
-			poster := row.Icon
-			if series {
-				poster = row.Cover
-			}
-			if !publicVODPoster.MatchString(poster) {
-				poster = ""
-			}
+			poster := betterVODArtwork(vodArtworkURL(p, row.Icon), vodArtworkURL(p, row.Cover))
 			result = append(result, vodCandidate{
 				vodEntry: vodEntry{name: name, genre: genre, poster: poster, series: series, year: year, added: max(row.Added.number(), row.Modified.number())},
-				titleKey: base, tmdb: tmdbKey, source: vodSource{p.ID, string(id), vodExt(row.Extension), account},
+				titleKey: base, tmdb: tmdbKey, legacyKey: legacy, source: vodSource{p.ID, string(id), vodExt(row.Extension), account},
 			})
 		}
 	}
@@ -283,6 +311,9 @@ func (v *vodLibrary) rebuild() {
 			if identity != item.titleKey && tmdbByTitle[item.titleKey] == identity {
 				aliases[vodID(item.titleKey)] = id
 			}
+			if item.legacyKey != "" && item.legacyKey != item.titleKey && item.tmdb == "" {
+				aliases[vodID(item.legacyKey)] = id
+			}
 			entry, ok := entries[id]
 			if !ok {
 				entry = item.vodEntry
@@ -294,9 +325,7 @@ func (v *vodLibrary) rebuild() {
 			if entry.year == 0 {
 				entry.year = item.year
 			}
-			if entry.poster == "" {
-				entry.poster = item.poster
-			}
+			entry.poster = betterVODArtwork(entry.poster, item.poster)
 			entry.added = max(entry.added, item.added)
 			if !slices.Contains(entry.sources, item.source) {
 				entry.sources = append(entry.sources, item.source)
@@ -306,6 +335,12 @@ func (v *vodLibrary) rebuild() {
 	}
 	v.entries = entries
 	v.aliases = aliases
+	v.artwork = map[string]string{}
+	for _, entry := range entries {
+		if entry.poster != "" && !publicVODPoster.MatchString(entry.poster) {
+			v.artwork[vodArtworkID(entry.poster)] = entry.poster
+		}
+	}
 }
 
 func (v *vodLibrary) entry(id string) vodEntry {

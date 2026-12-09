@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -57,17 +58,17 @@ func (e vodEntry) categories(p vodProfile, now time.Time) []string {
 	return out
 }
 
-func (e vodEntry) xtreamItem(ext string) map[string]any {
+func (e vodEntry) xtreamItem(ext, image string) map[string]any {
 	id, poster := "stream_id", "stream_icon"
 	if e.series {
 		id, poster = "series_id", "cover"
 	}
 	return map[string]any{id: e.id, "name": e.name, "year": e.year, "genre": e.genre,
 		"added": strconv.FormatInt(e.added, 10), "last_modified": strconv.FormatInt(e.added, 10),
-		"container_extension": ext, "direct_source": "", poster: e.poster}
+		"container_extension": ext, "direct_source": "", poster: image}
 }
 
-func (a *App) vodAPI(w http.ResponseWriter, r *http.Request, s *State, user, action string) bool {
+func (a *App) vodAPI(w http.ResponseWriter, r *http.Request, s *State, user, pass, action string) bool {
 	var series, listCategories, detail bool
 	switch action {
 	case "get_series_categories":
@@ -90,6 +91,14 @@ func (a *App) vodAPI(w http.ResponseWriter, r *http.Request, s *State, user, act
 		return true
 	}
 	p, now := s.DeviceVOD[user], time.Now()
+	base := baseURL(s, r)
+	query := url.Values{"username": {user}, "password": {pass}}.Encode()
+	image := func(raw string) string {
+		if raw == "" || publicVODPoster.MatchString(raw) {
+			return raw
+		}
+		return base + "/img/" + vodArtworkID(raw) + "?" + query
+	}
 	if detail {
 		param := "vod_id"
 		if series {
@@ -98,9 +107,9 @@ func (a *App) vodAPI(w http.ResponseWriter, r *http.Request, s *State, user, act
 		e := a.vod.entry(r.URL.Query().Get(param))
 		if sources := e.available(s); e.series == series && len(sources) != 0 && len(e.categories(p, now)) > 0 {
 			if series {
-				textJSON(w, 200, a.vod.seriesInfo(r.Context(), s, e, sources))
+				textJSON(w, 200, a.vod.seriesInfo(r.Context(), s, e, sources, image))
 			} else {
-				textJSON(w, 200, a.vod.movieInfo(r.Context(), s, e, sources))
+				textJSON(w, 200, a.vod.movieInfo(r.Context(), s, e, sources, image))
 			}
 		} else {
 			textJSON(w, 404, map[string]any{})
@@ -128,7 +137,7 @@ func (a *App) vodAPI(w http.ResponseWriter, r *http.Request, s *State, user, act
 			}
 			continue
 		}
-		item := e.xtreamItem(sources[0].ext)
+		item := e.xtreamItem(sources[0].ext, image(e.poster))
 		cat := cats[0]
 		if filter != "" && filter != "0" {
 			cat = filter

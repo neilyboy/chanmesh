@@ -85,6 +85,7 @@ func (a *App) handler() http.Handler {
 	m.Handle("GET /xmltv.php", http.HandlerFunc(a.epg))
 	m.Handle("GET /player_api.php", http.HandlerFunc(a.xtream))
 	m.Handle("GET /logo/{id}", http.HandlerFunc(a.logo))
+	m.HandleFunc("GET /img/{id}", a.vodImage)
 	m.Handle("GET /live/{user}/{pass}/{stream}", http.HandlerFunc(a.live))
 	m.HandleFunc("GET /movie/{user}/{pass}/{stream}", a.vodPlayback)
 	m.HandleFunc("GET /series/{user}/{pass}/{stream}", a.vodPlayback)
