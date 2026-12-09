@@ -260,6 +260,7 @@ func (c candidate) idleSlot(service *eventService, synthetic bool) candidate {
 	c.idleFamily, c.idleNumber, key = idleSlotInfo(c.source, service)
 	c.event, c.guide, c.aliases = Programme{}, nil, nil
 	c.eventFromGuide, c.eventLocalCutoff = false, false
+	c.untimedMatchup = ""
 	c.geo = region(c.source)
 	if synthetic {
 		c.source.ID += ":idle"
@@ -479,6 +480,46 @@ func rebuild(s *State, now time.Time) {
 			}
 		}
 	}
+	timedMatchups := map[string][]candidate{}
+	for _, c := range list {
+		if !c.event.Start.IsZero() && c.event.Stop.After(now.Add(-24*time.Hour)) &&
+			!c.event.Start.After(now.Add(24*time.Hour)) && matchup.MatchString(c.event.Title) {
+			key := untimedMatchupKey(c.event.Title, "") + c.variant
+			timedMatchups[key] = append(timedMatchups[key], c)
+		}
+	}
+	var simulcastSlots []candidate
+	for i := range list {
+		c := &list[i]
+		if c.untimedMatchup == "" {
+			continue
+		}
+		base := untimedMatchupKey(c.untimedMatchup, "")
+		clock := strings.TrimPrefix(c.aliases[0], base+":")
+		if clock == base {
+			clock = ""
+		}
+		key := ""
+		for _, timed := range timedMatchups[base+c.variant] {
+			if timed.source.Provider == c.source.Provider {
+				continue
+			}
+			if advertised := matchupKickoff(timed.source.Name); clock != "" && advertised != "" && clock != advertised {
+				continue
+			}
+			event := eventKey(timed.event)
+			if key != "" && key != event {
+				key = ""
+				break
+			}
+			key = event
+		}
+		if key != "" {
+			simulcastSlots = append(simulcastSlots, c.idleSlot(serviceForSlot(c.source), true))
+			c.aliases[0] = key
+		}
+	}
+	list = append(list, simulcastSlots...)
 	for i, id := range legacyAssignments {
 		events := eventsByAssignment[id]
 		apply := len(events) == 0
