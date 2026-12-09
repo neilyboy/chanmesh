@@ -328,6 +328,61 @@ func TestProviderToDevice(t *testing.T) {
 	}
 }
 
+func TestGuideRedirects(t *testing.T) {
+	now := time.Now().UTC()
+	const credentials = "?username=fixture-user&password=fixture-pass"
+	var externalHits atomic.Int32
+	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		externalHits.Add(1)
+		if r.URL.Query().Has("username") || r.URL.Query().Has("password") || r.Referer() != "" {
+			t.Error("redirect forwarded credentials to a different origin")
+		}
+		http.Error(w, "fixture upstream error", http.StatusBadGateway)
+	}))
+	defer destination.Close()
+	xmltv := fmt.Sprintf(`<tv><programme channel="fixture" start="%s" stop="%s"><title>Fictional Show</title></programme></tv>`,
+		now.Format(time.RFC3339), now.Add(time.Hour).Format(time.RFC3339))
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/xmltv.php":
+			http.Redirect(w, r, "/final", http.StatusFound)
+		case "/final":
+			if r.URL.Query().Get("username") != "fixture-user" || r.URL.Query().Get("password") != "fixture-pass" || r.Referer() != "" {
+				t.Error("same-origin redirect did not retain credentials safely")
+			}
+			io.WriteString(w, xmltv)
+		case "/external":
+			http.Redirect(w, r, destination.URL, http.StatusFound)
+		case "/external-with-credentials":
+			http.Redirect(w, r, destination.URL+credentials, http.StatusFound)
+		case "/loop":
+			http.Redirect(w, r, "/loop", http.StatusFound)
+		}
+	}))
+	defer origin.Close()
+	for _, tc := range []struct{ path, want string }{
+		{"/xmltv.php", ""},
+		{"/external", "guide HTTP 502"},
+		{"/external-with-credentials", "guide redirect would send credentials to a different origin"},
+		{"/loop", "guide redirect limit exceeded"},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			p := &Provider{ID: "fixture"}
+			err := newFetcher().getGuide(context.Background(), origin.URL+tc.path+credentials, p, map[string]bool{"fixture": true}, now)
+			if tc.want == "" {
+				if err != nil || len(p.Guide["fixture"]) != 1 {
+					t.Fatalf("guide redirect failed: %v", err)
+				}
+			} else if err == nil || err.Error() != tc.want {
+				t.Fatalf("expected %q, got %v", tc.want, err)
+			}
+		})
+	}
+	if externalHits.Load() != 1 {
+		t.Fatalf("unexpected requests to redirect destination: %d", externalHits.Load())
+	}
+}
+
 func TestM3UWithExplicitGuide(t *testing.T) {
 	now := time.Now().UTC()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

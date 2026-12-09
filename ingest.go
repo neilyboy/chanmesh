@@ -406,6 +406,51 @@ func parseXMLTV(raw io.Reader, wanted map[string]bool, now time.Time) (map[strin
 	return guide, nil
 }
 
+type guideRedirectError string
+
+func (e guideRedirectError) Error() string { return string(e) }
+
+func guideRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 4 {
+		return guideRedirectError("guide redirect limit exceeded")
+	}
+	if _, err := webURL(req.URL.String()); err != nil {
+		return guideRedirectError("guide redirect has an invalid destination")
+	}
+	previous := via[len(via)-1].URL
+	if previous.Scheme == "https" && req.URL.Scheme != "https" {
+		return guideRedirectError("guide redirect would downgrade HTTPS")
+	}
+	req.Header.Del("Referer")
+	origin := via[0].URL
+	sameHost := strings.EqualFold(req.URL.Hostname(), origin.Hostname())
+	trusted := sameHost && (req.URL.Scheme == origin.Scheme && req.URL.Port() == origin.Port() ||
+		origin.Scheme == "http" && req.URL.Scheme == "https" && (req.URL.Port() == "" || req.URL.Port() == "443"))
+	query := req.URL.Query()
+	first := origin.Query()
+	if trusted {
+		for _, key := range []string{"username", "password"} {
+			if !query.Has(key) && first.Has(key) {
+				query.Set(key, first.Get(key))
+			}
+		}
+		req.URL.RawQuery = query.Encode()
+	} else {
+		req.Header.Del("Authorization")
+		req.Header.Del("Cookie")
+		if first.Has("username") || first.Has("password") {
+			for _, key := range []string{"username", "password"} {
+				for _, value := range query[key] {
+					if first.Has(key) && first.Get(key) == value {
+						return guideRedirectError("guide redirect would send credentials to a different origin")
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func (f *Fetcher) getGuide(ctx context.Context, raw string, p *Provider, wanted map[string]bool, now time.Time) error {
 	ids := make([]string, 0, len(wanted))
 	for id := range wanted {
@@ -427,8 +472,14 @@ func (f *Fetcher) getGuide(ctx context.Context, raw string, p *Provider, wanted 
 			req.Header.Set("If-Modified-Since", prior.modified)
 		}
 	}
-	resp, err := f.client.Do(req)
+	client := *f.client
+	client.CheckRedirect = guideRedirect
+	resp, err := client.Do(req)
 	if err != nil {
+		var blocked guideRedirectError
+		if errors.As(err, &blocked) {
+			return blocked
+		}
 		return errors.New("guide connection failed or timed out")
 	}
 	defer resp.Body.Close()
