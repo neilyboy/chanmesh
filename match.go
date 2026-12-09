@@ -203,6 +203,7 @@ func namedEvent(name string, now time.Time) Programme {
 
 func scheduledEvent(source Source, guide []Programme, now time.Time) (Programme, []Programme, bool, bool) {
 	named := namedEvent(source.Name, now)
+	delayLimit := named.Stop
 	var schedule []Programme
 	var idleUntil time.Time
 	var matching []Programme
@@ -227,7 +228,7 @@ func scheduledEvent(source Source, guide []Programme, now time.Time) (Programme,
 			if eventKey(p) == eventKey(named) {
 				return p, nil, true, false
 			}
-			if p.Start.After(named.Start) && eventTitleKey(p.Title) == eventTitleKey(named.Title) {
+			if p.Start.After(named.Start) && !p.Start.After(delayLimit) && eventTitleKey(p.Title) == eventTitleKey(named.Title) {
 				matching = append(matching, p)
 			}
 		} else {
