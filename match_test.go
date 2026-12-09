@@ -315,6 +315,20 @@ func TestIdleEventGuideHidesSlots(t *testing.T) {
 	}
 }
 
+func TestUpcomingNamedEventAfterIdleGuideWindow(t *testing.T) {
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	s := newState()
+	s.Providers["test"] = &Provider{ID: "test", Enabled: true,
+		Streams: []Source{{ID: "named", Provider: "test", Name: "Fight Night 2026-01-01 14:00 UTC", Group: "US Events", TVG: "slot"}},
+		Guide:   map[string][]Programme{"slot": {{Start: now.Add(-time.Hour), Stop: now.Add(2 * time.Hour), Title: "No event"}}},
+	}
+	rebuild(s, now)
+	out := newLineup(s, nil, now).channels()
+	if len(out) != 1 || out[0].Name != "Fight Night" || !out[0].Event.Start.Equal(now.Add(2*time.Hour)) {
+		t.Fatalf("expected the named event at the end of the idle window, got %+v", out)
+	}
+}
+
 func TestScheduledEventLineup(t *testing.T) {
 	now := time.Date(2026, 6, 2, 14, 0, 0, 0, time.UTC)
 	s := newState()

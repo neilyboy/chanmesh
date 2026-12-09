@@ -214,7 +214,11 @@ func scheduledEvent(source Source, guide []Programme, now time.Time) (Programme,
 			schedule = append(schedule, p)
 		}
 	}
-	if idleEventNow(guide, now) {
+	checkAt := now
+	if named.Start.After(checkAt) {
+		checkAt = named.Start
+	}
+	if idleEventNow(guide, checkAt) {
 		return Programme{}, schedule, false
 	}
 	return named, schedule, false
