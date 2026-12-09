@@ -319,9 +319,19 @@ func region(s Source) string {
 func rebuild(s *State, now time.Time) {
 	s.CatalogVersion = catalogVersion
 	previousGuideEvents := map[string]Programme{}
+	previousGuideWindows := map[string]EventWindow{}
 	for _, c := range s.Channels {
-		if c.Event != nil && c.EventFromGuide {
+		if len(c.EventWindows) == 0 && c.Event != nil && c.EventFromGuide {
 			previousGuideEvents[eventKey(*c.Event)] = *c.Event
+		}
+		for id, window := range c.EventWindows {
+			if window.FromGuide {
+				key := eventKey(window.Programme)
+				if old := previousGuideEvents[key]; window.Stop.After(old.Stop) {
+					previousGuideEvents[key] = window.Programme
+				}
+				previousGuideWindows[id] = window
+			}
 		}
 		for _, source := range c.Sources {
 			base, _, synthetic := strings.Cut(source.ID, ":event:")
@@ -583,7 +593,15 @@ func rebuild(s *State, now time.Time) {
 			name = members[0].source.Name
 		}
 		channel := Channel{ID: id, Name: name}
-		eventFromGuide := false
+		guideEvents := map[string]Programme{}
+		for _, c := range members {
+			if c.eventFromGuide {
+				key := eventKey(c.event)
+				if old := guideEvents[key]; c.event.Stop.After(old.Stop) {
+					guideEvents[key] = c.event
+				}
+			}
+		}
 		categories := map[string]bool{}
 		future := 0
 		for _, c := range members {
@@ -596,12 +614,27 @@ func rebuild(s *State, now time.Time) {
 			channel.Sources = append(channel.Sources, c.source)
 			channel.NumberedSlot = channel.NumberedSlot || c.numbered
 			if !c.event.Start.IsZero() {
-				if channel.Event == nil || c.eventFromGuide && !eventFromGuide {
-					event := c.event
+				key := eventKey(c.event)
+				window := EventWindow{c.event, c.eventFromGuide}
+				if !window.FromGuide {
+					if previous, ok := previousGuideWindows[c.source.ID]; ok && eventKey(previous.Programme) == key {
+						window = previous
+					} else if current, ok := guideEvents[key]; ok {
+						window = EventWindow{current, true}
+					} else if previous, ok := previousGuideEvents[key]; ok {
+						window = EventWindow{previous, true}
+					}
+				}
+				if channel.EventWindows == nil {
+					channel.EventWindows = make(map[string]EventWindow)
+				}
+				channel.EventWindows[c.source.ID] = window
+				if channel.Event == nil || window.FromGuide && !channel.EventFromGuide {
+					event := window.Programme
 					channel.Event = &event
-					eventFromGuide = c.eventFromGuide
-				} else if c.eventFromGuide && c.event.Stop.After(channel.Event.Stop) {
-					channel.Event.Stop = c.event.Stop
+					channel.EventFromGuide = window.FromGuide
+				} else if window.FromGuide == channel.EventFromGuide && window.Stop.After(channel.Event.Stop) {
+					channel.Event.Stop = window.Stop
 				}
 			}
 			coverage := 0
@@ -633,13 +666,6 @@ func rebuild(s *State, now time.Time) {
 			}
 		}
 		if channel.Event != nil {
-			if !eventFromGuide {
-				if previous, ok := previousGuideEvents[eventKey(*channel.Event)]; ok {
-					channel.Event = &previous
-					eventFromGuide = true
-				}
-			}
-			channel.EventFromGuide = eventFromGuide
 			channel.Name = channel.Event.Title
 			channel.Guide = []Programme{*channel.Event}
 		}

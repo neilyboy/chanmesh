@@ -246,6 +246,9 @@ func (e *StreamEngine) reserve(original Channel, tried map[string]bool) (Source,
 		return Source{}, false
 	}
 	now := time.Now()
+	if ch.Event != nil && (!ch.Event.Stop.After(now) || ch.Event.Start.After(now)) {
+		return Source{}, false
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	candidates := append([]Source(nil), ch.Sources...)
@@ -265,6 +268,9 @@ func (e *StreamEngine) reserve(original Channel, tried map[string]bool) (Source,
 		return score(a) > score(b)
 	})
 	for _, source := range candidates {
+		if ch.Event != nil && len(ch.EventWindows) > 0 && !ch.EventWindows[source.ID].covers(now) {
+			continue
+		}
 		provider := state.Providers[source.Provider]
 		if provider == nil || !provider.Enabled || tried[source.ID] || now.Before(e.health[source.ID].RetryAt) {
 			continue

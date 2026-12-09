@@ -101,6 +101,41 @@ func streamFixtureApp(ctx context.Context, primary, backup string) (*App, *Strea
 	return &App{store: store, tuner: engine, hls: hls}, engine
 }
 
+func TestMergedEventReservationSkipsExpiredSlot(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Minute)
+	start := now.Add(-time.Hour)
+	s := newState()
+	s.Providers["a"] = &Provider{ID: "a", Enabled: true, Priority: 10, Streams: []Source{
+		{ID: "a1", Provider: "a", Name: "PPV 12", Group: "UK | PPV", TVG: "slot12", URL: "http://provider.test/a"},
+	}, Guide: map[string][]Programme{"slot12": {
+		{Title: "Fictional Awards", Start: start, Stop: now},
+		{Title: "Fictional Conference", Start: now, Stop: now.Add(time.Hour)},
+	}}}
+	s.Providers["b"] = &Provider{ID: "b", Enabled: true, Streams: []Source{
+		{ID: "b1", Provider: "b", Name: "PPV 13", Group: "UK | PPV", TVG: "slot13", URL: "http://provider.test/b"},
+	}, Guide: map[string][]Programme{"slot13": {
+		{Title: "Fictional Awards", Start: start, Stop: now.Add(time.Hour)},
+	}}}
+	rebuild(s, start)
+	engine := newStreamEngine(context.Background(), func() *State { return s })
+	for _, ch := range s.Channels {
+		if ch.Name == "Fictional Awards" {
+			if len(ch.Sources) != 2 || !newLineup(s, nil, now).playable(ch) {
+				t.Fatalf("expected both event sources and a live channel: %+v", ch)
+			}
+			got, ok := engine.reserve(ch, nil)
+			if !ok || got.Provider != "b" {
+				t.Fatalf("expected live backup rather than expired preferred source: %+v, ok=%t", got, ok)
+			}
+			if _, ok := engine.reserve(ch, map[string]bool{got.ID: true}); ok {
+				t.Fatal("expired source remained eligible for failover")
+			}
+			return
+		}
+	}
+	t.Fatal("merged event not found")
+}
+
 func TestEventCutoverReleasesProviderBudgetWithOldViewerConnected(t *testing.T) {
 	raw := generatedTS(t)
 	p, hits, _ := mediaFixture(t, raw, 0xf1, nil, false)

@@ -54,6 +54,15 @@ type Programme struct {
 	Language    string
 }
 
+type EventWindow struct {
+	Programme
+	FromGuide bool
+}
+
+func (w EventWindow) covers(now time.Time) bool {
+	return !w.Start.IsZero() && !w.Start.After(now) && w.Stop.After(now)
+}
+
 type Channel struct {
 	ID             int
 	Name           string
@@ -62,6 +71,7 @@ type Channel struct {
 	Guide          []Programme
 	Event          *Programme
 	EventFromGuide bool
+	EventWindows   map[string]EventWindow
 	NumberedSlot   bool
 }
 
