@@ -41,6 +41,7 @@ type StreamEngine struct {
 	state          func() *State
 	client         *http.Client
 	stall, startup time.Duration
+	outageTimeout  time.Duration
 	probe          string
 	probeSlots     chan struct{}
 	mu             sync.Mutex
@@ -63,6 +64,7 @@ type broadcast struct {
 	wake    chan struct{}
 	err     error
 	source  string
+	lastTS  time.Time
 }
 
 func newStreamEngine(ctx context.Context, state func() *State) *StreamEngine {
@@ -79,7 +81,7 @@ func newStreamEngine(ctx context.Context, state func() *State) *StreamEngine {
 		return nil
 	}}
 	probe, _ := exec.LookPath("ffprobe")
-	return &StreamEngine{root: ctx, state: state, client: client, stall: 10 * time.Second, startup: 15 * time.Second, probe: probe, probeSlots: make(chan struct{}, 2),
+	return &StreamEngine{root: ctx, state: state, client: client, stall: 10 * time.Second, startup: 15 * time.Second, outageTimeout: time.Minute, probe: probe, probeSlots: make(chan struct{}, 2),
 		sessions: map[int]*broadcast{}, inUse: map[string]int{}, devices: map[string]int{}, health: map[string]SourceHealth{}, vodPins: map[vodPinKey]*vodPin{}}
 }
 
@@ -194,11 +196,41 @@ func (b *broadcast) packet(ctx context.Context, seq uint64) ([]byte, uint64, err
 func (b *broadcast) publish(data []byte, source string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.ctx.Err() != nil {
+		return
+	}
 	b.source = source
+	b.lastTS = time.Now()
 	b.ring[b.seq%ringSlots] = bytes.Clone(data)
 	b.seq++
 	close(b.wake)
 	b.wake = make(chan struct{})
+}
+
+func (b *broadcast) watchOutage(limit time.Duration) {
+	start := time.Now()
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	for {
+		select {
+		case <-b.ctx.Done():
+			return
+		case <-timer.C:
+			b.mu.Lock()
+			last := b.lastTS
+			if last.IsZero() {
+				last = start
+			}
+			remaining := time.Until(last.Add(limit))
+			if remaining <= 0 {
+				b.cancel()
+				b.mu.Unlock()
+				return
+			}
+			b.mu.Unlock()
+			timer.Reset(remaining)
+		}
+	}
 }
 
 type tsSplice struct {
@@ -242,6 +274,7 @@ func (s *tsSplice) packets(data []byte) []byte {
 }
 
 func (e *StreamEngine) run(b *broadcast) {
+	go b.watchOutage(e.outageTimeout)
 	defer func() {
 		b.cancel()
 		b.mu.Lock()

@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -21,12 +22,19 @@ type hlsKey struct {
 	profile string
 }
 type hlsSession struct {
-	ctx   context.Context
-	stop  context.CancelFunc
-	done  chan struct{}
-	timer *time.Timer
-	dir   string
+	ctx       context.Context
+	stop      context.CancelFunc
+	done      chan struct{}
+	timer     *time.Timer
+	dir       string
+	broadcast atomic.Pointer[broadcast]
 }
+
+func (s *hlsSession) active() bool {
+	b := s.broadcast.Load()
+	return s.ctx.Err() == nil && (b == nil || b.ctx.Err() == nil)
+}
+
 type HLS struct {
 	engine   *StreamEngine
 	ffmpeg   string
@@ -51,7 +59,7 @@ func (h *HLS) get(ctx context.Context, ch Channel, profile string) (*hlsSession,
 	for {
 		h.mu.Lock()
 		if existing := h.sessions[key]; existing != nil {
-			if existing.ctx.Err() == nil {
+			if existing.active() {
 				existing.timer.Reset(h.idle)
 				h.mu.Unlock()
 				return existing, nil
@@ -94,6 +102,9 @@ func (h *HLS) run(key hlsKey, ch Channel, session *hlsSession) {
 		return
 	}
 	defer detach()
+	session.broadcast.Store(broadcast)
+	stopOnClose := context.AfterFunc(broadcast.ctx, session.stop)
+	defer stopOnClose()
 	args := []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-fflags", "+genpts+discardcorrupt", "-analyzeduration", "1800000", "-probesize", "900000", "-f", "mpegts", "-i", "pipe:0", "-map", "0:v:0?", "-map", "0:a:0?"}
 	if key.profile == "nvenc" {
 		args = append(args, "-vf", "scale=-2:720", "-c:v", "h264_nvenc", "-preset", "fast", "-b:v", "3M", "-maxrate", "3M", "-bufsize", "6M", "-force_key_frames", "expr:gte(t,n_forced*2)", "-c:a", "aac")
@@ -156,8 +167,10 @@ func (h *HLS) serve(w http.ResponseWriter, r *http.Request, ch Channel) {
 	if file != "index.m3u8" {
 		h.mu.Lock()
 		session := h.sessions[hlsKey{ch.ID, profile}]
-		if session != nil && session.ctx.Err() == nil {
+		if session != nil && session.active() {
 			session.timer.Reset(h.idle)
+		} else {
+			session = nil
 		}
 		h.mu.Unlock()
 		if session == nil || !serveHLSFile(w, session.dir, file, "video/mp2t") {
@@ -175,6 +188,10 @@ func (h *HLS) serve(w http.ResponseWriter, r *http.Request, ch Channel) {
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 	for {
+		if !session.active() {
+			http.Error(w, "HLS source unavailable", 503)
+			return
+		}
 		if serveHLSFile(w, session.dir, file, "application/vnd.apple.mpegurl") {
 			return
 		}
@@ -182,7 +199,7 @@ func (h *HLS) serve(w http.ResponseWriter, r *http.Request, ch Channel) {
 		case <-ctx.Done():
 			http.Error(w, "HLS not ready", 503)
 			return
-		case <-session.done:
+		case <-session.ctx.Done():
 			http.Error(w, "HLS source unavailable", 503)
 			return
 		case <-tick.C:

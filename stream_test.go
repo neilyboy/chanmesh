@@ -49,6 +49,14 @@ func mediaFixture(t *testing.T, raw []byte, marker byte, fail <-chan struct{}, s
 		active.Add(1)
 		defer active.Add(-1)
 		w.Header().Set("Content-Type", "video/mp2t")
+		if stall {
+			select {
+			case <-fail:
+				<-r.Context().Done()
+				return
+			default:
+			}
+		}
 		tick := time.NewTicker(12 * time.Millisecond)
 		defer tick.Stop()
 		for offset := 0; ; {
@@ -546,4 +554,60 @@ func TestHLSRemuxSharesActiveTSUpstream(t *testing.T) {
 		t.Fatalf("HLS opened a second upstream: %d", hits.Load())
 	}
 	t.Log("HLS manifest and TS segment were remuxed from the same upstream used by an active TS device")
+}
+
+func TestHLSPollingDoesNotKeepStalePlaylistAfterUpstreamOutage(t *testing.T) {
+	raw := generatedTS(t)
+	fail := make(chan struct{})
+	primary, hits, _ := mediaFixture(t, raw, 0xaa, fail, true)
+	defer primary.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	app, engine := streamFixtureApp(ctx, primary.URL, "")
+	engine.outageTimeout = 3200 * time.Millisecond
+	app.hls.idle = 750 * time.Millisecond
+	service := httptest.NewServer(app.handler())
+	defer service.Close()
+
+	poll := func() int {
+		t.Helper()
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, service.URL+"/hls/one/fixture-only/1/copy/index.m3u8", nil)
+		res, err := service.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		_, _ = io.Copy(io.Discard, res.Body)
+		return res.StatusCode
+	}
+	if status := poll(); status != 200 {
+		t.Fatalf("healthy playlist returned %d", status)
+	}
+	close(fail)
+	engine.mu.Lock()
+	b := engine.sessions[1]
+	engine.mu.Unlock()
+	if b == nil {
+		t.Fatal("no broadcast for HLS")
+	}
+	deadline := time.Now().Add(4500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		status := poll()
+		if status == http.StatusServiceUnavailable {
+			select {
+			case <-b.done:
+			case <-time.After(time.Second):
+				t.Fatal("playlist unavailable without closing the exhausted broadcast")
+			}
+			if hits.Load() < 2 {
+				t.Fatal("upstream was never retried before the outage deadline")
+			}
+			return
+		}
+		if status != http.StatusOK {
+			t.Fatalf("unexpected playlist status %d", status)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatal("HLS polling still returns 200 after the upstream outage exceeded the retry window")
 }
