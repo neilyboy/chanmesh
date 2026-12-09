@@ -10,9 +10,10 @@ type Source = {ID:string;Provider:string;Name:string;Group:string;TVG:string}
 type Channel = {ID:number;Name:string;Sources:Source[];Categories:string[];Programmes:number}
 type Review = {ID:string;Provider:string;Group:string;Reason:string;Count:number;English:number;NonEnglish:number}
 type Config = {PublicURL:string;NtfyURL:string;ZIP:string;Market:string;GuideDays:number;IncludeSpanish:boolean;SportsSubgroups:boolean;Include247:boolean;IncludeNumberedEvents:boolean}
-type Device = {Name:string;Username:string;Categories:string[]|null}
+type Device = {Name:string;Username:string;Categories:string[]|null;VOD:{Hidden:string[]|null}}
+type VODCategory = {Key:string;Name:string;Series:boolean}
 type Secret = {username:string;password:string}
-type State = {providers:Provider[];channels:number;sources:number;review:number;epg:number;categories:Category[];categoryCounts:Record<string,number>;settings:Config;devices:Device[];alerts:{Time:string;Text:string}[]|null;rules:Record<string,string>;ruleLabels:Record<string,string>;market:string;markets:string[];ntfy:boolean;base:string}
+type State = {providers:Provider[];channels:number;sources:number;review:number;epg:number;categories:Category[];categoryCounts:Record<string,number>;settings:Config;devices:Device[];alerts:{Time:string;Text:string}[]|null;rules:Record<string,string>;ruleLabels:Record<string,string>;market:string;markets:string[];ntfy:boolean;base:string;vodCategories:VODCategory[]}
 type Page<T> = {items:T[];total:number}
 
 const nav = [
@@ -374,6 +375,17 @@ function Devices({data,run}:View) {
           }}>
             <div className="form-grid">{data.categories.filter(c=>!c.Hidden).map(c=><label className="check" key={c.Key}><input type="checkbox" name="category" value={c.Key} defaultChecked={d.Categories?.includes(c.Key)}/>{c.Override||c.Name}</label>)}</div>
             <div className="toolbar"><button className="primary">Save selected categories</button><button type="button" className="ghost" onClick={()=>void run('devices/'+d.Username,'PUT',{Categories:null},'Default lineup restored')}>Use default lineup</button></div>
+          </form>
+        </details>
+        <details><summary>Movies &amp; Series profile</summary>
+          <form className="form" key={JSON.stringify(d.VOD.Hidden)} onSubmit={e=>{
+            e.preventDefault();const selected=new Set(new FormData(e.currentTarget).getAll('vod'))
+            void run('devices/'+d.Username+'/vod','PUT',{Hidden:data.vodCategories.filter(c=>!selected.has(c.Key)).map(c=>c.Key)},'VOD profile saved')
+          }}>
+            {[false,true].map(series=><fieldset key={String(series)}><legend>{series?'Series':'Movies'}</legend>
+              <div className="form-grid">{data.vodCategories.filter(c=>c.Series===series).map(c=><label className="check" key={c.Key}><input type="checkbox" name="vod" value={c.Key} defaultChecked={!d.VOD.Hidden?.includes(c.Key)}/>{c.Name}</label>)}</div>
+            </fieldset>)}
+            <button className="primary">Save VOD categories</button>
           </form>
         </details>
       </div>):<Empty icon={Monitor} title="No devices registered">Create an account for a TV box or phone.</Empty>}

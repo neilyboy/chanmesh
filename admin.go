@@ -75,7 +75,7 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 	}
 	p := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	id := ""
-	if len(p) == 3 {
+	if len(p) == 3 || len(p) == 4 && p[1] == "devices" && p[3] == "vod" && r.Method == "PUT" {
 		id = p[2]
 	}
 	switch {
@@ -289,6 +289,24 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 			delete(s.Devices, id)
 			delete(s.DeviceNames, id)
 			delete(s.DeviceProfiles, id)
+			delete(s.DeviceVOD, id)
+			return nil
+		})
+	case r.Method == "PUT" && p[1] == "devices" && id != "" && r.URL.Path == "/api/devices/"+id+"/vod":
+		var form vodProfile
+		if err = decode(w, r, &form); err != nil {
+			break
+		}
+		err = mutate(func(s *State) error {
+			if _, exists := s.Devices[id]; !exists {
+				return errors.New("unknown device")
+			}
+			for _, key := range form.Hidden {
+				if !validVODCategory(key) {
+					return errors.New("unknown VOD category")
+				}
+			}
+			s.DeviceVOD[id] = form
 			return nil
 		})
 	case r.Method == "PUT" && p[1] == "devices" && id != "":
@@ -428,7 +446,7 @@ func (a *App) readAPI(w http.ResponseWriter, r *http.Request) {
 		settings.NtfyURL = ""
 		devices := make([]map[string]any, 0, len(s.Devices))
 		for user := range s.Devices {
-			devices = append(devices, map[string]any{"Username": user, "Name": s.DeviceNames[user], "Categories": s.DeviceProfiles[user]})
+			devices = append(devices, map[string]any{"Username": user, "Name": s.DeviceNames[user], "Categories": s.DeviceProfiles[user], "VOD": s.DeviceVOD[user]})
 		}
 		sort.Slice(devices, func(i, j int) bool { return devices[i]["Username"].(string) < devices[j]["Username"].(string) })
 		counts := map[string]int{}
@@ -439,7 +457,7 @@ func (a *App) readAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		textJSON(w, 200, map[string]any{"providers": providers, "channels": len(s.Channels), "sources": totalSources, "review": len(s.Reviews),
 			"epg": epg, "categories": sortedCategories(s), "categoryCounts": counts, "settings": settings, "devices": devices,
-			"alerts": s.Alerts, "rules": s.Rules, "ruleLabels": s.RuleLabels, "market": homeMarket(settings), "markets": availableMarkets(), "ntfy": s.Settings.NtfyURL != "", "base": baseURL(s, r)})
+			"alerts": s.Alerts, "rules": s.Rules, "ruleLabels": s.RuleLabels, "market": homeMarket(settings), "markets": availableMarkets(), "ntfy": s.Settings.NtfyURL != "", "base": baseURL(s, r), "vodCategories": vodCategories()})
 	case "/api/channels":
 		q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
 		var found []Channel

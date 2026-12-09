@@ -355,6 +355,9 @@ func (a *App) xtream(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	if a.vodAPI(w, r, s, user, action) {
+		return
+	}
 	result := make([]map[string]any, 0)
 	lineup := newLineup(s, s.DeviceProfiles[user], time.Now())
 	switch action {

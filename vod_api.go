@@ -1,0 +1,164 @@
+package main
+
+import (
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type vodProfile struct {
+	Hidden []string
+}
+
+type vodCategory struct {
+	Key, Name string
+	Series    bool
+}
+
+const vodNew = "New Releases"
+
+func vodCategoryKey(series bool, genre string) string {
+	if series {
+		return "series-" + strings.ToLower(genre)
+	}
+	return "movie-" + strings.ToLower(strings.ReplaceAll(genre, " ", "-"))
+}
+
+func vodCategories() []vodCategory {
+	out := []vodCategory{{vodCategoryKey(false, vodNew), vodNew, false}}
+	for _, series := range []bool{false, true} {
+		for _, genre := range append(slices.Clone(vodGenres), "Other") {
+			out = append(out, vodCategory{vodCategoryKey(series, genre), genre, series})
+		}
+	}
+	return out
+}
+
+func validVODCategory(key string) bool {
+	for _, c := range vodCategories() {
+		if c.Key == key {
+			return true
+		}
+	}
+	return false
+}
+
+func (e vodEntry) categories(p vodProfile, now time.Time) []string {
+	out := []string{}
+	genre := vodCategoryKey(e.series, e.genre)
+	if !slices.Contains(p.Hidden, genre) {
+		out = append(out, genre)
+		if recent := vodCategoryKey(false, vodNew); !e.series && e.year >= now.Year()-1 && !slices.Contains(p.Hidden, recent) {
+			out = append(out, recent)
+		}
+	}
+	return out
+}
+
+func (e vodEntry) xtreamItem(ext string) map[string]any {
+	id, poster := "stream_id", "stream_icon"
+	if e.series {
+		id, poster = "series_id", "cover"
+	}
+	return map[string]any{id: e.id, "name": e.name, "year": e.year, "genre": e.genre,
+		"added": strconv.FormatInt(e.added, 10), "last_modified": strconv.FormatInt(e.added, 10),
+		"container_extension": ext, "direct_source": "", poster: e.poster}
+}
+
+func (a *App) vodAPI(w http.ResponseWriter, r *http.Request, s *State, user, action string) bool {
+	var series, listCategories, detail bool
+	switch action {
+	case "get_series_categories":
+		series, listCategories = true, true
+	case "get_vod_categories":
+		listCategories = true
+	case "get_series":
+		series = true
+	case "get_vod_streams":
+	case "get_series_info":
+		series, detail = true, true
+	case "get_vod_info":
+		detail = true
+	default:
+		return false
+	}
+	result := []map[string]any{}
+	if a.vod == nil {
+		textJSON(w, 200, result)
+		return true
+	}
+	p, now := s.DeviceVOD[user], time.Now()
+	if detail {
+		param := "vod_id"
+		if series {
+			param = "series_id"
+		}
+		a.vod.mu.RLock()
+		e := a.vod.entries[r.URL.Query().Get(param)]
+		a.vod.mu.RUnlock()
+		if sources := e.available(s); e.series == series && len(sources) != 0 && len(e.categories(p, now)) > 0 {
+			if series {
+				textJSON(w, 200, a.vod.seriesInfo(r.Context(), s, e, sources))
+			} else {
+				textJSON(w, 200, a.vod.movieInfo(r.Context(), s, e, sources))
+			}
+		} else {
+			textJSON(w, 404, map[string]any{})
+		}
+		return true
+	}
+	filter := r.URL.Query().Get("category_id")
+	used := map[string]bool{}
+	a.vod.mu.RLock()
+	for _, e := range a.vod.entries {
+		if e.series != series {
+			continue
+		}
+		cats := e.categories(p, now)
+		if len(cats) == 0 || filter != "" && filter != "0" && !slices.Contains(cats, filter) {
+			continue
+		}
+		sources := e.available(s)
+		if len(sources) == 0 {
+			continue
+		}
+		if listCategories {
+			for _, cat := range cats {
+				used[cat] = true
+			}
+			continue
+		}
+		item := e.xtreamItem(sources[0].ext)
+		cat := cats[0]
+		if filter != "" && filter != "0" {
+			cat = filter
+		} else if len(cats) > 1 {
+			cat = cats[1]
+		}
+		item["category_id"], item["category_ids"] = cat, cats
+		result = append(result, item)
+	}
+	a.vod.mu.RUnlock()
+	if listCategories {
+		for _, cat := range vodCategories() {
+			if used[cat.Key] {
+				result = append(result, map[string]any{"category_id": cat.Key, "category_name": cat.Name, "parent_id": 0})
+			}
+		}
+	} else {
+		slices.SortFunc(result, func(a, b map[string]any) int {
+			if order := strings.Compare(a["name"].(string), b["name"].(string)); order != 0 {
+				return order
+			}
+			key := "stream_id"
+			if series {
+				key = "series_id"
+			}
+			return strings.Compare(a[key].(string), b[key].(string))
+		})
+	}
+	textJSON(w, 200, result)
+	return true
+}

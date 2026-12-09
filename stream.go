@@ -221,11 +221,7 @@ func (e *StreamEngine) run(b *broadcast) {
 		tried[source.ID] = true
 		stalled := e.relay(b, source)
 		e.mu.Lock()
-		if e.inUse[source.Provider] <= 1 {
-			delete(e.inUse, source.Provider)
-		} else {
-			e.inUse[source.Provider]--
-		}
+		e.releaseProvider(source.Provider)
 		if b.ctx.Err() == nil {
 			health := e.health[source.ID]
 			health.Failures++
@@ -275,20 +271,34 @@ func (e *StreamEngine) reserve(original Channel, tried map[string]bool) (Source,
 		if provider == nil || !provider.Enabled || tried[source.ID] || now.Before(e.health[source.ID].RetryAt) {
 			continue
 		}
-		limit := provider.MaxConnections
-		if provider.AccountMax > 0 && (limit == 0 || limit > provider.AccountMax) {
-			limit = provider.AccountMax
-		}
-		if e.inUse[source.Provider] >= max(1, limit) {
-			continue
-		}
 		if _, err := webURL(source.URL); err != nil {
 			continue
 		}
-		e.inUse[source.Provider]++
-		return source, true
+		if e.reserveProvider(provider) {
+			return source, true
+		}
 	}
 	return Source{}, false
+}
+
+func (e *StreamEngine) reserveProvider(p *Provider) bool {
+	limit := p.MaxConnections
+	if p.AccountMax > 0 && (limit == 0 || limit > p.AccountMax) {
+		limit = p.AccountMax
+	}
+	if e.inUse[p.ID] >= max(1, limit) {
+		return false
+	}
+	e.inUse[p.ID]++
+	return true
+}
+
+func (e *StreamEngine) releaseProvider(id string) {
+	if e.inUse[id] <= 1 {
+		delete(e.inUse, id)
+	} else {
+		e.inUse[id]--
+	}
 }
 
 func (e *StreamEngine) relay(b *broadcast, source Source) (stalled bool) {

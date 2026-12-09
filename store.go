@@ -133,6 +133,7 @@ type State struct {
 	Devices                   map[string][32]byte
 	DeviceNames               map[string]string
 	DeviceProfiles            map[string][]string
+	DeviceVOD                 map[string]vodProfile
 	Settings                  Settings
 	Alerts                    []Alert
 	NextChannel, NextCategory int
@@ -144,7 +145,8 @@ func newState() *State {
 	return &State{
 		Providers: map[string]*Provider{}, Categories: map[string]*Category{}, Rules: map[string]string{}, RuleLabels: map[string]string{},
 		Forced: map[string]int{}, Identities: map[string]int{}, Devices: map[string][32]byte{}, DeviceNames: map[string]string{}, DeviceProfiles: map[string][]string{},
-		Settings: Settings{GuideDays: 3}, NextChannel: 1, NextCategory: 1,
+		DeviceVOD: map[string]vodProfile{},
+		Settings:  Settings{GuideDays: 3}, NextChannel: 1, NextCategory: 1,
 	}
 }
 

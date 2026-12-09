@@ -30,6 +30,7 @@ type App struct {
 	admin     [32]byte
 	tuner     Tuner
 	hls       *HLS
+	vod       *vodLibrary
 }
 
 func main() {
@@ -53,13 +54,14 @@ func main() {
 	scheduler := &Scheduler{store: store, fetcher: newFetcher(), wake: make(chan struct{}, 1)}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	app := &App{store: store, scheduler: scheduler, admin: sha256.Sum256([]byte(pass)), tuner: DisabledTuner{}}
+	app := &App{store: store, scheduler: scheduler, admin: sha256.Sum256([]byte(pass)), tuner: DisabledTuner{}, vod: newVODLibrary()}
 	if os.Getenv("CHANMESH_DISABLE_PLAYBACK") != "1" {
 		engine := newStreamEngine(ctx, func() *State { s, _ := store.snapshot(); return s })
 		app.tuner = engine
 		app.hls = newHLS(engine, os.Getenv("CHANMESH_ENABLE_NVENC") == "1")
 	}
 	go scheduler.run(ctx)
+	go app.vod.run(ctx, store)
 	go app.watch(ctx)
 	srv := &http.Server{Addr: *addr, Handler: app.handler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, BaseContext: func(_ net.Listener) context.Context { return ctx }}
 	go func() {
@@ -84,6 +86,8 @@ func (a *App) handler() http.Handler {
 	m.Handle("GET /player_api.php", http.HandlerFunc(a.xtream))
 	m.Handle("GET /logo/{id}", http.HandlerFunc(a.logo))
 	m.Handle("GET /live/{user}/{pass}/{stream}", http.HandlerFunc(a.live))
+	m.HandleFunc("GET /movie/{user}/{pass}/{stream}", a.vodPlayback)
+	m.HandleFunc("GET /series/{user}/{pass}/{stream}", a.vodPlayback)
 	m.Handle("GET /stream/{stream}", http.HandlerFunc(a.live))
 	m.Handle("GET /hls/{user}/{pass}/{channel}/{profile}/{file}", http.HandlerFunc(a.hlsOutput))
 	m.Handle("GET /api/events", a.authorize(http.HandlerFunc(a.events)))

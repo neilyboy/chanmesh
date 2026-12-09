@@ -33,6 +33,8 @@ type vodRecord struct {
 	Added      xtText `json:"added"`
 	Modified   xtText `json:"last_modified"`
 	Adult      xtText `json:"is_adult"`
+	Icon       string `json:"stream_icon"`
+	Cover      string `json:"cover"`
 }
 
 type vodSource struct {
@@ -41,11 +43,11 @@ type vodSource struct {
 }
 
 type vodEntry struct {
-	id, name, genre string
-	series          bool
-	year            int
-	added           int64
-	sources         []vodSource
+	id, name, genre, poster string
+	series                  bool
+	year                    int
+	added                   int64
+	sources                 []vodSource
 }
 
 type vodProvider struct {
@@ -61,13 +63,16 @@ type vodCandidate struct {
 }
 
 type vodLibrary struct {
-	mu        sync.RWMutex
-	providers map[string]vodProvider
-	entries   map[string]vodEntry
+	mu          sync.RWMutex
+	providers   map[string]vodProvider
+	entries     map[string]vodEntry
+	detailMu    sync.Mutex
+	details     map[vodDetailKey]*vodCachedDetail
+	detailSlots chan struct{}
 }
 
 func newVODLibrary() *vodLibrary {
-	return &vodLibrary{providers: map[string]vodProvider{}}
+	return &vodLibrary{providers: map[string]vodProvider{}, entries: map[string]vodEntry{}, details: map[vodDetailKey]*vodCachedDetail{}, detailSlots: make(chan struct{}, 4)}
 }
 
 func vodAccount(p *Provider) [32]byte {
@@ -105,6 +110,7 @@ func vodRead(ctx context.Context, f *Fetcher, p *Provider, action, param, id str
 var vodYearSuffix = regexp.MustCompile(`\s*[\[(]\s*((?:19|20)\d{2})\s*[\])]\s*$`)
 var vodExtension = regexp.MustCompile(`^[a-zA-Z0-9]{1,8}$`)
 var vodLanguagePrefix = regexp.MustCompile(`(?i)^\s*([a-z]{2,3})\s*[|:]\s*`)
+var publicVODPoster = regexp.MustCompile(`^https://image\.tmdb\.org/t/p/(?:original|w[0-9]{2,4})/[a-zA-Z0-9_-]+\.(?:jpg|jpeg|png|webp)$`)
 
 func vodExt(ext string) string {
 	if vodExtension.MatchString(ext) {
@@ -222,8 +228,15 @@ func fetchVODCatalog(ctx context.Context, f *Fetcher, p *Provider, now time.Time
 			if tmdb > 0 {
 				tmdbKey = kind + "tmdb:" + strconv.FormatInt(tmdb, 10)
 			}
+			poster := row.Icon
+			if series {
+				poster = row.Cover
+			}
+			if !publicVODPoster.MatchString(poster) {
+				poster = ""
+			}
 			result = append(result, vodCandidate{
-				vodEntry: vodEntry{name: name, genre: genre, series: series, year: year, added: max(row.Added.number(), row.Modified.number())},
+				vodEntry: vodEntry{name: name, genre: genre, poster: poster, series: series, year: year, added: max(row.Added.number(), row.Modified.number())},
 				titleKey: base, tmdb: tmdbKey, source: vodSource{p.ID, string(id), vodExt(row.Extension), account},
 			})
 		}
@@ -275,6 +288,9 @@ func (v *vodLibrary) rebuild() {
 			}
 			if entry.year == 0 {
 				entry.year = item.year
+			}
+			if entry.poster == "" {
+				entry.poster = item.poster
 			}
 			entry.added = max(entry.added, item.added)
 			if !slices.Contains(entry.sources, item.source) {
