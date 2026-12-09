@@ -305,7 +305,7 @@ func scheduledEvent(source Source, guide []Programme, now time.Time) (Programme,
 		if !delayed.Start.IsZero() {
 			return delayed, nil, true, false
 		}
-		return Programme{}, schedule, false, false
+		return Programme{}, schedule, false, true
 	}
 	return named, schedule, cutoff, cutoff
 }

@@ -421,7 +421,7 @@ func rebuild(s *State, now time.Time) {
 						eventsByAssignment[c.forced] = append(eventsByAssignment[c.forced], event)
 					}
 				} else {
-					if title, key := untimedMatchup(source.Name); key != "" {
+					if title, key := untimedMatchup(source.Name); !localCutoff && key != "" {
 						c.untimedMatchup = title
 						c.aliases = append(c.aliases, key)
 					} else {
