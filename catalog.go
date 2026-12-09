@@ -337,6 +337,8 @@ func rebuild(s *State, now time.Time) {
 		return providers[i].ID < providers[j].ID
 	})
 	var list []candidate
+	legacyAssignments := map[int]int{}
+	datesByAssignment := map[int]map[string]bool{}
 	s.Reviews = nil
 	for _, p := range providers {
 		groups, decisions := providerLanguage(p, s.Rules, s.Settings.IncludeSpanish)
@@ -389,7 +391,7 @@ func rebuild(s *State, now time.Time) {
 						eventCandidate.source.ID = fmt.Sprintf("%s:event:%x", source.ID, hash[:12])
 						eventCandidate.forced = s.Forced[eventCandidate.source.ID]
 						if i == assigned && eventCandidate.forced == 0 {
-							eventCandidate.forced = c.forced
+							legacyAssignments[len(list)] = c.forced
 						}
 						eventCandidate.aliases = []string{key}
 						list = append(list, eventCandidate.withForcedAlias())
@@ -397,7 +399,14 @@ func rebuild(s *State, now time.Time) {
 					continue
 				}
 				if !event.Start.IsZero() {
-					c.aliases = append(c.aliases, eventKey(event))
+					key := eventKey(event)
+					c.aliases = append(c.aliases, key)
+					if c.forced != 0 {
+						if datesByAssignment[c.forced] == nil {
+							datesByAssignment[c.forced] = map[string]bool{}
+						}
+						datesByAssignment[c.forced][key] = true
+					}
 				}
 			} else {
 				c.aliases = append(c.aliases, guideKeys(guide, now)...)
@@ -420,6 +429,13 @@ func rebuild(s *State, now time.Time) {
 				c.variant = "adult:" + c.variant
 			}
 			list = append(list, c.withForcedAlias())
+		}
+	}
+	for i, id := range legacyAssignments {
+		dates := datesByAssignment[id]
+		if len(dates) == 0 || dates[eventKey(list[i].event)] {
+			list[i].forced = id
+			list[i] = list[i].withForcedAlias()
 		}
 	}
 	sort.Slice(s.Reviews, func(i, j int) bool {

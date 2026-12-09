@@ -159,6 +159,17 @@ func TestRotatingSlotHonorsExistingAssignments(t *testing.T) {
 			if live != tc.liveChannels || ch == nil || ch.Sources[0].Provider != "a" {
 				t.Fatalf("saved assignment not applied: %d playable channels, assigned channel %+v", live, ch)
 			}
+			if tc.name == "merge" {
+				s.Providers["b"].Priority = 10
+				successor := l.channels()[1].ID
+				rebuild(s, next)
+				l = newLineup(s, nil, next)
+				got := l.channels()
+				if len(got) != 1 || got[0].ID != successor || got[0].Name != "Fictional Conference" ||
+					len(got[0].Sources) != 1 || got[0].Sources[0].Provider != "a" || !l.playable(got[0]) {
+					t.Fatalf("expired dated source displaced the live successor: %+v", got)
+				}
+			}
 		})
 	}
 }
