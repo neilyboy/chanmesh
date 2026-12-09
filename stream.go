@@ -124,6 +124,9 @@ func (e *StreamEngine) attachSource(ctx context.Context, ch Channel, device, pin
 			return nil, nil, errDeviceLimit
 		}
 		b := e.sessions[ch.ID]
+		if b != nil && (b.channel.IdleSlot != nil) != (ch.IdleSlot != nil) {
+			b.cancel()
+		}
 		if b == nil {
 			if e.root.Err() != nil {
 				e.mu.Unlock()

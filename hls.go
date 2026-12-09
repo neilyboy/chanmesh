@@ -30,6 +30,7 @@ type hlsSession struct {
 	dir        string
 	broadcast  atomic.Pointer[broadcast]
 	pin        string
+	idleSlot   bool
 	sourceBusy atomic.Bool
 }
 
@@ -62,6 +63,9 @@ func (h *HLS) get(ctx context.Context, ch Channel, profile, pin string) (*hlsSes
 	for {
 		h.mu.Lock()
 		if existing := h.sessions[key]; existing != nil {
+			if existing.idleSlot != (ch.IdleSlot != nil) {
+				existing.stop()
+			}
 			if existing.active() {
 				if pin != "" && existing.pin != pin {
 					h.mu.Unlock()
@@ -85,7 +89,7 @@ func (h *HLS) get(ctx context.Context, ch Channel, profile, pin string) (*hlsSes
 			return nil, err
 		}
 		instance, cancel := context.WithCancel(h.engine.root)
-		session := &hlsSession{ctx: instance, stop: cancel, done: make(chan struct{}), dir: dir, pin: pin}
+		session := &hlsSession{ctx: instance, stop: cancel, done: make(chan struct{}), dir: dir, pin: pin, idleSlot: ch.IdleSlot != nil}
 		session.timer = time.AfterFunc(h.idle, cancel)
 		h.sessions[key] = session
 		h.mu.Unlock()
@@ -199,7 +203,7 @@ func (h *HLS) serve(w http.ResponseWriter, r *http.Request, ch Channel, user str
 	if file != "index.m3u8" {
 		h.mu.Lock()
 		session := h.sessions[key]
-		if session != nil && session.active() {
+		if session != nil && session.idleSlot == (ch.IdleSlot != nil) && session.active() {
 			session.timer.Reset(h.idle)
 		} else {
 			session = nil
