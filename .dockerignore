@@ -1,0 +1,6 @@
+.git
+.env
+data
+chanmesh
+web/node_modules
+web/dist

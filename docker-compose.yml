@@ -1,0 +1,18 @@
+services:
+  chanmesh:
+    build: .
+    environment:
+      CHANMESH_ADMIN_PASSWORD: ${CHANMESH_ADMIN_PASSWORD:?Set a strong ChanMesh admin password}
+    ports:
+      - "${CHANMESH_BIND:-127.0.0.1}:${CHANMESH_PORT:-8080}:8080"
+    volumes:
+      - chanmesh-data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  chanmesh-data:
