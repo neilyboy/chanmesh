@@ -148,11 +148,11 @@ func (s *State) channelHidden(c Channel) bool {
 		return s.HiddenChannels[c.ID]
 	}
 	for _, source := range c.Sources {
-		if s.HiddenIdleSources[strings.TrimSuffix(source.ID, ":idle")] {
-			return true
+		if !s.HiddenIdleSources[strings.TrimSuffix(source.ID, ":idle")] {
+			return false
 		}
 	}
-	return false
+	return len(c.Sources) > 0
 }
 
 func (s *State) setChannelHidden(c Channel, hidden bool) {
