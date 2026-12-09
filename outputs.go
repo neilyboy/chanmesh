@@ -64,7 +64,7 @@ func (g *GuideCache) get(s *State, now time.Time, profile []string) ([]byte, []b
 	for _, c := range channels {
 		seen := map[time.Time]bool{}
 		for _, p := range c.Guide {
-			if c.Event == nil && len(c.EventSchedule) == 0 && (!p.Stop.After(from) || !p.Start.Before(to)) || seen[p.Start] {
+			if c.Event == nil && (!p.Stop.After(from) || !p.Start.Before(to)) || seen[p.Start] {
 				continue
 			}
 			seen[p.Start] = true
@@ -96,9 +96,6 @@ func (g *GuideCache) get(s *State, now time.Time, profile []string) ([]byte, []b
 			if c.Event != nil {
 				consider(*c.Event)
 			}
-			for _, p := range c.EventSchedule {
-				consider(p)
-			}
 		}
 		g.payloads[key] = guidePayload{b.Bytes(), z.Bytes(), until}
 	}
@@ -125,10 +122,6 @@ func newLineup(s *State, profile []string, now time.Time) lineup {
 func (l lineup) category(c Channel) *Category {
 	if c.Event != nil {
 		if !l.inWindow(*c.Event) {
-			return nil
-		}
-	} else if len(c.EventSchedule) > 0 {
-		if _, ok := l.currentEvent(c); !ok {
 			return nil
 		}
 	} else if slices.Contains(c.Categories, "events") && !(c.NumberedSlot && l.state.Settings.IncludeNumberedEvents) {
@@ -158,31 +151,15 @@ func (l lineup) inWindow(event Programme) bool {
 	return event.Stop.After(l.now) && !event.Start.After(l.now.Add(24*time.Hour))
 }
 
-func (l lineup) currentEvent(c Channel) (Programme, bool) {
-	var best Programme
-	for _, p := range c.EventSchedule {
-		if l.inWindow(p) && (best.Start.IsZero() || p.Start.Before(best.Start)) {
-			best = p
-		}
-	}
-	return best, !best.Start.IsZero()
-}
-
-func (l lineup) display(c Channel) Channel {
-	if c.Event == nil {
-		if p, ok := l.currentEvent(c); ok {
-			c.Name = p.Title
-			c.Guide = []Programme{p}
-		}
-	}
-	return c
+func (l lineup) playable(c Channel) bool {
+	return l.category(c) != nil && (c.Event == nil || !c.Event.Start.After(l.now))
 }
 
 func (l lineup) channels() []Channel {
 	var out []Channel
 	for _, c := range l.state.Channels {
 		if l.category(c) != nil {
-			out = append(out, l.display(c))
+			out = append(out, c)
 		}
 	}
 	return out
@@ -299,7 +276,7 @@ func playlistPayload(l lineup, base, name, pass, extension string) []byte {
 	groups := map[string][]Channel{}
 	for _, c := range l.state.Channels {
 		if cat := l.category(c); cat != nil {
-			groups[cat.Key] = append(groups[cat.Key], l.display(c))
+			groups[cat.Key] = append(groups[cat.Key], c)
 		}
 	}
 	for _, cat := range sortedCategories(l.state) {
@@ -402,7 +379,6 @@ func (a *App) xtream(w http.ResponseWriter, r *http.Request) {
 			if cat == nil || filter != "" && strconv.Itoa(cat.Number) != filter {
 				continue
 			}
-			c = lineup.display(c)
 			result = append(result, map[string]any{"num": c.ID, "stream_id": c.ID, "name": c.Name, "stream_type": "live", "category_id": strconv.Itoa(cat.Number), "category_ids": []int{cat.Number}, "epg_channel_id": tvgID(c.ID), "stream_icon": fmt.Sprintf("%s/logo/%d?%s", base, c.ID, query), "tv_archive": 0, "direct_source": "", "added": "0"})
 		}
 	case "get_short_epg", "get_simple_data_table":
@@ -418,7 +394,7 @@ func (a *App) xtream(w http.ResponseWriter, r *http.Request) {
 		lim = min(lim, 500)
 		if c := findChannel(s, id); c != nil && lineup.category(*c) != nil {
 			now := lineup.now
-			for _, p := range lineup.display(*c).Guide {
+			for _, p := range c.Guide {
 				if !p.Stop.After(now) || p.Start.After(now.Add(time.Duration(s.Settings.GuideDays)*24*time.Hour)) {
 					continue
 				}
@@ -485,7 +461,7 @@ func (a *App) live(w http.ResponseWriter, r *http.Request) {
 	stream := r.PathValue("stream")
 	id, _ := strconv.Atoi(strings.TrimSuffix(strings.TrimSuffix(stream, ".ts"), ".m3u8"))
 	c := findChannel(s, id)
-	if c == nil || newLineup(s, s.DeviceProfiles[user], time.Now()).category(*c) == nil {
+	if c == nil || !newLineup(s, s.DeviceProfiles[user], time.Now()).playable(*c) {
 		http.NotFound(w, r)
 		return
 	}
@@ -519,7 +495,7 @@ func (a *App) hlsOutput(w http.ResponseWriter, r *http.Request) {
 	}
 	id, _ := strconv.Atoi(r.PathValue("channel"))
 	c := findChannel(s, id)
-	if c == nil || newLineup(s, s.DeviceProfiles[user], time.Now()).category(*c) == nil || a.hls == nil {
+	if c == nil || !newLineup(s, s.DeviceProfiles[user], time.Now()).playable(*c) || a.hls == nil {
 		http.NotFound(w, r)
 		return
 	}

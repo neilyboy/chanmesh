@@ -67,6 +67,34 @@ func TestUnnamedEventSlotAdvancesWithoutRebuild(t *testing.T) {
 	}
 }
 
+func TestRotatingSlotDedupeKeepsTheNextEventSeparate(t *testing.T) {
+	now := time.Date(2026, 6, 2, 14, 0, 0, 0, time.UTC)
+	next, stop := now.Add(time.Hour), now.Add(2*time.Hour)
+	s := newState()
+	s.Providers["a"] = &Provider{ID: "a", Enabled: true, Streams: []Source{
+		{ID: "a1", Provider: "a", Group: "UK | PPV", Name: "PPV 12", TVG: "slot12"},
+	}, Guide: map[string][]Programme{"slot12": {
+		{Title: "Fictional Awards", Start: now, Stop: next},
+		{Title: "Fictional Conference", Start: next, Stop: stop},
+	}}}
+	s.Providers["b"] = &Provider{ID: "b", Enabled: true, Streams: []Source{
+		{ID: "b1", Provider: "b", Group: "UK | PPV", Name: "Fictional Awards (2026-06-02 14:00 UTC)"},
+	}}
+	rebuild(s, now)
+	l := newLineup(s, nil, now)
+	got := l.channels()
+	if len(got) != 2 || got[0].Name != "Fictional Awards" || len(got[0].Sources) != 2 || got[1].Name != "Fictional Conference" || len(got[1].Sources) != 1 {
+		t.Fatalf("expected one combined event and one separate event, got %+v", got)
+	}
+	if !l.playable(got[0]) || l.playable(got[1]) {
+		t.Fatal("only the active event should be playable")
+	}
+	l = newLineup(s, nil, next)
+	if active := l.channels(); len(active) != 1 || active[0].ID != got[1].ID || !l.playable(active[0]) {
+		t.Fatalf("wrong event after cutover: %+v", active)
+	}
+}
+
 func TestEventTitlePrefixKeepsDistinctEventsSeparate(t *testing.T) {
 	now := time.Date(2026, 6, 2, 14, 0, 0, 0, time.UTC)
 	s := newState()

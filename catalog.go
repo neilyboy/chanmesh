@@ -271,7 +271,6 @@ func guideKeys(guide []Programme, now time.Time) []string {
 
 type candidate struct {
 	eventFromGuide         bool
-	schedule               []Programme
 	event                  Programme
 	numbered               bool
 	source                 Source
@@ -283,6 +282,13 @@ type candidate struct {
 type cluster struct {
 	parent, size, forced   int
 	variant, callsign, geo string
+}
+
+func (c candidate) withForcedAlias() candidate {
+	if c.forced != 0 {
+		c.aliases = append(c.aliases, fmt.Sprintf("forced:%d", c.forced))
+	}
+	return c
 }
 
 var geography = regexp.MustCompile(`(?i)^\s*[|\[( ]*(us|usa|uk|gb|ca|can|au|ie|nz)(?:[|\]) :_-]|$)`)
@@ -347,15 +353,37 @@ func rebuild(s *State, now time.Time) {
 			if always {
 				c.variant = "247:" + c.variant
 			}
-			if c.forced != 0 {
-				c.aliases = append(c.aliases, fmt.Sprintf("forced:%d", c.forced))
-			}
 			if isEventSource {
-				c.event, c.schedule, c.eventFromGuide = scheduledEvent(source, guide, now)
-				c.numbered = c.event.Start.IsZero() && len(c.schedule) == 0 && numberedEvent.MatchString(strings.TrimSpace(source.Name)) && !matchup.MatchString(source.Name)
+				event, schedule, fromGuide := scheduledEvent(source, guide, now)
+				c.event, c.eventFromGuide = event, fromGuide
+				c.numbered = event.Start.IsZero() && len(schedule) == 0 && numberedEvent.MatchString(strings.TrimSpace(source.Name)) && !matchup.MatchString(source.Name)
 				c.callsign, c.geo, c.variant = "", "", ""
-				if !c.event.Start.IsZero() {
-					c.aliases = append(c.aliases, eventKey(c.event))
+				if adultSource(source) {
+					c.variant = "adult:"
+				}
+				if len(schedule) > 0 {
+					seen := map[string]bool{}
+					for _, entry := range schedule {
+						if !entry.Stop.After(now) {
+							continue
+						}
+						key := eventKey(entry)
+						if seen[key] {
+							continue
+						}
+						seen[key] = true
+						eventCandidate := c
+						eventCandidate.event, eventCandidate.eventFromGuide = entry, true
+						hash := sha256.Sum256([]byte(key))
+						eventCandidate.source.ID = fmt.Sprintf("%s:event:%x", source.ID, hash[:12])
+						eventCandidate.forced = s.Forced[eventCandidate.source.ID]
+						eventCandidate.aliases = []string{key}
+						list = append(list, eventCandidate.withForcedAlias())
+					}
+					continue
+				}
+				if !event.Start.IsZero() {
+					c.aliases = append(c.aliases, eventKey(event))
 				}
 			} else {
 				c.aliases = append(c.aliases, guideKeys(guide, now)...)
@@ -374,10 +402,10 @@ func rebuild(s *State, now time.Time) {
 					c.aliases = append(c.aliases, "name:"+name)
 				}
 			}
-			if adultSource(source) {
+			if !isEventSource && adultSource(source) {
 				c.variant = "adult:" + c.variant
 			}
-			list = append(list, c)
+			list = append(list, c.withForcedAlias())
 		}
 	}
 	sort.Slice(s.Reviews, func(i, j int) bool {
@@ -519,9 +547,6 @@ func rebuild(s *State, now time.Time) {
 			}
 			channel.Sources = append(channel.Sources, c.source)
 			channel.NumberedSlot = channel.NumberedSlot || c.numbered
-			if len(channel.EventSchedule) == 0 {
-				channel.EventSchedule = c.schedule
-			}
 			if !c.event.Start.IsZero() && (channel.Event == nil || c.eventFromGuide && !eventFromGuide && eventKey(c.event) == eventKey(*channel.Event)) {
 				event := c.event
 				channel.Event = &event

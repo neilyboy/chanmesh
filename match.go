@@ -212,9 +212,6 @@ func scheduledEvent(source Source, guide []Programme, now time.Time) (Programme,
 			schedule = append(schedule, p)
 		}
 	}
-	if len(schedule) == 1 {
-		return schedule[0], nil, true
-	}
 	return named, schedule, false
 }
 
