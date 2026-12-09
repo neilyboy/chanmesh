@@ -20,6 +20,38 @@ import (
 	"github.com/neilyboy/chanmesh/internal/testprovider"
 )
 
+func TestManualRefreshReportsAndPersistsConnectionFailure(t *testing.T) {
+	store, err := openStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.db.Close()
+	offline := httptest.NewServer(http.NotFoundHandler())
+	offline.Close()
+	if err := store.update(func(s *State) error {
+		s.Providers["offline"] = &Provider{ID: "offline", Name: "Offline fixture", Kind: "m3u", URL: offline.URL, Enabled: true, RefreshMinutes: 60}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	app := &App{store: store, scheduler: &Scheduler{store: store, fetcher: newFetcher()}, admin: sha256.Sum256([]byte("fictional-test-admin"))}
+	r := httptest.NewRequest("POST", "/api/refresh/offline", strings.NewReader("{}"))
+	r.SetBasicAuth("admin", "fictional-test-admin")
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	app.handler().ServeHTTP(w, r)
+	const failure = "metadata connection failed or timed out"
+	var body map[string]string
+	if w.Code != http.StatusBadRequest || json.Unmarshal(w.Body.Bytes(), &body) != nil || body["error"] != failure {
+		t.Fatalf("expected refresh error, got %d %s", w.Code, w.Body)
+	}
+	s, _ := store.snapshot()
+	p := s.Providers["offline"]
+	if p.Error != failure || p.Failures != 1 || !p.Next.After(p.LastAttempt) {
+		t.Fatalf("provider failure wasn't saved with backoff: %q, %d", p.Error, p.Failures)
+	}
+}
+
 func TestProviderToDevice(t *testing.T) {
 	dir := t.TempDir()
 	store, err := openStore(dir)

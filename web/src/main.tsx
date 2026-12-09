@@ -72,6 +72,7 @@ function App() {
   const go=(next:Section)=>{location.hash=next;setSection(next)}
   const run=async<T,>(path:string,method:string,body?:unknown,message='Changes saved')=>{
     setProblem('')
+    setNotice('')
     try {
       const result=await request<T>(path,method,body)
       setNotice(message)

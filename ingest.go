@@ -584,7 +584,7 @@ func (s *Scheduler) refresh(ctx context.Context, id string, manual bool) error {
 		next.LastSuccess = now
 		next.Next = now.Add(time.Duration(max(30, next.RefreshMinutes+rand.IntN(21)-10)) * time.Minute)
 	}
-	return s.store.update(func(state *State) error {
+	if saveErr := s.store.update(func(state *State) error {
 		current := state.Providers[id]
 		if current == nil || !current.Enabled || current.Kind != before.Kind || current.URL != before.URL || current.EPG != before.EPG ||
 			current.Username != before.Username || current.Password != before.Password {
@@ -609,5 +609,11 @@ func (s *Scheduler) refresh(ctx context.Context, id string, manual bool) error {
 			}
 		}
 		return nil
-	})
+	}); saveErr != nil {
+		return saveErr
+	}
+	if manual {
+		return err
+	}
+	return nil
 }
