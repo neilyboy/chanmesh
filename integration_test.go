@@ -52,6 +52,51 @@ func TestManualRefreshReportsAndPersistsConnectionFailure(t *testing.T) {
 	}
 }
 
+func TestAdminPasswordChangeSurvivesRestart(t *testing.T) {
+	dir := t.TempDir()
+	store, err := openStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const original, updated = "fictional-test-admin", "updated-fixture-admin"
+	app := &App{store: store, admin: sha256.Sum256([]byte(original))}
+	request := func(method, path, password, body string) int {
+		t.Helper()
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.SetBasicAuth("admin", password)
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		app.handler().ServeHTTP(w, r)
+		return w.Code
+	}
+	path := "/api/settings/password"
+	if code := request("PUT", path, original, `{"CurrentPassword":"wrong","NewPassword":"updated-fixture-admin"}`); code != 400 {
+		t.Fatalf("wrong current password: HTTP %d", code)
+	}
+	if code := request("PUT", path, original, `{"CurrentPassword":"fictional-test-admin","NewPassword":"updated-fixture-admin"}`); code != 200 {
+		t.Fatalf("password change: HTTP %d", code)
+	}
+	verify := func() {
+		if code := request("GET", "/api/state", original, ""); code != 401 {
+			t.Fatalf("original password still accepted: HTTP %d", code)
+		}
+		if code := request("GET", "/api/state", updated, ""); code != 200 {
+			t.Fatalf("new password not accepted: HTTP %d", code)
+		}
+	}
+	verify()
+	if err := store.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := openStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.db.Close()
+	app = &App{store: reopened, admin: sha256.Sum256([]byte(original))}
+	verify()
+}
+
 func TestProviderToDevice(t *testing.T) {
 	dir := t.TempDir()
 	store, err := openStore(dir)

@@ -93,6 +93,7 @@ type Settings struct {
 }
 
 type State struct {
+	AdminPasswordHash         *[32]byte
 	Providers                 map[string]*Provider
 	Channels                  []Channel
 	Categories                map[string]*Category

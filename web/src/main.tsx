@@ -274,6 +274,8 @@ function Categories({data,run}:View) {
 function ConfigForm({data,run,locals}:{data:State;run:Run;locals?:boolean}) {
   const [zip,setZip]=useState(data.settings.ZIP)
   const [spanish,setSpanish]=useState(data.settings.IncludeSpanish)
+  const [passwordError,setPasswordError]=useState('')
+  const [changingPassword,setChangingPassword]=useState(false)
   const values=data.settings
   return <>
     <Heading title={locals?'Local stations':'Settings'} detail={locals?'Highlight nearby stations, or browse national locals by state and network.':'Configure guide exports, public endpoints, and notifications.'}/>
@@ -297,6 +299,29 @@ function ConfigForm({data,run,locals}:{data:State;run:Run;locals?:boolean}) {
         <button className="primary"><CircleCheck size={16}/> Save settings</button>
       </form>
     </Card>
+    {!locals&&<Card title="Admin password" caption="You’ll be asked to sign in again after changing your password.">
+      <form className="form" onSubmit={async e=>{
+        e.preventDefault()
+        setPasswordError('')
+        const fd=new FormData(e.currentTarget)
+        const CurrentPassword=String(fd.get('current'))
+        const NewPassword=String(fd.get('new'))
+        if(NewPassword!==fd.get('confirm')){setPasswordError('New passwords do not match');return}
+        setChangingPassword(true)
+        try{
+          await request('settings/password','PUT',{CurrentPassword,NewPassword})
+          location.reload()
+        }catch(e){setPasswordError((e as Error).message);setChangingPassword(false)}
+      }}>
+        <div className="form-grid">
+          <Field label="Current password"><input type="password" name="current" autoComplete="current-password" required/></Field>
+          <Field label="New password"><input type="password" name="new" autoComplete="new-password" minLength={12} required/></Field>
+          <Field label="Confirm new password"><input type="password" name="confirm" autoComplete="new-password" minLength={12} required/></Field>
+        </div>
+        {passwordError&&<div className="banner error" role="alert">{passwordError}</div>}
+        <button className="primary" disabled={changingPassword}><ShieldCheck size={16}/> Change password</button>
+      </form>
+    </Card>}
   </>
 }
 

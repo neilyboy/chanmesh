@@ -102,6 +102,22 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 		err = refresh(func(s *State) error { delete(s.Providers, id); return nil })
 	case r.Method == "POST" && p[1] == "refresh" && id != "":
 		err = a.scheduler.refresh(r.Context(), id, true)
+	case r.Method == "PUT" && r.URL.Path == "/api/settings/password":
+		var form struct{ CurrentPassword, NewPassword string }
+		if err = decode(w, r, &form); err != nil {
+			break
+		}
+		err = mutate(func(s *State) error {
+			if !a.validAdminPassword(s, form.CurrentPassword) {
+				return errors.New("current password is incorrect")
+			}
+			if len(form.NewPassword) < 12 {
+				return errors.New("new password must be at least 12 characters")
+			}
+			hash := sha256.Sum256([]byte(form.NewPassword))
+			s.AdminPasswordHash = &hash
+			return nil
+		})
 	case r.Method == "PUT" && r.URL.Path == "/api/settings":
 		var form struct {
 			Settings

@@ -37,14 +37,14 @@ func main() {
 	dir := flag.String("data", "data", "private database directory")
 	flag.Parse()
 	pass := os.Getenv("CHANMESH_ADMIN_PASSWORD")
-	if len(pass) < 12 {
-		log.Fatal("set CHANMESH_ADMIN_PASSWORD to at least 12 characters")
-	}
 	store, err := openStore(*dir)
 	if err != nil {
 		log.Fatal(err)
 	}
 	defer store.db.Close()
+	if state, _ := store.snapshot(); state.AdminPasswordHash == nil && len(pass) < 12 {
+		log.Fatal("set CHANMESH_ADMIN_PASSWORD to at least 12 characters")
+	}
 	if state, _ := store.snapshot(); state.CatalogVersion != catalogVersion && len(state.Providers) > 0 {
 		if err := store.update(func(s *State) error { rebuild(s, time.Now()); return nil }); err != nil {
 			log.Fatal(err)
@@ -115,8 +115,8 @@ func (a *App) authorize(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		name, pass, ok := r.BasicAuth()
-		hash := sha256.Sum256([]byte(pass))
-		if !ok || name != "admin" || subtle.ConstantTimeCompare(hash[:], a.admin[:]) != 1 {
+		state, _ := a.store.snapshot()
+		if !ok || name != "admin" || !a.validAdminPassword(state, pass) {
 			w.Header().Set("WWW-Authenticate", `Basic realm="ChanMesh Admin", charset="UTF-8"`)
 			textJSON(w, 401, map[string]string{"error": "Admin authentication required"})
 			return
@@ -128,6 +128,15 @@ func (a *App) authorize(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func (a *App) validAdminPassword(state *State, pass string) bool {
+	want := a.admin
+	if state.AdminPasswordHash != nil {
+		want = *state.AdminPasswordHash
+	}
+	hash := sha256.Sum256([]byte(pass))
+	return subtle.ConstantTimeCompare(hash[:], want[:]) == 1
 }
 
 func textJSON(w http.ResponseWriter, status int, v any) {
@@ -156,7 +165,11 @@ func (a *App) events(w http.ResponseWriter, r *http.Request) {
 	ticker := time.NewTicker(20 * time.Second)
 	defer ticker.Stop()
 	for {
-		_, changed := a.store.snapshot()
+		state, changed := a.store.snapshot()
+		_, pass, _ := r.BasicAuth()
+		if !a.validAdminPassword(state, pass) {
+			return
+		}
 		if _, err := io.WriteString(w, "data: state\n\n"); err != nil {
 			return
 		}

@@ -9,7 +9,7 @@ ChanMesh is a self-hosted IPTV catalog and guide manager. It combines authorized
 docker compose up -d --build
 ```
 
-Open `http://localhost:8080` and sign in as `admin` using `CHANMESH_ADMIN_PASSWORD`. The default binding is loopback; use `CHANMESH_BIND` and `CHANMESH_PORT` to change it. Use TLS whenever the browser or a device is not on a trusted network. Keep the admin UI and API behind a VPN or LAN firewall when publishing only the device paths through nginx. Disable access logging or redact device credentials on Xtream and device feed routes; these protocols put passwords in URLs. ChanMesh does not read or modify Dispatcharr.
+Open `http://localhost:8080` and sign in as `admin` using `CHANMESH_ADMIN_PASSWORD`. ChanMesh does not generate an initial admin password. After you change it in **Settings**, the password saved in the encrypted data volume takes precedence over the environment variable, including after restart. The default binding is loopback; use `CHANMESH_BIND` and `CHANMESH_PORT` to change it. Use TLS whenever the browser or a device is not on a trusted network. Keep the admin UI and API behind a VPN or LAN firewall when publishing only the device paths through nginx. Disable access logging or redact device credentials on Xtream and device feed routes; these protocols put passwords in URLs. ChanMesh does not read or modify Dispatcharr.
 
 Without Docker, build with Go 1.22+, Node 22+, and npm:
 
