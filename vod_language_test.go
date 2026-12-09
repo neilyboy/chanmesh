@@ -109,3 +109,30 @@ func TestVODLanguageReviewRules(t *testing.T) {
 	request("POST", "/api/rules", fmt.Sprintf(`{"ID":%q,"Decision":"keep"}`, id), 200)
 	checkMovies("A Generic Film", "English Film", "Viral Prapancham", "(K)einen Ton sagen")
 }
+
+func TestVODReviewRemovalPreservesTMDBLink(t *testing.T) {
+	const title = "movie:title:example:2024"
+	const tmdb = "movie:tmdb:42"
+	v := newVODLibrary()
+	v.providers["p"] = vodProvider{items: []vodCandidate{
+		{titleKey: title, tmdb: tmdb, review: "Movies · Drama", source: vodSource{provider: "p", id: "1"}},
+	}}
+	v.providers["q"] = vodProvider{items: []vodCandidate{
+		{titleKey: title, source: vodSource{provider: "q", id: "2"}},
+	}}
+	v.rebuild(nil)
+	var reviewID string
+	for id := range v.reviews {
+		reviewID = id
+	}
+	v.rebuild(map[string]string{reviewID: "keep"})
+	link := vodID(tmdb)
+	if e := v.entry(link); e.id != link || len(e.sources) != 2 {
+		t.Fatalf("expected published TMDB link with both sources, got %+v", e)
+	}
+	v.rebuild(nil)
+	e := v.entry(link)
+	if e.id != vodID(title) || len(e.sources) != 1 || e.sources[0].provider != "q" {
+		t.Fatalf("saved TMDB link should resolve to the surviving source only, got %+v", e)
+	}
+}

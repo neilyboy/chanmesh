@@ -294,6 +294,8 @@ func (v *vodLibrary) rebuild(rules map[string]string) {
 	}
 	slices.Sort(keys)
 	tmdbByTitle := map[string]string{}
+	reviewTMDB := map[string]string{}
+	reviewTitles := map[string]string{}
 	reviews := map[string]Review{}
 	var selected []*vodCandidate
 	for _, key := range keys {
@@ -317,6 +319,18 @@ func (v *vodLibrary) rebuild(rules map[string]string) {
 				review.Count++
 				reviews[id] = review
 				if rules[id] != "keep" {
+					if item.tmdb != "" {
+						if prior, ok := reviewTMDB[item.titleKey]; !ok || prior == item.tmdb {
+							reviewTMDB[item.titleKey] = item.tmdb
+						} else {
+							reviewTMDB[item.titleKey] = ""
+						}
+						if prior, ok := reviewTitles[item.tmdb]; !ok || prior == item.titleKey {
+							reviewTitles[item.tmdb] = item.titleKey
+						} else {
+							reviewTitles[item.tmdb] = ""
+						}
+					}
 					continue
 				}
 			}
@@ -364,6 +378,16 @@ func (v *vodLibrary) rebuild(rules map[string]string) {
 			entry.sources = append(entry.sources, item.source)
 		}
 		entries[id] = entry
+	}
+	for key, title := range reviewTitles {
+		if title == "" || reviewTMDB[title] != key {
+			continue
+		}
+		_, activeTMDB := tmdbByTitle[title]
+		id, target := vodID(key), vodID(title)
+		if !activeTMDB && entries[id].id == "" && entries[target].id != "" && aliases[id] == "" {
+			aliases[id] = target
+		}
 	}
 	v.entries = entries
 	v.aliases = aliases
