@@ -28,6 +28,7 @@ var datedEvent = regexp.MustCompile(`(?i)\b(20\d{2}-\d{2}-\d{2})[T ]` + eventClo
 var dayMonthEvent = regexp.MustCompile(`(?i)\b(\d{1,2})(?:st|nd|rd|th)?\s+(` + eventMonth + `)(?:,?\s+(20\d{2}))?\s*(?:@|at|,|-)?\s+` + eventClock)
 var monthDayEvent = regexp.MustCompile(`(?i)\b(` + eventMonth + `)\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(20\d{2}))?\s*(?:@|at|,|-)?\s+` + eventClock)
 var slotTitle = regexp.MustCompile(`(?i)^(?:(?:ppv|(?:live )?event|slot|feed|channel|stream)\s*[-#:]?\s*)?\d{1,5}$`)
+var slotPrefix = regexp.MustCompile(`(?i)^(?:ppv|pay[ -]+per[ -]+view|(?:live )?event|slot|feed|channel|stream)$`)
 var matchup = regexp.MustCompile(`(?i)\s+(?:vs\.?|versus|v\.|@)\s+`)
 var eventPrefix = regexp.MustCompile(`(?i)^(?:(?:[\p{L}\p{N} .+&'’\-]{2,45})\s*[:|]\s*|(?:[^-]{2,30}\b(?:live|\d{1,2}:\d{2}))\s*-\s*)`)
 var regionalStation = regexp.MustCompile(`^([A-Z]{2})\s*\|\s*[^|]+\|`)
@@ -81,7 +82,8 @@ func eventTitle(title string) string {
 	}
 	for i := 0; i < 3; i++ {
 		next := eventPrefix.ReplaceAllString(title, "")
-		if next == title || !matchup.MatchString(next) && !slotTitle.MatchString(strings.TrimRight(strings.TrimSuffix(title, next), " :|")) {
+		prefix := strings.TrimRight(strings.TrimSuffix(title, next), " :|")
+		if next == title || !matchup.MatchString(next) && !slotTitle.MatchString(prefix) && !slotPrefix.MatchString(prefix) {
 			break
 		}
 		title = next

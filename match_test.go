@@ -110,6 +110,16 @@ func TestEventTitlePrefixKeepsDistinctEventsSeparate(t *testing.T) {
 	}
 }
 
+func TestPPVLabelDoesNotPreventMatchingItsGuide(t *testing.T) {
+	start := time.Date(2026, 6, 2, 14, 0, 0, 0, time.UTC)
+	stop := start.Add(5 * time.Hour)
+	source := Source{Name: "PPV: Fictional Awards (2026-06-02 14:00 UTC)"}
+	event, _, fromGuide := scheduledEvent(source, []Programme{{Title: "Fictional Awards", Start: start, Stop: stop}}, start)
+	if !fromGuide || event.Title != "Fictional Awards" || !event.Stop.Equal(stop) {
+		t.Fatalf("generic PPV label prevented authoritative timing: %+v", event)
+	}
+}
+
 func TestMergedEventPrefersGuideOverEstimatedEnd(t *testing.T) {
 	start := time.Date(2026, 6, 2, 14, 0, 0, 0, time.UTC)
 	stop := start.Add(5 * time.Hour)
