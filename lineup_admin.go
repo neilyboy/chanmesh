@@ -26,9 +26,6 @@ func (r lineupRule) compile() (compiledLineupRule, error) {
 	}
 	switch r.Kind {
 	case "group", "name", "network":
-		if r.Kind == "group" {
-			out.Pattern = regionPrefix.ReplaceAllString(r.Pattern, "")
-		}
 		out.Pattern = normal(out.Pattern)
 		if out.Pattern == "" {
 			return out, errors.New("enter a category, channel or network name")
@@ -132,6 +129,9 @@ func liveSourceDecisions(s *State, p *Provider, rules []compiledLineupRule) (map
 
 func saveLineupRule(s *State, rule lineupRule) error {
 	rule.Pattern = strings.TrimSpace(rule.Pattern)
+	if rule.Kind == "group" {
+		rule.Pattern = regionPrefix.ReplaceAllString(rule.Pattern, "")
+	}
 	compiled, err := rule.compile()
 	if err != nil {
 		return err
