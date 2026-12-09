@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net"
 	"net/http"
 	"os/exec"
@@ -25,6 +26,7 @@ const (
 var (
 	errClosed      = errors.New("stream ended")
 	errUnavailable = errors.New("no available upstream")
+	errSourceBusy  = errors.New("another source is already playing")
 )
 
 type SourceHealth struct {
@@ -34,6 +36,9 @@ type SourceHealth struct {
 	Bitrate, StartupMS int64
 	Failures, Stalls   int
 	RetryAt            time.Time
+	Watched            time.Duration
+	lastFailure        time.Time
+	failureWeight      float64
 }
 
 type StreamEngine struct {
@@ -53,18 +58,20 @@ type StreamEngine struct {
 }
 
 type broadcast struct {
-	channel Channel
-	ctx     context.Context
-	cancel  context.CancelFunc
-	done    chan struct{}
-	viewers int
-	mu      sync.Mutex
-	ring    [ringSlots][]byte
-	seq     uint64
-	wake    chan struct{}
-	err     error
-	source  string
-	lastTS  time.Time
+	channel     Channel
+	ctx         context.Context
+	cancel      context.CancelFunc
+	done        chan struct{}
+	viewers     int
+	mu          sync.Mutex
+	ring        [ringSlots][]byte
+	seq         uint64
+	wake        chan struct{}
+	err         error
+	source      string
+	pin         string
+	sourceSince time.Time
+	lastTS      time.Time
 }
 
 func newStreamEngine(ctx context.Context, state func() *State) *StreamEngine {
@@ -86,6 +93,10 @@ func newStreamEngine(ctx context.Context, state func() *State) *StreamEngine {
 }
 
 func (e *StreamEngine) attach(ctx context.Context, ch Channel, device string) (*broadcast, func(), error) {
+	return e.attachSource(ctx, ch, device, "")
+}
+
+func (e *StreamEngine) attachSource(ctx context.Context, ch Channel, device, pin string) (*broadcast, func(), error) {
 	for {
 		state := e.state()
 		e.mu.Lock()
@@ -122,7 +133,7 @@ func (e *StreamEngine) attach(ctx context.Context, ch Channel, device string) (*
 				}
 			}
 			child, cancel := context.WithCancel(e.root)
-			b = &broadcast{channel: ch, ctx: child, cancel: cancel, done: make(chan struct{}), wake: make(chan struct{})}
+			b = &broadcast{channel: ch, ctx: child, cancel: cancel, done: make(chan struct{}), wake: make(chan struct{}), pin: pin}
 			e.sessions[ch.ID] = b
 			go e.run(b)
 		} else if b.ctx.Err() != nil {
@@ -132,6 +143,15 @@ func (e *StreamEngine) attach(ctx context.Context, ch Channel, device string) (*
 				return nil, nil, ctx.Err()
 			case <-b.done:
 				continue
+			}
+		}
+		if pin != "" && b.pin != pin {
+			b.mu.Lock()
+			matches := b.source == pin
+			b.mu.Unlock()
+			if !matches {
+				e.mu.Unlock()
+				return nil, nil, errSourceBusy
 			}
 		}
 		b.viewers++
@@ -200,6 +220,9 @@ func (b *broadcast) publish(data []byte, source string) {
 		return
 	}
 	b.source = source
+	if b.sourceSince.IsZero() {
+		b.sourceSince = time.Now()
+	}
 	b.lastTS = time.Now()
 	b.ring[b.seq%ringSlots] = bytes.Clone(data)
 	b.seq++
@@ -288,10 +311,10 @@ func (e *StreamEngine) run(b *broadcast) {
 	}()
 	tried := map[string]bool{}
 	for b.ctx.Err() == nil {
-		source, retryAt, ok := e.reserveOrRetry(b.channel, tried)
+		source, retryAt, ok := e.reserveOrRetry(b.channel, tried, b.pin)
 		if !ok && len(tried) != 0 {
 			clear(tried)
-			source, retryAt, ok = e.reserveOrRetry(b.channel, tried)
+			source, retryAt, ok = e.reserveOrRetry(b.channel, tried, b.pin)
 		}
 		if !ok {
 			if retryAt.IsZero() {
@@ -308,27 +331,42 @@ func (e *StreamEngine) run(b *broadcast) {
 		}
 		tried[source.ID] = true
 		stalled := e.relay(b, source)
+		b.mu.Lock()
+		var watched time.Duration
+		if !b.sourceSince.IsZero() {
+			watched = b.lastTS.Sub(b.sourceSince)
+		}
+		b.source, b.sourceSince = "", time.Time{}
+		b.mu.Unlock()
 		e.mu.Lock()
 		e.releaseProvider(source.Provider)
+		health := e.health[source.ID]
+		health.Watched += watched
 		if b.ctx.Err() == nil {
-			health := e.health[source.ID]
+			now := time.Now()
 			health.Failures++
 			if stalled {
 				health.Stalls++
 			}
-			health.RetryAt = time.Now().Add(time.Duration(1<<min(health.Failures, 5)) * time.Second)
-			e.health[source.ID] = health
+			health.failureWeight = health.recentFailures(now) + 1
+			health.lastFailure = now
+			health.RetryAt = now.Add(time.Duration(1<<min(int(health.failureWeight), 5)) * time.Second)
 		}
+		e.health[source.ID] = health
 		e.mu.Unlock()
 	}
 }
 
 func (e *StreamEngine) reserve(original Channel, tried map[string]bool) (Source, bool) {
-	source, _, ok := e.reserveOrRetry(original, tried)
+	source, _, ok := e.reserveOrRetry(original, tried, "")
 	return source, ok
 }
 
-func (e *StreamEngine) reserveOrRetry(original Channel, tried map[string]bool) (Source, time.Time, bool) {
+func (h SourceHealth) recentFailures(now time.Time) float64 {
+	return h.failureWeight * math.Exp2(-now.Sub(h.lastFailure).Hours()/24)
+}
+
+func (e *StreamEngine) reserveOrRetry(original Channel, tried map[string]bool, pin string) (Source, time.Time, bool) {
 	state := e.state()
 	ch := findChannel(state, original.ID)
 	if ch == nil || primaryCategory(state, *ch) == nil {
@@ -343,6 +381,12 @@ func (e *StreamEngine) reserveOrRetry(original Channel, tried map[string]bool) (
 	candidates := append([]Source(nil), ch.Sources...)
 	sort.SliceStable(candidates, func(i, j int) bool {
 		a, b := e.health[candidates[i].ID], e.health[candidates[j].ID]
+		stability := func(h SourceHealth) float64 {
+			return (1 + h.Watched.Minutes()) / (1 + 10*h.recentFailures(now))
+		}
+		if sa, sb := stability(a), stability(b); sa != sb {
+			return sa > sb
+		}
 		// Prefer measured picture quality within the same configured priority.
 		pa, pb := state.Providers[candidates[i].Provider], state.Providers[candidates[j].Provider]
 		if pa != nil && pb != nil && pa.Priority != pb.Priority {
@@ -362,7 +406,7 @@ func (e *StreamEngine) reserveOrRetry(original Channel, tried map[string]bool) (
 			continue
 		}
 		provider := state.Providers[source.Provider]
-		if provider == nil || !provider.Enabled || tried[source.ID] {
+		if provider == nil || !provider.Enabled || tried[source.ID] || pin != "" && source.ID != pin {
 			continue
 		}
 		if _, err := webURL(source.URL); err != nil {
@@ -499,9 +543,6 @@ func (e *StreamEngine) relay(b *broadcast, source Source) (stalled bool) {
 						} else {
 							h.Bitrate = (h.Bitrate*3 + bitrate) / 4
 						}
-						if elapsed := time.Since(start); elapsed > 20*time.Second {
-							h.Failures = 0
-						}
 						e.health[source.ID] = h
 						e.mu.Unlock()
 						lastRate = time.Now()
@@ -578,8 +619,17 @@ func (e *StreamEngine) ServeChannel(w http.ResponseWriter, r *http.Request, c Ch
 	}
 	wait, cancel := context.WithTimeout(r.Context(), e.startup)
 	defer cancel()
-	b, release, err := e.attach(wait, c, device)
+	pin := r.URL.Query().Get("source")
+	if pin != "" && !hasChannelSource(c, pin) {
+		http.NotFound(w, r)
+		return
+	}
+	b, release, err := e.attachSource(wait, c, device, pin)
 	if err != nil {
+		if errors.Is(err, errSourceBusy) {
+			http.Error(w, "Another source is already playing", http.StatusConflict)
+			return
+		}
 		http.Error(w, "No upstream available", 503)
 		return
 	}
