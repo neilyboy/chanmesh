@@ -201,7 +201,16 @@ func namedEvent(name string, now time.Time) Programme {
 func scheduledEvent(source Source, guide []Programme, now time.Time) (Programme, []Programme, bool) {
 	named := namedEvent(source.Name, now)
 	var schedule []Programme
+	idleAtKickoff := false
 	for _, p := range guide {
+		if !named.Start.IsZero() && p.Stop.After(p.Start) && emptyEvent.MatchString(p.Title) {
+			if !p.Start.After(named.Start) && p.Stop.After(named.Start) {
+				idleAtKickoff = true
+			} else if p.Start.After(named.Start) && p.Start.Before(named.Stop) {
+				named.Stop = p.Start
+			}
+			continue
+		}
 		p.Title = eventTitle(p.Title)
 		if p.Title == "" || !p.Stop.After(p.Start) {
 			continue
@@ -214,11 +223,7 @@ func scheduledEvent(source Source, guide []Programme, now time.Time) (Programme,
 			schedule = append(schedule, p)
 		}
 	}
-	checkAt := now
-	if named.Start.After(checkAt) {
-		checkAt = named.Start
-	}
-	if idleEventNow(guide, checkAt) {
+	if idleAtKickoff {
 		return Programme{}, schedule, false
 	}
 	return named, schedule, false

@@ -329,6 +329,28 @@ func TestUpcomingNamedEventAfterIdleGuideWindow(t *testing.T) {
 	}
 }
 
+func TestNamedEventEndsAtFirstOffAirGuideMarker(t *testing.T) {
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	kickoff, ended := now.Add(time.Hour), now.Add(2*time.Hour)
+	s := newState()
+	s.Providers["test"] = &Provider{ID: "test", Enabled: true,
+		Streams: []Source{{ID: "named", Provider: "test", Name: "Fight Night 2026-01-01 13:00 UTC", Group: "US Events", TVG: "slot"}},
+		Guide: map[string][]Programme{"slot": {
+			{Start: now.Add(3 * time.Hour), Stop: now.Add(4 * time.Hour), Title: "No event"},
+			{Start: now.Add(-time.Hour), Stop: kickoff.Add(-time.Minute), Title: "No event"},
+			{Start: ended, Stop: now.Add(3 * time.Hour), Title: "Event ended"},
+		}},
+	}
+	rebuild(s, now)
+	out := newLineup(s, nil, now).channels()
+	if len(out) != 1 || !out[0].Event.Stop.Equal(ended) || !newLineup(s, nil, kickoff).playable(out[0]) {
+		t.Fatalf("expected a playable event up to the first later marker, got %+v", out)
+	}
+	if lineup := newLineup(s, nil, ended); len(lineup.channels()) != 0 || lineup.playable(out[0]) {
+		t.Fatal("off-air event was still listed or playable")
+	}
+}
+
 func TestScheduledEventLineup(t *testing.T) {
 	now := time.Date(2026, 6, 2, 14, 0, 0, 0, time.UTC)
 	s := newState()
