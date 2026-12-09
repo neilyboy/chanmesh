@@ -315,6 +315,26 @@ func parseM3U(raw []byte, p Provider) ([]Source, string, error) {
 	if b.Err() != nil {
 		return nil, "", errors.New("M3U exceeds line size limit")
 	}
+	byURL := make(map[string]Source, len(p.Streams))
+	for _, old := range p.Streams {
+		if _, duplicate := byURL[old.URL]; duplicate {
+			byURL[old.URL] = Source{}
+		} else {
+			byURL[old.URL] = old
+		}
+	}
+	urlCount := make(map[string]int, len(out))
+	for _, source := range out {
+		urlCount[source.URL]++
+	}
+	for i, source := range out {
+		old := byURL[source.URL]
+		if old.ID != "" && urlCount[source.URL] == 1 &&
+			(isEvent(old) || eventSlotSource(old, serviceForSlot(old))) &&
+			(isEvent(source) || eventSlotSource(source, serviceForSlot(source))) {
+			out[i].ID = old.ID
+		}
+	}
 	return out, epg, nil
 }
 
