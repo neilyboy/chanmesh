@@ -318,6 +318,12 @@ func region(s Source) string {
 
 func rebuild(s *State, now time.Time) {
 	s.CatalogVersion = catalogVersion
+	previousGuideEvents := map[string]Programme{}
+	for _, c := range s.Channels {
+		if c.Event != nil && c.EventFromGuide {
+			previousGuideEvents[eventKey(*c.Event)] = *c.Event
+		}
+	}
 	var providers []*Provider
 	for _, p := range s.Providers {
 		if p.Enabled {
@@ -578,6 +584,13 @@ func rebuild(s *State, now time.Time) {
 			}
 		}
 		if channel.Event != nil {
+			if !eventFromGuide {
+				if previous, ok := previousGuideEvents[eventKey(*channel.Event)]; ok {
+					channel.Event = &previous
+					eventFromGuide = true
+				}
+			}
+			channel.EventFromGuide = eventFromGuide
 			channel.Name = channel.Event.Title
 			channel.Guide = []Programme{*channel.Event}
 		}

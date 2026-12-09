@@ -8,7 +8,7 @@ import (
 	"unicode"
 )
 
-const catalogVersion = 4
+const catalogVersion = 5
 
 var nonEnglishCountry = regexp.MustCompile(`(?i)\b(france|spain|portugal|japan|china|korea|philippines|chile|ecuador|venezuela|uruguay|bolivia|paraguay|costa rica|guatemala|honduras|nicaragua|el salvador|dominican republic|puerto rico|panama|switzerland|austria|belgium|iceland|lithuania|latvia|estonia|slovenia|macedonia|bosnia|montenegro|kosovo|moldova|belarus|azerbaijan|kazakhstan|uzbekistan|georgia|gambia|senegal|cameroon|angola|ghana|uganda|tanzania|sudan|syria|lebanon|egypt|saudi arabia|qatar|kuwait|bahrain|oman|united arab emirates|jordan|palestine|yemen|libya|sri lanka|singapore|hong kong|taiwan|myanmar|laos|mongolia|vietnam|finland|iceland|département|schweiz|españa|deutschland|italia|brasil|méxico|francophone)\b`)
 var genericEnglishGroup = regexp.MustCompile(`(?i)\b(sports?|football|baseball|basketball|hockey|cricket|rugby|tennis|motorsports?|racing|boxing|wrestling|golf|soccer|premier league|champions league|college|nfl|ncaaf|ncaa|ncaab|nba|wnba|nhl|mlb|ufc|mls|wwe|epl|efl|ppv|replays?|highlights|nfl redzone|directv|locals?|news|movies|kids|documentaries|documentary|entertainment|christmas|halloween|thanksgiving|shopping|weather|comedy|action|lifestyle|reality|cartoons|animation|adult|wildlife|religious|faith|national|on demand|classics)\b`)

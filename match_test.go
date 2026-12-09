@@ -154,6 +154,27 @@ func TestMergedEventPrefersGuideOverEstimatedEnd(t *testing.T) {
 	}
 }
 
+func TestGuideRefreshDoesNotResurrectEndedEvent(t *testing.T) {
+	start := time.Date(2026, 6, 2, 14, 0, 0, 0, time.UTC)
+	stop := start.Add(time.Hour)
+	s := newState()
+	s.Providers["a"] = &Provider{ID: "a", Enabled: true, Streams: []Source{
+		{ID: "a1", Provider: "a", Group: "UK | PPV", Name: "Fictional Awards (2026-06-02 14:00 UTC)"},
+	}}
+	s.Providers["b"] = &Provider{ID: "b", Enabled: true, Streams: []Source{
+		{ID: "b1", Provider: "b", Group: "UK | PPV", Name: "PPV 12", TVG: "slot12"},
+	}, Guide: map[string][]Programme{"slot12": {{Title: "Fictional Awards", Start: start, Stop: stop}}}}
+	rebuild(s, start)
+	if got := newLineup(s, nil, start).channels(); len(got) != 1 || !got[0].Event.Stop.Equal(stop) {
+		t.Fatalf("expected authoritative initial guide, got %+v", got)
+	}
+	s.Providers["b"].Guide = nil
+	rebuild(s, stop)
+	if got := newLineup(s, nil, stop).channels(); len(got) != 0 {
+		t.Fatalf("ended event came back after guide refresh: %+v", got)
+	}
+}
+
 func TestScheduledEventLineup(t *testing.T) {
 	now := time.Date(2026, 6, 2, 14, 0, 0, 0, time.UTC)
 	s := newState()

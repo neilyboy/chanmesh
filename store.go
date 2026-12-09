@@ -53,13 +53,14 @@ type Programme struct {
 }
 
 type Channel struct {
-	ID           int
-	Name         string
-	Categories   []string
-	Sources      []Source
-	Guide        []Programme
-	Event        *Programme
-	NumberedSlot bool
+	ID             int
+	Name           string
+	Categories     []string
+	Sources        []Source
+	Guide          []Programme
+	Event          *Programme
+	EventFromGuide bool
+	NumberedSlot   bool
 }
 
 type Category struct {
