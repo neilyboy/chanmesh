@@ -433,7 +433,7 @@ func TestProxiedGuideChecksRedirectBeforeSending(t *testing.T) {
 			f.client.Transport = &http.Transport{Proxy: http.ProxyURL(proxy)}
 			err = f.getGuide(context.Background(), tc.origin+"/xmltv.php", &Provider{ID: "fixture"}, nil, time.Now())
 			if tc.wantHits == 1 {
-				if err == nil || err.Error() != "guide redirect resolves to a private or local address (redirects: 302 → "+tc.target+"/guide.xml)" {
+				if err == nil || err.Error() != "guide redirect resolves to a private or local address (redirects: 302 → "+tc.target+")" {
 					t.Fatalf("expected blocked redirect, got %v", err)
 				}
 			} else if err != nil {
@@ -499,8 +499,8 @@ func TestGuideRedirects(t *testing.T) {
 			w.Header().Set("Location", "/%zz?token=fixture-token")
 			w.WriteHeader(http.StatusFound)
 		case "/diagnostic/xmltv.php":
-			http.Redirect(w, r, "../diagnostic/fixture-pass?token=fixture-token", http.StatusFound)
-		case "/diagnostic/fixture-pass":
+			http.Redirect(w, r, "../diagnostic/unknown-path-token?token=fixture-token", http.StatusFound)
+		case "/diagnostic/unknown-path-token":
 			w.WriteHeader(http.StatusFound)
 		}
 	}))
@@ -511,10 +511,10 @@ func TestGuideRedirects(t *testing.T) {
 		{"/signed", ""},
 		{"/external", "guide HTTP 502 (redirects: 302 → " + externalURL + ")"},
 		{"/external-with-credentials", "guide redirect would send credentials to a different origin (redirects: 302 → " + externalURL + ")"},
-		{"/loop", "guide redirect limit exceeded (redirects: 302 → " + origin.URL + "/loop" + strings.Repeat(" → 302 → "+origin.URL+"/loop", 3) + ")"},
+		{"/loop", "guide redirect limit exceeded (redirects: 302 → " + origin.URL + strings.Repeat(" → 302 → "+origin.URL, 3) + ")"},
 		{"/missing", "guide HTTP 302 (redirects: 302 (no Location))"},
 		{"/invalid", "guide connection failed or timed out (redirects: 302 (invalid Location))"},
-		{"/diagnostic/xmltv.php", "guide HTTP 302 (redirects: 302 → " + origin.URL + "/diagnostic/%5Bredacted%5D → 302 (no Location))"},
+		{"/diagnostic/xmltv.php", "guide HTTP 302 (redirects: 302 → " + origin.URL + " → 302 (no Location))"},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			p := &Provider{ID: "fixture"}

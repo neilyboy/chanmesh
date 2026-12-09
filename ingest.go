@@ -523,7 +523,7 @@ func (c guideCookies) SetCookies(u *url.URL, cookies []*http.Cookie) {
 	}
 }
 
-func guideRedirectStep(request *url.URL, response *http.Response, secrets []string) string {
+func guideRedirectStep(request *url.URL, response *http.Response) string {
 	switch response.StatusCode {
 	case 301, 302, 303, 307, 308:
 	default:
@@ -541,13 +541,7 @@ func guideRedirectStep(request *url.URL, response *http.Response, secrets []stri
 	if _, err := webURL(target.String()); err != nil {
 		return code + " (invalid destination)"
 	}
-	path := target.Path
-	for _, secret := range secrets {
-		if secret != "" {
-			path = strings.ReplaceAll(path, secret, "[redacted]")
-		}
-	}
-	destination := target.Scheme + "://" + target.Host + (&url.URL{Path: path}).EscapedPath()
+	destination := target.Scheme + "://" + target.Host
 	if len(destination) > 256 {
 		destination = destination[:256] + "…"
 	}
@@ -582,8 +576,6 @@ func (f *Fetcher) getGuide(ctx context.Context, raw string, p *Provider, wanted 
 		return errors.New("could not initialize guide cookies")
 	}
 	client.Jar = guideCookies{host: req.URL.Hostname(), jar: jar}
-	credentials := req.URL.Query()
-	secrets := []string{credentials.Get("username"), credentials.Get("password"), p.Username, p.Password}
 	var chain []string
 	defer func() {
 		if result != nil && len(chain) != 0 {
@@ -629,7 +621,7 @@ func (f *Fetcher) getGuide(ctx context.Context, raw string, p *Provider, wanted 
 	client.Transport = guideRoundTripFunc(func(r *http.Request) (response *http.Response, err error) {
 		defer func() {
 			if response != nil {
-				if step := guideRedirectStep(r.URL, response, secrets); step != "" {
+				if step := guideRedirectStep(r.URL, response); step != "" {
 					chain = append(chain, step)
 				}
 			}
