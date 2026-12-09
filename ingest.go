@@ -463,12 +463,18 @@ func guideRedirect(req *http.Request, via []*http.Request) error {
 	query := req.URL.Query()
 	first := origin.Query()
 	if trusted {
+		added := url.Values{}
 		for _, key := range []string{"username", "password"} {
 			if !query.Has(key) && first.Has(key) {
-				query.Set(key, first.Get(key))
+				added.Set(key, first.Get(key))
 			}
 		}
-		req.URL.RawQuery = query.Encode()
+		if len(added) != 0 {
+			if req.URL.RawQuery != "" {
+				req.URL.RawQuery += "&"
+			}
+			req.URL.RawQuery += added.Encode()
+		}
 	} else {
 		req.Header.Del("Authorization")
 		req.Header.Del("Cookie")

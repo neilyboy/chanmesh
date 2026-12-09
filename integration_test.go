@@ -383,6 +383,13 @@ func TestGuideRedirects(t *testing.T) {
 		switch r.URL.Path {
 		case "/xmltv.php":
 			http.Redirect(w, r, "/final", http.StatusFound)
+		case "/signed":
+			http.Redirect(w, r, "/signed-final?z=%2f&username=fixture-user&password=fixture-pass&a=x%20y", http.StatusFound)
+		case "/signed-final":
+			if r.URL.RawQuery != "z=%2f&username=fixture-user&password=fixture-pass&a=x%20y" {
+				t.Error("signed redirect query was rewritten")
+			}
+			io.WriteString(w, xmltv)
 		case "/final":
 			if r.URL.Query().Get("username") != "fixture-user" || r.URL.Query().Get("password") != "fixture-pass" || r.Referer() != "" {
 				t.Error("same-origin redirect did not retain credentials safely")
@@ -399,6 +406,7 @@ func TestGuideRedirects(t *testing.T) {
 	defer origin.Close()
 	for _, tc := range []struct{ path, want string }{
 		{"/xmltv.php", ""},
+		{"/signed", ""},
 		{"/external", "guide HTTP 502"},
 		{"/external-with-credentials", "guide redirect would send credentials to a different origin"},
 		{"/loop", "guide redirect limit exceeded"},
