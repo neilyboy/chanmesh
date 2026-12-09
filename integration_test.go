@@ -54,6 +54,41 @@ func TestManualRefreshReportsAndPersistsConnectionFailure(t *testing.T) {
 	}
 }
 
+func TestSettingsHomeMarket(t *testing.T) {
+	store, err := openStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.db.Close()
+	const admin = "fictional-test-admin"
+	app := &App{store: store, admin: sha256.Sum256([]byte(admin))}
+	for _, tc := range []struct {
+		body, market string
+		status       int
+	}{
+		{`{"GuideDays":3,"ZIP":"99999"}`, "", 400},
+		{`{"GuideDays":3,"ZIP":"99999","Market":"Peoria–Bloomington"}`, "Peoria–Bloomington", 200},
+		{`{"GuideDays":3,"ZIP":" 61500 "}`, "Peoria–Bloomington", 200},
+		{`{"GuideDays":3,"Market":"Invented"}`, "", 400},
+		{`{"GuideDays":3}`, "", 200},
+	} {
+		r := httptest.NewRequest("PUT", "/api/settings", strings.NewReader(tc.body))
+		r.SetBasicAuth("admin", admin)
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		app.handler().ServeHTTP(w, r)
+		if w.Code != tc.status {
+			t.Fatalf("%s: got %d %s", tc.body, w.Code, w.Body)
+		}
+		if w.Code == 200 {
+			s, _ := store.snapshot()
+			if got := homeMarket(s.Settings); got != tc.market {
+				t.Fatalf("market=%q, want %q", got, tc.market)
+			}
+		}
+	}
+}
+
 func TestAdminPasswordChangeSurvivesRestart(t *testing.T) {
 	dir := t.TempDir()
 	store, err := openStore(dir)

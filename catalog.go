@@ -75,7 +75,7 @@ func zipMarket(zip string) string {
 		return "Los Angeles"
 	case p == 606 || p == 607 || p == 608:
 		return "Chicago"
-	case p == 616 || p == 617:
+	case p >= 615 && p <= 617:
 		return "Peoria–Bloomington"
 	case p == 618 || p == 625 || p == 627:
 		return "Champaign–Springfield–Decatur"
@@ -105,6 +105,26 @@ func zipMarket(zip string) string {
 		return "Washington"
 	}
 	return ""
+}
+
+func availableMarkets() []string {
+	seen := map[string]bool{}
+	for _, market := range stations {
+		seen[market.Name] = true
+	}
+	out := make([]string, 0, len(seen))
+	for name := range seen {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func homeMarket(settings Settings) string {
+	if settings.Market != "" {
+		return settings.Market
+	}
+	return zipMarket(settings.ZIP)
 }
 
 var states = map[string]string{
@@ -169,7 +189,7 @@ func taxonomy(s Source, settings Settings) []family {
 	}
 	if st := station(s.Name); st != "" || qualifiedLocal(s) != "" || contains("local", "locals", "affiliate", "affiliates") {
 		m := stations[st].Name
-		near := zipMarket(settings.ZIP)
+		near := homeMarket(settings)
 		if near != "" && (near == m || m == "" && localMarketMatches(s, near)) {
 			return []family{{"locals", "Locals", 20, false}}
 		}

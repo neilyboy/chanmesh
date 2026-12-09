@@ -114,7 +114,7 @@ type Device struct {
 }
 
 type Settings struct {
-	PublicURL, NtfyURL, ZIP           string
+	PublicURL, NtfyURL, ZIP, Market   string
 	GuideDays                         int
 	IncludeSpanish, SportsSubgroups   bool
 	Include247, IncludeNumberedEvents bool

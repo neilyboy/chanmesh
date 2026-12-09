@@ -9,10 +9,10 @@ type Category = {Key:string;Name:string;Override:string;Number:number;Order:numb
 type Source = {ID:string;Provider:string;Name:string;Group:string;TVG:string}
 type Channel = {ID:number;Name:string;Sources:Source[];Categories:string[];Programmes:number}
 type Review = {ID:string;Provider:string;Group:string;Reason:string;Count:number;English:number;NonEnglish:number}
-type Config = {PublicURL:string;NtfyURL:string;ZIP:string;GuideDays:number;IncludeSpanish:boolean;SportsSubgroups:boolean;Include247:boolean;IncludeNumberedEvents:boolean}
+type Config = {PublicURL:string;NtfyURL:string;ZIP:string;Market:string;GuideDays:number;IncludeSpanish:boolean;SportsSubgroups:boolean;Include247:boolean;IncludeNumberedEvents:boolean}
 type Device = {Name:string;Username:string;Categories:string[]|null}
 type Secret = {username:string;password:string}
-type State = {providers:Provider[];channels:number;sources:number;review:number;epg:number;categories:Category[];categoryCounts:Record<string,number>;settings:Config;devices:Device[];alerts:{Time:string;Text:string}[]|null;rules:Record<string,string>;ruleLabels:Record<string,string>;market:string;ntfy:boolean;base:string}
+type State = {providers:Provider[];channels:number;sources:number;review:number;epg:number;categories:Category[];categoryCounts:Record<string,number>;settings:Config;devices:Device[];alerts:{Time:string;Text:string}[]|null;rules:Record<string,string>;ruleLabels:Record<string,string>;market:string;markets:string[];ntfy:boolean;base:string}
 type Page<T> = {items:T[];total:number}
 
 const nav = [
@@ -101,7 +101,7 @@ function App() {
           {section==='categories'&&<Categories data={data} run={run}/>}
           {section==='locals'&&<><ConfigForm data={data} run={run} locals/><Channels key="locals" data={data} run={run} fail={setProblem} locals/></>}
           {section==='devices'&&<Devices data={data} run={run}/>}
-          {section==='settings'&&<ConfigForm data={data} run={run}/>}
+          {section==='settings'&&<><ConfigForm data={data} run={run}/><ConfigForm data={data} run={run} locals/></>}
           {section==='alerts'&&<><Heading title="Alerts" detail="Provider health, guide issues, and newly discovered categories."/><ActivityList data={data}/></>}
         </>}
       </div>
@@ -273,19 +273,22 @@ function Categories({data,run}:View) {
 
 function ConfigForm({data,run,locals}:{data:State;run:Run;locals?:boolean}) {
   const [zip,setZip]=useState(data.settings.ZIP)
+  const [market,setMarket]=useState(data.settings.Market)
   const [spanish,setSpanish]=useState(data.settings.IncludeSpanish)
   const [passwordError,setPasswordError]=useState('')
   const [changingPassword,setChangingPassword]=useState(false)
   const values=data.settings
   return <>
-    <Heading title={locals?'Local stations':'Settings'} detail={locals?'Highlight nearby stations, or browse national locals by state and network.':'Configure guide exports, public endpoints, and notifications.'}/>
-    <Card title={locals?'Home market':'System configuration'} caption={locals?'ZIP lookup is offline. Leave the field empty to disable the Locals shortcut.':'Use the HTTPS origin of your reverse proxy for remote clients.'}>
+    {!locals&&<Heading title="Settings" detail="Configure guide exports, public endpoints, and notifications."/>}
+    <Card title={locals?'Home market':'System configuration'} caption={locals?'Use the offline ZIP lookup or choose a TV market. Clear both to turn off the home Locals category.':'Use the HTTPS origin of your reverse proxy for remote clients.'}>
       <form className="form" onSubmit={e=>{
         e.preventDefault();const fd=new FormData(e.currentTarget)
-        const body=locals?{...values,ZIP:zip,IncludeSpanish:spanish}:{...values,PublicURL:String(fd.get('public')).trim(),GuideDays:Number(fd.get('days')),NtfyURL:String(fd.get('ntfy')).trim(),SportsSubgroups:fd.has('sports'),Include247:fd.has('always-on'),IncludeNumberedEvents:fd.has('event-slots'),ClearNtfy:fd.has('clear')}
-        void run('settings','PUT',body)
+        const body=locals?{...values,ZIP:zip.trim(),Market:market,IncludeSpanish:spanish,SaveHomeMarket:true}:{...values,PublicURL:String(fd.get('public')).trim(),GuideDays:Number(fd.get('days')),NtfyURL:String(fd.get('ntfy')).trim(),SportsSubgroups:fd.has('sports'),Include247:fd.has('always-on'),IncludeNumberedEvents:fd.has('event-slots'),ClearNtfy:fd.has('clear')}
+        void run('settings','PUT',body,locals?'Home market settings saved':'Changes saved')
       }}>
-        {locals?<><Field label="ZIP code" hint={data.market?'Current market: '+data.market:values.ZIP?'This ZIP is outside the bundled market table.':undefined}><input value={zip} onChange={e=>setZip(e.target.value)} inputMode="numeric" pattern="[0-9]{5}" maxLength={5} placeholder="Five-digit ZIP"/></Field><label className="check"><input type="checkbox" checked={spanish} onChange={e=>setSpanish(e.target.checked)}/> Include Spanish-language US stations</label></>:<>
+        {locals?<><Field label="ZIP code" hint={data.market?'Current market: '+data.market:values.ZIP?'This ZIP is outside the bundled market table.':undefined}><input value={zip} onChange={e=>setZip(e.target.value)} inputMode="numeric" placeholder="Five-digit ZIP"/></Field>
+          <Field label="Market override"><select value={market} onChange={e=>setMarket(e.target.value)}><option value="">Automatic from ZIP</option>{data.markets.map(name=><option key={name}>{name}</option>)}</select></Field>
+          <label className="check"><input type="checkbox" checked={spanish} onChange={e=>setSpanish(e.target.checked)}/> Include Spanish-language US stations</label></>:<>
           <div className="form-grid">
             <Field label="Public base URL"><input name="public" type="url" defaultValue={values.PublicURL} placeholder="https://…"/></Field>
             <Field label="Guide lookahead (days)"><input name="days" type="number" min="1" max="7" defaultValue={values.GuideDays}/></Field>
@@ -296,7 +299,7 @@ function ConfigForm({data,run,locals}:{data:State;run:Run;locals?:boolean}) {
           <label className="check"><input type="checkbox" name="event-slots" defaultChecked={values.IncludeNumberedEvents}/> Include unidentified numbered event slots</label>
           {data.ntfy&&<label className="check"><input type="checkbox" name="clear"/> Remove configured ntfy topic</label>}
         </>}
-        <button className="primary"><CircleCheck size={16}/> Save settings</button>
+        <button className="primary"><CircleCheck size={16}/> {locals?'Save home market':'Save settings'}</button>
       </form>
     </Card>
     {!locals&&<Card title="Admin password" caption="You’ll be asked to sign in again after changing your password.">

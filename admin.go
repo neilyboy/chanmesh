@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -123,7 +124,7 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 	case r.Method == "PUT" && r.URL.Path == "/api/settings":
 		var form struct {
 			Settings
-			ClearNtfy bool
+			ClearNtfy, SaveHomeMarket bool
 		}
 		if err = decode(w, r, &form); err != nil {
 			break
@@ -132,8 +133,16 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 			if form.GuideDays < 1 || form.GuideDays > 7 {
 				return errors.New("guide window must be 1–7 days")
 			}
+			form.ZIP = strings.TrimSpace(form.ZIP)
 			if form.ZIP != "" && !zipCode.MatchString(form.ZIP) {
 				return errors.New("enter a five-digit ZIP or leave it blank")
+			}
+			if form.Market != "" && !slices.Contains(availableMarkets(), form.Market) {
+				return errors.New("choose a market from the list")
+			}
+			if (form.SaveHomeMarket || form.ZIP != s.Settings.ZIP || form.Market != s.Settings.Market) &&
+				form.ZIP != "" && form.Market == "" && zipMarket(form.ZIP) == "" {
+				return errors.New("This ZIP is outside the bundled market table. Choose a market manually.")
 			}
 			if form.PublicURL != "" {
 				u, e := webURL(form.PublicURL)
@@ -422,7 +431,7 @@ func (a *App) readAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		textJSON(w, 200, map[string]any{"providers": providers, "channels": len(s.Channels), "sources": totalSources, "review": len(s.Reviews),
 			"epg": epg, "categories": sortedCategories(s), "categoryCounts": counts, "settings": settings, "devices": devices,
-			"alerts": s.Alerts, "rules": s.Rules, "ruleLabels": s.RuleLabels, "market": zipMarket(settings.ZIP), "ntfy": s.Settings.NtfyURL != "", "base": baseURL(s, r)})
+			"alerts": s.Alerts, "rules": s.Rules, "ruleLabels": s.RuleLabels, "market": homeMarket(settings), "markets": availableMarkets(), "ntfy": s.Settings.NtfyURL != "", "base": baseURL(s, r)})
 	case "/api/channels":
 		q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
 		var found []Channel
