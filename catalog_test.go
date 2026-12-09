@@ -156,7 +156,7 @@ func TestPrivateCatalog(t *testing.T) {
 		}
 	}
 	for i, review := range s.Reviews {
-		t.Logf("review group %d: streams=%d english=%d non_english=%d", i+1, review.Count, review.English, review.NonEnglish)
+		t.Logf("review group %d: streams=%d english=%d non_english=%d (%s)", i+1, review.Count, review.English, review.NonEnglish, review.Reason)
 	}
 	merges := 0
 	for _, c := range s.Channels {

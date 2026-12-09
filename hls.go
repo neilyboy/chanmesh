@@ -1,0 +1,207 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"sync"
+	"time"
+)
+
+var segmentFile = regexp.MustCompile(`^segment-[0-9]{1,20}\.ts$`)
+
+type hlsKey struct {
+	channel int
+	profile string
+}
+type hlsSession struct {
+	ctx   context.Context
+	stop  context.CancelFunc
+	done  chan struct{}
+	timer *time.Timer
+	dir   string
+}
+type HLS struct {
+	engine   *StreamEngine
+	ffmpeg   string
+	nvenc    bool
+	idle     time.Duration
+	mu       sync.Mutex
+	sessions map[hlsKey]*hlsSession
+}
+
+func newHLS(engine *StreamEngine, nvenc bool) *HLS {
+	binary, _ := exec.LookPath("ffmpeg")
+	if nvenc && binary != "" {
+		ctx, cancel := context.WithTimeout(engine.root, 4*time.Second)
+		defer cancel()
+		nvenc = exec.CommandContext(ctx, binary, "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=size=128x128", "-frames:v", "1", "-c:v", "h264_nvenc", "-f", "null", "-").Run() == nil
+	}
+	return &HLS{engine: engine, ffmpeg: binary, nvenc: nvenc, idle: 25 * time.Second, sessions: map[hlsKey]*hlsSession{}}
+}
+
+func (h *HLS) get(ctx context.Context, ch Channel, profile string) (*hlsSession, error) {
+	key := hlsKey{ch.ID, profile}
+	for {
+		h.mu.Lock()
+		if existing := h.sessions[key]; existing != nil {
+			if existing.ctx.Err() == nil {
+				existing.timer.Reset(h.idle)
+				h.mu.Unlock()
+				return existing, nil
+			}
+			h.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-existing.done:
+				continue
+			}
+		}
+		dir, err := os.MkdirTemp("", "chanmesh-hls-")
+		if err != nil {
+			h.mu.Unlock()
+			return nil, err
+		}
+		instance, cancel := context.WithCancel(h.engine.root)
+		session := &hlsSession{ctx: instance, stop: cancel, done: make(chan struct{}), dir: dir}
+		session.timer = time.AfterFunc(h.idle, cancel)
+		h.sessions[key] = session
+		h.mu.Unlock()
+		go h.run(key, ch, session)
+		return session, nil
+	}
+}
+
+func (h *HLS) run(key hlsKey, ch Channel, session *hlsSession) {
+	defer func() {
+		session.stop()
+		session.timer.Stop()
+		_ = os.RemoveAll(session.dir)
+		h.mu.Lock()
+		delete(h.sessions, key)
+		close(session.done)
+		h.mu.Unlock()
+	}()
+	broadcast, detach, err := h.engine.attach(session.ctx, ch, "")
+	if err != nil {
+		return
+	}
+	defer detach()
+	args := []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-fflags", "+genpts+discardcorrupt", "-analyzeduration", "1800000", "-probesize", "900000", "-f", "mpegts", "-i", "pipe:0", "-map", "0:v:0?", "-map", "0:a:0?"}
+	if key.profile == "nvenc" {
+		args = append(args, "-vf", "scale=-2:720", "-c:v", "h264_nvenc", "-preset", "fast", "-b:v", "3M", "-maxrate", "3M", "-bufsize", "6M", "-force_key_frames", "expr:gte(t,n_forced*2)", "-c:a", "aac")
+	} else {
+		args = append(args, "-c", "copy")
+	}
+	args = append(args, "-f", "hls", "-hls_time", "2", "-hls_list_size", "6", "-hls_flags", "delete_segments+temp_file+omit_endlist",
+		"-start_number", strconv.FormatInt(time.Now().Unix(), 10), "-hls_segment_filename", "segment-%d.ts", "index.m3u8")
+	cmd := exec.CommandContext(session.ctx, h.ffmpeg, args...)
+	cmd.Dir = session.dir
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		return
+	}
+	if cmd.Start() != nil {
+		_ = input.Close()
+		return
+	}
+	writing := make(chan struct{})
+	go func() {
+		defer close(writing)
+		defer input.Close()
+		seq := broadcast.startAt()
+		for {
+			packet, next, err := broadcast.packet(session.ctx, seq)
+			if err != nil {
+				return
+			}
+			if _, err = input.Write(packet); err != nil {
+				return
+			}
+			seq = next
+		}
+	}()
+	_ = cmd.Wait()
+	session.stop()
+	<-writing
+}
+
+func (h *HLS) serve(w http.ResponseWriter, r *http.Request, ch Channel) {
+	profile, file := r.PathValue("profile"), r.PathValue("file")
+	if profile != "copy" && (profile != "nvenc" || !h.nvenc) {
+		http.NotFound(w, r)
+		return
+	}
+	if file != "index.m3u8" && !segmentFile.MatchString(file) {
+		http.NotFound(w, r)
+		return
+	}
+	if h.ffmpeg == "" {
+		http.Error(w, "HLS requires ffmpeg", 503)
+		return
+	}
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	// Segment requests only read an already established HLS session.
+	if file != "index.m3u8" {
+		h.mu.Lock()
+		session := h.sessions[hlsKey{ch.ID, profile}]
+		if session != nil && session.ctx.Err() == nil {
+			session.timer.Reset(h.idle)
+		}
+		h.mu.Unlock()
+		if session == nil || !serveHLSFile(w, session.dir, file, "video/mp2t") {
+			http.NotFound(w, r)
+		}
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	session, err := h.get(ctx, ch, profile)
+	if err != nil {
+		http.Error(w, "HLS unavailable", 503)
+		return
+	}
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if serveHLSFile(w, session.dir, file, "application/vnd.apple.mpegurl") {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			http.Error(w, "HLS not ready", 503)
+			return
+		case <-session.done:
+			http.Error(w, "HLS source unavailable", 503)
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+func serveHLSFile(w http.ResponseWriter, dir, file, contentType string) bool {
+	f, err := os.Open(filepath.Join(dir, file))
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	meta, err := f.Stat()
+	if err != nil || meta.Size() == 0 {
+		return false
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Length", fmt.Sprint(meta.Size()))
+	_, _ = io.Copy(w, f)
+	return true
+}

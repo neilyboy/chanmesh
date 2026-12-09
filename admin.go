@@ -337,6 +337,12 @@ func maxTime(a, b time.Time) time.Time {
 func (a *App) readAPI(w http.ResponseWriter, r *http.Request) {
 	s, _ := a.store.snapshot()
 	switch r.URL.Path {
+	case "/api/playback":
+		if engine, ok := a.tuner.(*StreamEngine); ok {
+			textJSON(w, 200, engine.activity())
+			return
+		}
+		textJSON(w, 200, map[string]bool{"disabled": true})
 	case "/api/state":
 		providers := make([]providerView, 0, len(s.Providers))
 		totalSources, epg := 0, 0

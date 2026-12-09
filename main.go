@@ -29,6 +29,7 @@ type App struct {
 	exports   GuideCache
 	admin     [32]byte
 	tuner     Tuner
+	hls       *HLS
 }
 
 func main() {
@@ -50,12 +51,14 @@ func main() {
 		}
 	}
 	scheduler := &Scheduler{store: store, fetcher: newFetcher(), wake: make(chan struct{}, 1)}
-	app := &App{store: store, scheduler: scheduler, admin: sha256.Sum256([]byte(pass)), tuner: DisabledTuner{}}
-	if os.Getenv("CHANMESH_ALLOW_STREAM_REDIRECT") == "1" {
-		app.tuner = RedirectTuner{}
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	app := &App{store: store, scheduler: scheduler, admin: sha256.Sum256([]byte(pass)), tuner: DisabledTuner{}}
+	if os.Getenv("CHANMESH_DISABLE_PLAYBACK") != "1" {
+		engine := newStreamEngine(ctx, func() *State { s, _ := store.snapshot(); return s })
+		app.tuner = engine
+		app.hls = newHLS(engine, os.Getenv("CHANMESH_ENABLE_NVENC") == "1")
+	}
 	go scheduler.run(ctx)
 	go app.watch(ctx)
 	srv := &http.Server{Addr: *addr, Handler: app.handler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, BaseContext: func(_ net.Listener) context.Context { return ctx }}
@@ -82,6 +85,7 @@ func (a *App) handler() http.Handler {
 	m.Handle("GET /logo/{id}", http.HandlerFunc(a.logo))
 	m.Handle("GET /live/{user}/{pass}/{stream}", http.HandlerFunc(a.live))
 	m.Handle("GET /stream/{stream}", http.HandlerFunc(a.live))
+	m.Handle("GET /hls/{user}/{pass}/{channel}/{profile}/{file}", http.HandlerFunc(a.hlsOutput))
 	m.Handle("GET /api/events", a.authorize(http.HandlerFunc(a.events)))
 	m.Handle("/api/", a.authorize(http.HandlerFunc(a.api)))
 	web, _ := fs.Sub(assets, "web/dist")

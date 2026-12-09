@@ -14,7 +14,7 @@ COPY --from=web /app/web/dist ./web/dist
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/chanmesh .
 
 FROM alpine:3.22
-RUN apk add --no-cache ca-certificates && adduser -D -u 10001 chanmesh && mkdir /data && chown chanmesh /data
+RUN apk add --no-cache ca-certificates ffmpeg && adduser -D -u 10001 chanmesh && mkdir /data && chown chanmesh /data
 USER chanmesh
 COPY --from=build /out/chanmesh /usr/local/bin/chanmesh
 EXPOSE 8080

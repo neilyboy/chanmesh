@@ -183,6 +183,10 @@ func (a *App) playlist(w http.ResponseWriter, r *http.Request) {
 	var out strings.Builder
 	fmt.Fprintf(&out, "#EXTM3U x-tvg-url=\"%s/output/epg?%s\" url-tvg=\"%s/output/epg?%s\"\n", tag(base), q, tag(base), q)
 	groups := map[string][]Channel{}
+	extension := ".ts"
+	if r.URL.Query().Get("output") == "m3u8" && a.hls != nil && a.hls.ffmpeg != "" {
+		extension = ".m3u8"
+	}
 	for _, c := range visibleChannels(s) {
 		primary := primaryCategory(s, c)
 		for _, key := range c.Categories {
@@ -193,8 +197,8 @@ func (a *App) playlist(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, cat := range sortedCategories(s) {
 		for _, c := range groups[cat.Key] {
-			fmt.Fprintf(&out, "#EXTINF:-1 tvg-id=\"%s\" tvg-chno=\"%d\" tvg-name=\"%s\" tvg-logo=\"%s/logo/%d?%s\" group-title=\"%s\",%s\n%s/live/%s/%s/%d.ts\n",
-				tvgID(c.ID), c.ID, tag(c.Name), tag(base), c.ID, q, tag(categoryName(cat)), tag(c.Name), base, url.PathEscape(name), url.PathEscape(pass), c.ID)
+			fmt.Fprintf(&out, "#EXTINF:-1 tvg-id=\"%s\" tvg-chno=\"%d\" tvg-name=\"%s\" tvg-logo=\"%s/logo/%d?%s\" group-title=\"%s\",%s\n%s/live/%s/%s/%d%s\n",
+				tvgID(c.ID), c.ID, tag(c.Name), tag(base), c.ID, q, tag(categoryName(cat)), tag(c.Name), base, url.PathEscape(name), url.PathEscape(pass), c.ID, extension)
 		}
 	}
 	servePayload(w, r, "audio/x-mpegurl; charset=utf-8", "", []byte(out.String()))
@@ -243,6 +247,14 @@ func (a *App) xtream(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	action := q.Get("action")
 	if action == "" {
+		active := 0
+		if engine, ok := a.tuner.(*StreamEngine); ok {
+			active = engine.deviceCount(user)
+		}
+		formats := []string{"ts"}
+		if a.hls != nil && a.hls.ffmpeg != "" {
+			formats = append(formats, "m3u8")
+		}
 		u, _ := url.Parse(baseURL(s, r))
 		port := u.Port()
 		if port == "" {
@@ -253,7 +265,7 @@ func (a *App) xtream(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		textJSON(w, 200, map[string]any{
-			"user_info":   map[string]any{"username": user, "password": pass, "auth": 1, "status": "Active", "exp_date": nil, "is_trial": "0", "active_cons": "0", "max_connections": "0", "allowed_output_formats": []string{"ts"}},
+			"user_info":   map[string]any{"username": user, "password": pass, "auth": 1, "status": "Active", "exp_date": nil, "is_trial": "0", "active_cons": strconv.Itoa(active), "max_connections": "0", "allowed_output_formats": formats},
 			"server_info": map[string]any{"url": u.Hostname(), "port": port, "https_port": "443", "server_protocol": u.Scheme, "timezone": "UTC", "timestamp_now": time.Now().Unix()},
 		})
 		return
@@ -355,32 +367,52 @@ func (DisabledTuner) ServeChannel(w http.ResponseWriter, r *http.Request, c Chan
 	http.Error(w, "Streaming is not enabled in this ChanMesh instance", 503)
 }
 
-type RedirectTuner struct{}
-
-func (RedirectTuner) ServeChannel(w http.ResponseWriter, r *http.Request, c Channel) {
-	w.Header().Set("Cache-Control", "no-store")
-	if len(c.Sources) == 0 {
-		http.NotFound(w, r)
-		return
-	}
-	if _, err := webURL(c.Sources[0].URL); err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	http.Redirect(w, r, c.Sources[0].URL, http.StatusTemporaryRedirect)
-}
-
 func (a *App) live(w http.ResponseWriter, r *http.Request) {
 	s, _ := a.store.snapshot()
-	if _, _, ok := deviceAuth(s, r); !ok {
+	user, pass, ok := deviceAuth(s, r)
+	if !ok {
 		http.Error(w, "Invalid device credentials", 401)
 		return
 	}
-	id, _ := strconv.Atoi(strings.TrimSuffix(r.PathValue("stream"), ".ts"))
+	stream := r.PathValue("stream")
+	id, _ := strconv.Atoi(strings.TrimSuffix(strings.TrimSuffix(stream, ".ts"), ".m3u8"))
 	c := findChannel(s, id)
 	if c == nil || primaryCategory(s, *c) == nil {
 		http.NotFound(w, r)
 		return
 	}
+	if r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if strings.HasSuffix(stream, ".m3u8") {
+		if a.hls == nil || a.hls.ffmpeg == "" {
+			http.Error(w, "HLS unavailable", 503)
+			return
+		}
+		profile := "copy"
+		if r.URL.Query().Get("profile") == "nvenc" && a.hls.nvenc {
+			profile = "nvenc"
+		}
+		path := fmt.Sprintf("/hls/%s/%s/%d/%s/index.m3u8", url.PathEscape(user), url.PathEscape(pass), id, profile)
+		w.Header().Set("Cache-Control", "no-store")
+		http.Redirect(w, r, path, http.StatusTemporaryRedirect)
+		return
+	}
 	a.tuner.ServeChannel(w, r, *c)
+}
+
+func (a *App) hlsOutput(w http.ResponseWriter, r *http.Request) {
+	s, _ := a.store.snapshot()
+	if _, _, ok := deviceAuth(s, r); !ok {
+		http.Error(w, "Invalid device credentials", 401)
+		return
+	}
+	id, _ := strconv.Atoi(r.PathValue("channel"))
+	c := findChannel(s, id)
+	if c == nil || primaryCategory(s, *c) == nil || a.hls == nil {
+		http.NotFound(w, r)
+		return
+	}
+	a.hls.serve(w, r, *c)
 }

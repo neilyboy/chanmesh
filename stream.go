@@ -1,0 +1,476 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/http"
+	"os/exec"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+const (
+	tsPacket   = 188
+	ringSlots  = 128
+	probeBytes = 1 << 20
+)
+
+var (
+	errClosed      = errors.New("stream ended")
+	errUnavailable = errors.New("no available upstream")
+)
+
+type SourceHealth struct {
+	Width, Height      int
+	FPS                float64
+	Codec              string
+	Bitrate, StartupMS int64
+	Failures, Stalls   int
+	RetryAt            time.Time
+}
+
+type StreamEngine struct {
+	root           context.Context
+	state          func() *State
+	client         *http.Client
+	stall, startup time.Duration
+	probe          string
+	probeSlots     chan struct{}
+	mu             sync.Mutex
+	sessions       map[int]*broadcast
+	inUse          map[string]int
+	devices        map[string]int
+	health         map[string]SourceHealth
+}
+
+type broadcast struct {
+	channel Channel
+	ctx     context.Context
+	cancel  context.CancelFunc
+	done    chan struct{}
+	viewers int
+	mu      sync.Mutex
+	ring    [ringSlots][]byte
+	seq     uint64
+	wake    chan struct{}
+	err     error
+	source  string
+}
+
+func newStreamEngine(ctx context.Context, state func() *State) *StreamEngine {
+	dialer := net.Dialer{Timeout: 4 * time.Second, KeepAlive: 30 * time.Second}
+	transport := &http.Transport{DialContext: dialer.DialContext, TLSHandshakeTimeout: 4 * time.Second, ResponseHeaderTimeout: 5 * time.Second, IdleConnTimeout: 30 * time.Second, DisableCompression: true}
+	client := &http.Client{Transport: transport, CheckRedirect: func(r *http.Request, via []*http.Request) error {
+		if len(via) >= 4 || via[0].URL.Scheme == "https" && r.URL.Scheme != "https" {
+			return http.ErrUseLastResponse
+		}
+		if _, err := webURL(r.URL.String()); err != nil {
+			return http.ErrUseLastResponse
+		}
+		r.Header.Del("Referer")
+		return nil
+	}}
+	probe, _ := exec.LookPath("ffprobe")
+	return &StreamEngine{root: ctx, state: state, client: client, stall: 4 * time.Second, startup: 15 * time.Second, probe: probe, probeSlots: make(chan struct{}, 2),
+		sessions: map[int]*broadcast{}, inUse: map[string]int{}, devices: map[string]int{}, health: map[string]SourceHealth{}}
+}
+
+func (e *StreamEngine) attach(ctx context.Context, ch Channel, device string) (*broadcast, func(), error) {
+	for {
+		e.mu.Lock()
+		b := e.sessions[ch.ID]
+		if b == nil {
+			if e.root.Err() != nil {
+				e.mu.Unlock()
+				return nil, nil, errClosed
+			}
+			child, cancel := context.WithCancel(e.root)
+			b = &broadcast{channel: ch, ctx: child, cancel: cancel, done: make(chan struct{}), wake: make(chan struct{})}
+			e.sessions[ch.ID] = b
+			go e.run(b)
+		} else if b.ctx.Err() != nil {
+			e.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return nil, nil, ctx.Err()
+			case <-b.done:
+				continue
+			}
+		}
+		b.viewers++
+		if device != "" {
+			e.devices[device]++
+		}
+		e.mu.Unlock()
+		var once sync.Once
+		return b, func() {
+			once.Do(func() {
+				e.mu.Lock()
+				defer e.mu.Unlock()
+				if device != "" {
+					if e.devices[device] <= 1 {
+						delete(e.devices, device)
+					} else {
+						e.devices[device]--
+					}
+				}
+				b.viewers--
+				if b.viewers == 0 {
+					b.cancel()
+				}
+			})
+		}, nil
+	}
+}
+
+func (b *broadcast) startAt() uint64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.seq > 16 {
+		return b.seq - 16
+	}
+	return 0
+}
+
+func (b *broadcast) packet(ctx context.Context, seq uint64) ([]byte, uint64, error) {
+	for {
+		b.mu.Lock()
+		if b.seq > seq {
+			if b.seq-seq > ringSlots {
+				seq = b.seq - 16
+			}
+			data := b.ring[seq%ringSlots]
+			b.mu.Unlock()
+			return data, seq + 1, nil
+		}
+		wake, err := b.wake, b.err
+		b.mu.Unlock()
+		if err != nil {
+			return nil, seq, err
+		}
+		select {
+		case <-wake:
+		case <-ctx.Done():
+			return nil, seq, ctx.Err()
+		}
+	}
+}
+
+func (b *broadcast) publish(data []byte, source string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.source = source
+	b.ring[b.seq%ringSlots] = bytes.Clone(data)
+	b.seq++
+	close(b.wake)
+	b.wake = make(chan struct{})
+}
+
+func (e *StreamEngine) run(b *broadcast) {
+	defer func() {
+		b.cancel()
+		b.mu.Lock()
+		b.err = errUnavailable
+		close(b.wake)
+		b.mu.Unlock()
+		e.mu.Lock()
+		delete(e.sessions, b.channel.ID)
+		close(b.done)
+		e.mu.Unlock()
+	}()
+	tried := map[string]bool{}
+	for b.ctx.Err() == nil {
+		source, ok := e.reserve(b.channel, tried)
+		if !ok {
+			return
+		}
+		tried[source.ID] = true
+		stalled := e.relay(b, source)
+		e.mu.Lock()
+		if e.inUse[source.Provider] <= 1 {
+			delete(e.inUse, source.Provider)
+		} else {
+			e.inUse[source.Provider]--
+		}
+		if b.ctx.Err() == nil {
+			health := e.health[source.ID]
+			health.Failures++
+			if stalled {
+				health.Stalls++
+			}
+			health.RetryAt = time.Now().Add(time.Duration(min(1<<min(health.Failures, 5), 30)) * 15 * time.Second)
+			e.health[source.ID] = health
+		}
+		e.mu.Unlock()
+	}
+}
+
+func (e *StreamEngine) reserve(original Channel, tried map[string]bool) (Source, bool) {
+	state := e.state()
+	ch := findChannel(state, original.ID)
+	if ch == nil || primaryCategory(state, *ch) == nil {
+		return Source{}, false
+	}
+	now := time.Now()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	candidates := append([]Source(nil), ch.Sources...)
+	sort.SliceStable(candidates, func(i, j int) bool {
+		a, b := e.health[candidates[i].ID], e.health[candidates[j].ID]
+		// Prefer measured picture quality within the same configured priority.
+		pa, pb := state.Providers[candidates[i].Provider], state.Providers[candidates[j].Provider]
+		if pa != nil && pb != nil && pa.Priority != pb.Priority {
+			return pa.Priority > pb.Priority
+		}
+		score := func(v SourceHealth) float64 {
+			if v.Height == 0 {
+				return 0
+			}
+			return float64(v.Height) + min(v.FPS, 60)*3 + float64(min(v.Bitrate, 20_000_000))/1_000_000
+		}
+		return score(a) > score(b)
+	})
+	for _, source := range candidates {
+		provider := state.Providers[source.Provider]
+		if provider == nil || !provider.Enabled || tried[source.ID] || now.Before(e.health[source.ID].RetryAt) {
+			continue
+		}
+		limit := max(1, provider.MaxConnections)
+		if provider.AccountMax > 0 {
+			limit = min(limit, provider.AccountMax)
+		}
+		if e.inUse[source.Provider] >= limit {
+			continue
+		}
+		if _, err := webURL(source.URL); err != nil {
+			continue
+		}
+		e.inUse[source.Provider]++
+		return source, true
+	}
+	return Source{}, false
+}
+
+func (e *StreamEngine) relay(b *broadcast, source Source) (stalled bool) {
+	ctx, cancel := context.WithCancel(b.ctx)
+	defer cancel()
+	var expired atomic.Bool
+	timer := time.AfterFunc(e.stall, func() { expired.Store(true); cancel() })
+	defer timer.Stop()
+	defer func() { stalled = stalled || expired.Load() }()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, source.URL, nil)
+	if err != nil {
+		return
+	}
+	req.Header.Set("User-Agent", "ChanMesh/0.2")
+	start := time.Now()
+	resp, err := e.client.Do(req)
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return
+	}
+	var aligned bool
+	var sample, pending []byte
+	e.mu.Lock()
+	old := e.health[source.ID]
+	e.mu.Unlock()
+	collect := e.probe != "" && old.Height == 0
+	buf := make([]byte, tsPacket*128)
+	lastRate := start
+	var recent int64
+	started := false
+	for {
+		n, err := resp.Body.Read(buf)
+		if n > 0 {
+			pending = append(pending, buf[:n]...)
+			if !aligned {
+				for len(pending) >= 3*tsPacket {
+					if pending[0] == 0x47 && pending[tsPacket] == 0x47 && pending[tsPacket*2] == 0x47 {
+						aligned = true
+						break
+					}
+					pending = pending[1:]
+				}
+			}
+			if aligned && len(pending) >= tsPacket {
+				end := len(pending) - len(pending)%tsPacket
+				for i := 0; i < end; i += tsPacket {
+					if pending[i] != 0x47 {
+						end = i
+						aligned = false
+						break
+					}
+				}
+				if end > 0 {
+					if !started {
+						e.mu.Lock()
+						h := e.health[source.ID]
+						h.StartupMS = time.Since(start).Milliseconds()
+						e.health[source.ID] = h
+						e.mu.Unlock()
+						started = true
+					}
+					timer.Reset(e.stall)
+					b.publish(pending[:end], source.ID)
+					recent += int64(end)
+					if collect {
+						sample = append(sample, pending[:min(end, probeBytes-len(sample))]...)
+						if len(sample) >= probeBytes || time.Since(start) > 3*time.Second {
+							e.measure(source.ID, sample)
+							collect = false
+						}
+					}
+					if elapsed := time.Since(lastRate); elapsed >= 4*time.Second {
+						bitrate := int64(float64(recent*8) / elapsed.Seconds())
+						e.mu.Lock()
+						h := e.health[source.ID]
+						baseline := h.Bitrate
+						if baseline == 0 || bitrate > baseline/3 {
+							h.Bitrate = max(bitrate, (baseline*3+bitrate)/4)
+						}
+						if elapsed := time.Since(start); elapsed > 20*time.Second {
+							h.Failures = 0
+						}
+						e.health[source.ID] = h
+						e.mu.Unlock()
+						if baseline > 256_000 && bitrate < baseline/5 {
+							return true
+						}
+						lastRate = time.Now()
+						recent = 0
+					}
+					pending = append(pending[:0], pending[end:]...)
+				}
+			}
+		}
+		if err != nil {
+			if collect && len(sample) > 8*1024 {
+				e.measure(source.ID, sample)
+			}
+			return
+		}
+	}
+}
+
+func (e *StreamEngine) measure(id string, sample []byte) {
+	select {
+	case e.probeSlots <- struct{}{}:
+	default:
+		return
+	}
+	go func() {
+		defer func() { <-e.probeSlots }()
+		ctx, cancel := context.WithTimeout(e.root, 5*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, e.probe, "-v", "error", "-f", "mpegts", "-show_entries", "stream=codec_type,codec_name,width,height,avg_frame_rate", "-of", "json", "pipe:0")
+		cmd.Stdin = bytes.NewReader(sample)
+		raw, err := cmd.Output()
+		if err != nil {
+			return
+		}
+		var result struct {
+			Streams []struct {
+				Type          string `json:"codec_type"`
+				Codec         string `json:"codec_name"`
+				Width, Height int
+				FrameRate     string `json:"avg_frame_rate"`
+			}
+		}
+		if json.Unmarshal(raw, &result) != nil {
+			return
+		}
+		for _, stream := range result.Streams {
+			if stream.Type != "video" {
+				continue
+			}
+			n, d, _ := strings.Cut(stream.FrameRate, "/")
+			numerator, _ := strconv.ParseFloat(n, 64)
+			denominator, _ := strconv.ParseFloat(d, 64)
+			fps := 0.0
+			if denominator > 0 {
+				fps = numerator / denominator
+			}
+			e.mu.Lock()
+			h := e.health[id]
+			h.Width, h.Height, h.FPS, h.Codec = stream.Width, stream.Height, fps, stream.Codec
+			e.health[id] = h
+			e.mu.Unlock()
+			return
+		}
+	}()
+}
+
+func (e *StreamEngine) ServeChannel(w http.ResponseWriter, r *http.Request, c Channel) {
+	device := r.PathValue("user")
+	if device == "" {
+		device = r.URL.Query().Get("username")
+	}
+	if device == "" {
+		device, _, _ = r.BasicAuth()
+	}
+	wait, cancel := context.WithTimeout(r.Context(), e.startup)
+	defer cancel()
+	b, release, err := e.attach(wait, c, device)
+	if err != nil {
+		http.Error(w, "No upstream available", 503)
+		return
+	}
+	defer release()
+	packet, next, err := b.packet(wait, b.startAt())
+	if err != nil {
+		http.Error(w, "No upstream available", 503)
+		return
+	}
+	cancel()
+	w.Header().Set("Content-Type", "video/mp2t")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Accel-Buffering", "no")
+	controller := http.NewResponseController(w)
+	for {
+		_ = controller.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		if _, err = w.Write(packet); err != nil {
+			return
+		}
+		if err = controller.Flush(); err != nil {
+			return
+		}
+		packet, next, err = b.packet(r.Context(), next)
+		if err != nil {
+			return
+		}
+	}
+}
+
+func (e *StreamEngine) deviceCount(username string) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.devices[username]
+}
+
+func (e *StreamEngine) activity() map[string]any {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	providers := map[string]int{}
+	for id, n := range e.inUse {
+		providers[id] = n
+	}
+	channels := map[int]int{}
+	for id, b := range e.sessions {
+		channels[id] = b.viewers
+	}
+	health := map[string]SourceHealth{}
+	for id, value := range e.health {
+		health[id] = value
+	}
+	return map[string]any{"upstreams": providers, "viewers": channels, "quality": health}
+}

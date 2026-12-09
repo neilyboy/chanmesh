@@ -31,9 +31,13 @@ The data directory is private. The SQLite WAL database uses an encrypted payload
 
 ChanMesh makes serial, jittered metadata requests (default 60 ±10 minutes, minimum 30), uses upstream HTTP validators when available, backs off on repeated errors, and refreshes guides less frequently. The UI reports upstream errors; a metadata failure does not discard a previously ingested catalog. Alerts stay in ChanMesh unless you configure an optional ntfy topic URL in Settings. Dynamic categories stay for 24 hours after the last observation. Guide output is buffered in memory, compressed for gzip-capable clients, and updated on catalog changes and 15-minute intervals. Device exports require authentication. Player compatibility can differ; this initial implementation targets the Xtream **live** catalog and guide APIs, not VOD, series or catch-up.
 
-### Playback is deliberately disabled by default
+### Live playback
 
-This phase validates metadata, matching and the guide without opening media streams. The device stream handler has a tuner interface for the shared-upstream engine. For a test environment only, setting `CHANMESH_ALLOW_STREAM_REDIRECT=1` enables a direct redirect. **That redirect discloses provider URLs (which may include credentials) to the player and makes no guarantees about connection limits.** Do not use it for remote playback or multiple boxes. Connection sharing, enforcing provider budgets, automatic failover, HLS, and optional NVIDIA transcoding belong to the next phase. This container needs no GPU.
+Playback is enabled by default; set `CHANMESH_DISABLE_PLAYBACK=1` for metadata-only operation. ChanMesh opens an upstream only when a channel is requested. MPEG-TS viewers of the same channel share one upstream across devices, subject to the stricter of the configured provider limit and the provider-reported account maximum. Keep this limit below the account maximum if you also use the account outside ChanMesh. Provider URLs are not sent to players.
+
+ChanMesh probes quality from the live TS buffer when `ffprobe` is available. If a source drops or stalls, it is temporarily demoted and an eligible backup takes over on the same HTTP connection. The player may need a moment to recover if the streams use different timestamps or formats. The admin-only `/api/playback` endpoint shows live upstream counts and measured source health.
+
+With `ffmpeg` installed (included in the container), add `output=m3u8` to the M3U download URL for HLS remuxing, or use the `.m3u8` extension instead of `.ts` on an individual stream. HLS and TS share the same channel upstream. HLS remux requires a codec supported by the player. For an optional 720p H.264 NVENC profile, pass `?profile=nvenc` on an individual `.m3u8` URL, set `CHANMESH_ENABLE_NVENC=1`, and expose a compatible NVIDIA GPU and its video driver libraries to ChanMesh (with NVIDIA Container Toolkit for Docker). ChanMesh checks the encoder at startup and uses remuxing if it is unavailable. The standard Compose configuration does not require or reserve a GPU.
 
 ## Verify locally
 
@@ -43,4 +47,4 @@ npm --prefix web run build
 go test ./...
 ```
 
-`go run ./cmd/fake-provider` starts a fictional Xtream metadata API with username `fixture-user` and password `fixture-pass`, and never serves media. Run a second copy with `-variant alternate -listen 127.0.0.1:19093` to try schedule-based deduplication. These are fictional local inputs, not provider accounts. The optional private evaluation test accepts a local directory through `CHANMESH_PRIVATE_SAMPLE`; never store exported household data in this repository.
+`go run ./cmd/fake-provider` starts a fictional Xtream metadata API with username `fixture-user` and password `fixture-pass`, and never serves media. Run a second copy with `-variant alternate -listen 127.0.0.1:19093` to try schedule-based deduplication. The playback tests run their own local HTTP fake providers and use `ffmpeg` with `libx264` to generate MPEG-TS. The optional private evaluation test accepts a local directory through `CHANMESH_PRIVATE_SAMPLE`; never store exported household data in this repository.

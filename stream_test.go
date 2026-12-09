@@ -1,0 +1,259 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os/exec"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func generatedTS(t *testing.T) []byte {
+	t.Helper()
+	binary, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg is required for generated MPEG-TS fixtures")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, binary, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=160x96:rate=15", "-t", "12", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-threads", "1", "-preset", "ultrafast", "-g", "15", "-f", "mpegts", "pipe:1")
+	raw, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("generate TS: %v", err)
+	}
+	if len(raw) < tsPacket*40 || len(raw)%tsPacket != 0 {
+		t.Fatal("not enough aligned fixture data")
+	}
+	return raw
+}
+
+func mediaFixture(t *testing.T, raw []byte, marker byte, fail <-chan struct{}, stall bool) (*httptest.Server, *atomic.Int32, *atomic.Int32) {
+	t.Helper()
+	hits, active := new(atomic.Int32), new(atomic.Int32)
+	nullPacket := bytes.Repeat([]byte{marker}, tsPacket)
+	copy(nullPacket, []byte{0x47, 0x1f, 0xff, 0x10})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		active.Add(1)
+		defer active.Add(-1)
+		w.Header().Set("Content-Type", "video/mp2t")
+		tick := time.NewTicker(12 * time.Millisecond)
+		defer tick.Stop()
+		for offset := 0; ; {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-fail:
+				if stall {
+					<-r.Context().Done()
+				} else if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+					_ = conn.Close()
+				}
+				return
+			case <-tick.C:
+				if offset == 0 {
+					if _, err := w.Write(nullPacket); err != nil {
+						return
+					}
+				}
+				end := min(offset+tsPacket*16, len(raw))
+				if _, err := w.Write(raw[offset:end]); err != nil {
+					return
+				}
+				if err := http.NewResponseController(w).Flush(); err != nil {
+					return
+				}
+				offset = end
+				if offset == len(raw) {
+					offset = 0
+				}
+			}
+		}
+	}))
+	return srv, hits, active
+}
+
+func streamFixtureApp(ctx context.Context, primary, backup string) (*App, *StreamEngine) {
+	s := newState()
+	s.Providers["p"] = &Provider{ID: "p", Enabled: true, Priority: 20, MaxConnections: 8, AccountMax: 1}
+	s.Providers["q"] = &Provider{ID: "q", Enabled: true, MaxConnections: 1}
+	s.Categories["entertainment"] = &Category{Key: "entertainment", Name: "Entertainment"}
+	s.Channels = []Channel{
+		{ID: 1, Name: "Generated source", Categories: []string{"entertainment"}, Sources: []Source{{ID: "p:1", Provider: "p", URL: primary}, {ID: "q:1", Provider: "q", URL: backup}}},
+		{ID: 2, Name: "Budget test", Categories: []string{"entertainment"}, Sources: []Source{{ID: "p:2", Provider: "p", URL: primary}}},
+	}
+	for _, u := range []string{"one", "two", "three"} {
+		s.Devices[u] = sha256.Sum256([]byte("fixture-only"))
+	}
+	store := &Store{state: s}
+	engine := newStreamEngine(ctx, func() *State { return s })
+	engine.startup, engine.stall = 3*time.Second, 500*time.Millisecond
+	hls := newHLS(engine, false)
+	hls.idle = 3 * time.Second
+	return &App{store: store, tuner: engine, hls: hls}, engine
+}
+
+func TestSharedStreamBudgetAndFailover(t *testing.T) {
+	raw := generatedTS(t)
+	for _, scenario := range []struct {
+		name  string
+		stall bool
+	}{{"connection killed", false}, {"stalled", true}} {
+		t.Run(scenario.name, func(t *testing.T) { verifySharedFailover(t, raw, scenario.stall) })
+	}
+}
+
+func verifySharedFailover(t *testing.T, raw []byte, stall bool) {
+	t.Helper()
+	failure := make(chan struct{})
+	p, primaryHits, primaryActive := mediaFixture(t, raw, 0xf1, failure, stall)
+	q, backupHits, backupActive := mediaFixture(t, raw, 0xf2, nil, false)
+	defer p.Close()
+	defer q.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	app, engine := streamFixtureApp(ctx, p.URL, q.URL)
+	service := httptest.NewServer(app.handler())
+	defer service.Close()
+	client := service.Client()
+	get := func(path string) *http.Response {
+		t.Helper()
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, service.URL+path, nil)
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	var viewers []*http.Response
+	for _, u := range []string{"one", "two", "three"} {
+		viewer := get("/live/" + u + "/fixture-only/1.ts")
+		defer viewer.Body.Close()
+		if viewer.StatusCode != 200 {
+			t.Fatalf("viewer %s: %d", u, viewer.StatusCode)
+		}
+		viewers = append(viewers, viewer)
+	}
+	if primaryHits.Load() != 1 || primaryActive.Load() != 1 {
+		t.Fatalf("viewers did not share one upstream: hits=%d active=%d", primaryHits.Load(), primaryActive.Load())
+	}
+	if engine.deviceCount("one") != 1 {
+		t.Fatal("missing per-device activity")
+	}
+	limited := get("/live/two/fixture-only/2.ts")
+	if limited.StatusCode != 503 || primaryHits.Load() != 1 {
+		t.Fatalf("provider budget not applied globally: %d", limited.StatusCode)
+	}
+	limited.Body.Close()
+	for _, viewer := range viewers {
+		if _, err := io.ReadFull(viewer.Body, make([]byte, tsPacket*65)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	close(failure)
+	for _, viewer := range viewers {
+		packet := make([]byte, tsPacket)
+		for {
+			if _, err := io.ReadFull(viewer.Body, packet); err != nil {
+				t.Fatalf("client interrupted during failover: %v", err)
+			}
+			if packet[0] != 0x47 {
+				t.Fatal("lost packet alignment during failover")
+			}
+			if bytes.Equal(packet[1:5], []byte{0x1f, 0xff, 0x10, 0xf2}) {
+				break
+			}
+		}
+	}
+	if backupHits.Load() != 1 || backupActive.Load() != 1 {
+		t.Fatalf("failover did not share the backup: hits=%d active=%d", backupHits.Load(), backupActive.Load())
+	}
+	deadline := time.Now().Add(4 * time.Second)
+	for {
+		engine.mu.Lock()
+		demoted := engine.health["p:1"].RetryAt.After(time.Now())
+		health := engine.health["p:1"]
+		engine.mu.Unlock()
+		if demoted && (health.Stalls > 0) == stall && primaryActive.Load() == 0 && (engine.probe == "" || health.Width == 160) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("primary did not close, demote and measure as expected: active=%d quality=%+v", primaryActive.Load(), health)
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Log("3 device clients used 1 upstream, budget rejected a second channel, then all saw the same backup without reconnecting")
+	for _, viewer := range viewers {
+		viewer.Body.Close()
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for backupActive.Load() != 0 && time.Now().Before(deadline) {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if backupActive.Load() != 0 {
+		t.Fatal("backup not closed after the last viewer disconnected")
+	}
+}
+
+func TestHLSRemuxSharesActiveTSUpstream(t *testing.T) {
+	raw := generatedTS(t)
+	p, hits, _ := mediaFixture(t, raw, 0xaa, nil, false)
+	defer p.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
+	defer cancel()
+	app, _ := streamFixtureApp(ctx, p.URL, "")
+	service := httptest.NewServer(app.handler())
+	defer service.Close()
+	get := func(path string) *http.Response {
+		t.Helper()
+		req, _ := http.NewRequestWithContext(ctx, "GET", service.URL+path, nil)
+		res, err := service.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	ts := get("/live/one/fixture-only/1.ts")
+	defer ts.Body.Close()
+	if ts.StatusCode != 200 {
+		t.Fatal(ts.StatusCode)
+	}
+	hls := get("/live/two/fixture-only/1.m3u8")
+	defer hls.Body.Close()
+	if hls.StatusCode != 200 {
+		msg, _ := io.ReadAll(hls.Body)
+		t.Fatalf("manifest: %d %s", hls.StatusCode, msg)
+	}
+	read := bufio.NewScanner(hls.Body)
+	if !read.Scan() || read.Text() != "#EXTM3U" {
+		t.Fatal("invalid HLS")
+	}
+	found := ""
+	for read.Scan() {
+		if strings.HasPrefix(read.Text(), "segment-") {
+			found = read.Text()
+			break
+		}
+	}
+	if found == "" {
+		t.Fatal("missing segment URI")
+	}
+	res := get(fmt.Sprintf("/hls/two/fixture-only/1/copy/%s", found))
+	defer res.Body.Close()
+	packet := make([]byte, tsPacket)
+	if _, err := io.ReadFull(res.Body, packet); res.StatusCode != 200 || err != nil || packet[0] != 0x47 {
+		t.Fatalf("segment: status %d, err %v", res.StatusCode, err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("HLS opened a second upstream: %d", hits.Load())
+	}
+	t.Log("HLS manifest and TS segment were remuxed from the same upstream used by an active TS device")
+}
