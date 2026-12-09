@@ -133,14 +133,19 @@ var advertisedHour = regexp.MustCompile(`(?i)\b(\d{1,2})\s*(AM|PM)` + advertised
 
 func matchupClock(name string) []string {
 	parts := advertisedClock.FindStringSubmatch(name)
-	if parts == nil {
-		hour := advertisedHour.FindStringSubmatch(name)
-		if hour == nil {
-			return nil
-		}
-		return []string{hour[1], "00", hour[2], hour[3]}
+	var clock []string
+	if parts != nil {
+		clock = parts[1:]
+	} else if hour := advertisedHour.FindStringSubmatch(name); hour != nil {
+		clock = []string{hour[1], "00", hour[2], hour[3]}
+	} else {
+		return nil
 	}
-	return parts[1:]
+	switch strings.ToUpper(clock[3]) {
+	case "UTC", "GMT", "Z", "+0000", "+00:00", "-0000", "-00:00":
+		clock[3] = "UTC"
+	}
+	return clock
 }
 
 func matchupKickoff(name string) string {
