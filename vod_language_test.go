@@ -18,7 +18,7 @@ func TestVODLanguageReviewRules(t *testing.T) {
 	app, fixture, _ := vodPlaybackFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Query().Get("action") {
 		case "get_vod_categories":
-			_, _ = io.WriteString(w, `[{"category_id":1,"category_name":"Action"},{"category_id":2,"category_name":"[TEL] Drama"},{"category_id":3,"category_name":"Comedy","language":"de"}]`)
+			_, _ = io.WriteString(w, `[{"category_id":1,"category_name":"Action"},{"category_id":2,"category_name":"[TEL] Drama"},{"category_id":3,"category_name":"Comedy","language":"de"},{"category_id":4,"category_name":"Action"}]`)
 		case "get_vod_streams":
 			_, _ = io.WriteString(w, `[
 				{"stream_id":1,"category_id":1,"name":"Viral Prapancham"},
@@ -27,7 +27,8 @@ func TestVODLanguageReviewRules(t *testing.T) {
 				{"stream_id":4,"category_id":2,"name":"Translated Title"},
 				{"stream_id":5,"category_id":3,"name":"Another Translated Title"},
 				{"stream_id":6,"category_id":1,"name":"English Film","original_language":"en"},
-				{"stream_id":7,"category_id":1,"name":"A Generic Film"}
+				{"stream_id":7,"category_id":1,"name":"A Generic Film"},
+				{"stream_id":8,"category_id":4,"name":"Viral Prapancham 2"}
 			]`)
 		case "get_series_categories", "get_series":
 			_, _ = io.WriteString(w, "[]")
@@ -83,6 +84,15 @@ func TestVODLanguageReviewRules(t *testing.T) {
 	}
 	checkMovies("A Generic Film", "English Film")
 	items := getReviews()
+	if len(items) != 2 {
+		t.Fatalf("same-name provider categories need separate reviews: %+v", items)
+	}
+	other := items[0]
+	if other.Count == 2 {
+		other = items[1]
+	}
+	request("POST", "/api/rules", fmt.Sprintf(`{"ID":%q,"Decision":"drop"}`, other.ID), 200)
+	items = getReviews()
 	if len(items) != 1 || items[0].Group != "Movies · Action" || items[0].Count != 2 {
 		t.Fatalf("unexpected VOD review groups: %+v", items)
 	}

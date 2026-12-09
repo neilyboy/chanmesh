@@ -63,6 +63,7 @@ type vodCandidate struct {
 	legacyKey      string
 	source         vodSource
 	review         string
+	reviewCategory string
 }
 
 type vodLibrary struct {
@@ -274,7 +275,7 @@ func fetchVODCatalog(ctx context.Context, f *Fetcher, p *Provider, now time.Time
 			}
 			result = append(result, vodCandidate{
 				vodEntry: vodEntry{name: name, genre: genre, poster: poster, series: series, year: year, added: max(row.Added.number(), row.Modified.number())},
-				titleKey: base, tmdb: tmdbKey, legacyKey: legacy, source: vodSource{p.ID, string(id), vodExt(row.Extension), account}, review: review,
+				titleKey: base, tmdb: tmdbKey, legacyKey: legacy, source: vodSource{p.ID, string(id), vodExt(row.Extension), account}, review: review, reviewCategory: string(row.Category),
 			})
 		}
 	}
@@ -300,11 +301,18 @@ func (v *vodLibrary) rebuild(rules map[string]string) {
 		for i := range items {
 			item := &items[i]
 			if item.review != "" {
-				id := vodReviewPrefix + providerGroupID(key, item.review)
+				group := item.review
+				if item.reviewCategory != "" {
+					group = strings.SplitN(group, " · ", 2)[0] + "\x00" + item.reviewCategory
+				}
+				id := vodReviewPrefix + providerGroupID(key, group)
 				review := reviews[id]
 				review.ID, review.Provider, review.Group = id, key, item.review
 				if review.Count == 0 {
 					review.Reason = "Uncertain VOD language; example: " + item.name
+					if item.reviewCategory != "" {
+						review.Reason += " (category ID " + item.reviewCategory + ")"
+					}
 				}
 				review.Count++
 				reviews[id] = review
