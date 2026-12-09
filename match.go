@@ -125,23 +125,53 @@ func eventKey(p Programme) string {
 	return "event:" + p.Start.UTC().Format("2006-01-02T15:04") + ":" + eventTitleKey(p.Title)
 }
 
-var advertisedClock = regexp.MustCompile(`(?i)\b(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?\b`)
-var advertisedHour = regexp.MustCompile(`(?i)\b(\d{1,2})\s*(AM|PM)\b`)
+const advertisedZone = `\s*(Z|[+-]\d{2}:?\d{2}|UTC|GMT|[ECMP][SD]?T|BST)?\b`
 
-func matchupKickoff(name string) string {
+var advertisedClock = regexp.MustCompile(`(?i)\b(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?` + advertisedZone)
+var advertisedHour = regexp.MustCompile(`(?i)\b(\d{1,2})\s*(AM|PM)` + advertisedZone)
+
+func matchupClock(name string) []string {
 	parts := advertisedClock.FindStringSubmatch(name)
 	if parts == nil {
 		hour := advertisedHour.FindStringSubmatch(name)
 		if hour == nil {
-			return ""
+			return nil
 		}
-		parts = []string{hour[0], hour[1], "00", hour[2]}
+		return []string{hour[1], "00", hour[2], hour[3]}
 	}
-	at, err := eventTime("2000-01-01", append(parts[1:], ""))
+	return parts[1:]
+}
+
+func matchupKickoff(name string) string {
+	clock := matchupClock(name)
+	if clock == nil {
+		return ""
+	}
+	at, err := eventTime("2000-01-01", []string{clock[0], clock[1], clock[2], ""})
 	if err != nil {
 		return ""
 	}
 	return at.Format("15:04")
+}
+
+func matchesKickoff(clock []string, localClock string, start time.Time) bool {
+	if localClock == "" {
+		return true
+	}
+	if len(clock) == 0 || clock[3] == "" {
+		return start.Format("15:04") == localClock
+	}
+	zone := strings.ToUpper(clock[3])
+	switch zone {
+	case "ET", "CT", "MT", "PT":
+		loc, err := time.LoadLocation(map[string]string{
+			"ET": "America/New_York", "CT": "America/Chicago", "MT": "America/Denver", "PT": "America/Los_Angeles",
+		}[zone])
+		return err == nil && start.In(loc).Format("15:04") == localClock
+	default:
+		at, err := eventTime(start.Format("2006-01-02"), clock)
+		return err == nil && at.UTC().Format("15:04") == start.UTC().Format("15:04")
+	}
 }
 
 func untimedMatchupKey(title, clock string) string {

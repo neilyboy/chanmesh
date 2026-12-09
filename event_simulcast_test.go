@@ -47,3 +47,26 @@ func TestUntimedSimulcastDoesNotBridgeTwoTimedGames(t *testing.T) {
 		}
 	}
 }
+
+func TestUntimedSimulcastChecksXMLTVKickoff(t *testing.T) {
+	start := time.Date(2026, 6, 2, 22, 0, 0, 0, time.UTC)
+	s := newState()
+	s.Providers["a"] = &Provider{ID: "a", Enabled: true,
+		Streams: []Source{{ID: "a1", Provider: "a", Group: "US Events", Name: "Feed 1", TVG: "slot"}},
+		Guide:   map[string][]Programme{"slot": {{Start: start, Stop: start.Add(time.Hour), Title: "Hawks vs Owls"}}},
+	}
+	for _, tc := range []struct {
+		clock string
+		want  int
+	}{{"6 PM ET", 1}, {"8 PM ET", 2}, {"22:00 UTC", 1}} {
+		t.Run(tc.clock, func(t *testing.T) {
+			s.Providers["b"] = &Provider{ID: "b", Enabled: true, Streams: []Source{
+				{ID: "b1", Provider: "b", Group: "US Events", Name: "Owls vs Hawks @ " + tc.clock},
+			}}
+			rebuild(s, start)
+			if out := newLineup(s, nil, start).channels(); len(out) != tc.want {
+				t.Fatalf("got %d channels, want %d", len(out), tc.want)
+			}
+		})
+	}
+}

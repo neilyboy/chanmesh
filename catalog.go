@@ -499,12 +499,13 @@ func rebuild(s *State, now time.Time) {
 		if clock == base {
 			clock = ""
 		}
+		advertised := matchupClock(c.source.Name)
 		key := ""
 		for _, timed := range timedMatchups[base+c.variant] {
 			if timed.source.Provider == c.source.Provider {
 				continue
 			}
-			if advertised := matchupKickoff(timed.source.Name); clock != "" && advertised != "" && clock != advertised {
+			if !matchesKickoff(advertised, clock, timed.event.Start) {
 				continue
 			}
 			event := eventKey(timed.event)
