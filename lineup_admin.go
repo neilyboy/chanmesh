@@ -276,7 +276,7 @@ func applyHiddenSourceAction(s *State, id, action, category string, target int) 
 		return saveLineupRule(s, rule)
 	case "merge":
 		ch := findChannel(s, target)
-		if ch == nil || ch.Event != nil || ch.IdleSlot != nil || taxonomy(*found, s.Settings)[0].key == "events" ||
+		if ch == nil || ch.Event != nil || ch.UntimedMatchup != "" || ch.IdleSlot != nil || taxonomy(*found, s.Settings)[0].key == "events" ||
 			eventSlotSource(*found, serviceForSlot(*found)) || emptyEvent.MatchString(found.Name) {
 			return errors.New("choose a regular channel; use Channels for events and idle slots")
 		}
