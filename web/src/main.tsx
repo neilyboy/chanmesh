@@ -29,9 +29,13 @@ const stamp = (date:string) => date.startsWith('0001') ? 'Not yet' : new Date(da
 const nameOf = (c:Category) => c.Override || c.Name
 const recently = (date:string) => Date.now() - new Date(date).getTime() < 86400000
 
+class RequestError extends Error {
+  constructor(message:string, readonly status:number) {super(message)}
+}
+
 async function request<T>(path:string, method='GET', body:unknown={}) {
   const res = await fetch('/api/'+path, method==='GET' ? undefined : {method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
-  if (!res.ok) throw new Error((await res.json().catch(()=>({}))).error || 'Request failed')
+  if (!res.ok) throw new RequestError((await res.json().catch(()=>({}))).error || 'Request failed',res.status)
   return await res.json() as T
 }
 
@@ -98,7 +102,10 @@ function App() {
           {section==='dashboard'&&<Dashboard data={data} go={go}/>}
           {section==='providers'&&<Providers data={data} run={run}/>}
           {section==='channels'&&<Channels key="channels" data={data} run={run} fail={setProblem}/>}
-          {section==='review'&&<Reviews data={data} run={run} fail={setProblem}/>}
+          {section==='review'&&<Reviews data={data} run={run} fail={setProblem} refresh={saved=>{
+            if(saved)setNotice('Changes saved')
+            return reload()
+          }}/>}
           {section==='categories'&&<Categories data={data} run={run}/>}
           {section==='locals'&&<><ConfigForm data={data} run={run} locals/><Channels key="locals" data={data} run={run} fail={setProblem} locals/></>}
           {section==='devices'&&<Devices data={data} run={run}/>}
@@ -231,20 +238,44 @@ function Channels({data,run,fail,locals}:{data:State;run:Run;fail:(s:string)=>vo
   </>
 }
 
-function Reviews({data,run,fail}:{data:State;run:Run;fail:(s:string)=>void}) {
+function Reviews({data,run,fail,refresh}:{data:State;run:Run;fail:(s:string)=>void;refresh:(saved:boolean)=>Promise<void>}) {
   const [q,query]=useState('')
   const [page,setPage]=useState(0)
   const [results,setResults]=useState(arrayPage<Review>)
+  const [pending,setPending]=useState(false)
+  const [revision,invalidate]=useState(0)
   useEffect(()=>{
     let current=true
-    const timer=setTimeout(()=>request<Page<Review>>('review?'+new URLSearchParams({q,offset:String(page*50)})).then(res=>{if(current)setResults(res)}).catch(e=>{if(current)fail(e.message)}),120)
+    const timer=setTimeout(()=>request<Page<Review>>('review?'+new URLSearchParams({q,offset:String(page*50)})).then(res=>{
+      if(!current)return
+      const lastPage=Math.max(0,Math.ceil(res.total/50)-1)
+      if(page>lastPage)setPage(lastPage)
+      else setResults(res)
+    }).catch(e=>{if(current)fail(e.message)}),120)
     return()=>{current=false;clearTimeout(timer)}
-  },[q,page,data])
+  },[q,page,data,revision])
+  const decide=async(id:string,decision:'keep'|'drop')=>{
+    fail('')
+    setPending(true)
+    try {
+      let saved=true
+      try {await request('rules','POST',{ID:id,Decision:decision})}
+      catch(e) {
+        if(!(e instanceof RequestError) || e.status!==404)throw e
+        saved=false
+      }
+      setResults(current=>current.items.some(item=>item.ID===id)
+        ? {items:current.items.filter(item=>item.ID!==id),total:current.total-1} : current)
+      invalidate(current=>current+1)
+      await refresh(saved)
+    } catch(e) {fail((e as Error).message)}
+    finally {setPending(false)}
+  }
   return <>
     <Heading title="Review queue" detail="Resolve ambiguous provider categories with one decision per group."/>
     <Card title="Pending decisions" caption="Rules apply only to this group on this provider, including future additions.">
       <div className="toolbar"><label className="search"><Search size={16}/><input placeholder="Search providers or groups" value={q} onChange={e=>{query(e.target.value);setPage(0)}}/></label></div>
-      {results.items.length?results.items.map(item=><div className="line" key={item.ID}><div className="grow"><b>{item.Group||'Ungrouped'}</b><small>{data.providers.find(p=>p.ID===item.Provider)?.Name} · {fmt.format(item.Count)} sources · {item.Reason}</small><small>{fmt.format(item.English)} English cues · {fmt.format(item.NonEnglish)} non-English cues</small></div><button className="ghost" onClick={()=>void run('rules','POST',{ID:item.ID,Decision:'keep'})}>Keep group</button><button className="ghost danger" onClick={()=>void run('rules','POST',{ID:item.ID,Decision:'drop'})}>Hide group</button></div>):<Empty icon={CircleCheck} title="Nothing to review">Groups with unclear language clues appear here.</Empty>}
+      {results.items.length?results.items.map(item=><div className="line" key={item.ID}><div className="grow"><b>{item.Group||'Ungrouped'}</b><small>{data.providers.find(p=>p.ID===item.Provider)?.Name} · {fmt.format(item.Count)} sources · {item.Reason}</small><small>{fmt.format(item.English)} English cues · {fmt.format(item.NonEnglish)} non-English cues</small></div><button className="ghost" disabled={pending} onClick={()=>void decide(item.ID,'keep')}>Keep group</button><button className="ghost danger" disabled={pending} onClick={()=>void decide(item.ID,'drop')}>Hide group</button></div>):<Empty icon={CircleCheck} title="Nothing to review">Groups with unclear language clues appear here.</Empty>}
       <Pager page={page} setPage={setPage} total={results.total}/>
     </Card>
     <Card title="Saved rules">

@@ -373,6 +373,30 @@ func TestProviderToDevice(t *testing.T) {
 	if len(loaded.Channels) != 3 || loaded.Channels[0].ID != first.ID {
 		t.Fatal("persisted lineup did not reopen")
 	}
+
+	for i, decision := range []string{"keep", "drop"} {
+		w := request("GET", "/api/review", "", "", "", true)
+		var queue struct {
+			Total int
+			Items []Review
+		}
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &queue) != nil || queue.Total != 2-i || len(queue.Items) != queue.Total {
+			t.Fatalf("unexpected review queue: %d %s", w.Code, w.Body)
+		}
+		id := queue.Items[0].ID
+		body := fmt.Sprintf(`{"ID":%q,"Decision":%q}`, id, decision)
+		if w := request("POST", "/api/rules", body, "", "", true); w.Code != 200 {
+			t.Fatalf("resolve review: %d %s", w.Code, w.Body)
+		}
+		body = fmt.Sprintf(`{"ID":%q,"Decision":%q}`, id, []string{"drop", "keep"}[i])
+		if w := request("POST", "/api/rules", body, "", "", true); w.Code != 404 {
+			t.Fatalf("stale review decision: %d %s", w.Code, w.Body)
+		}
+		state, _ = store.snapshot()
+		if state.Rules[id] != decision || len(state.Reviews) != 1-i {
+			t.Fatalf("stale decision changed the saved rule or queue for %q", id)
+		}
+	}
 }
 
 func TestPublicGuideDialRejectsPrivateDNSAnswersAndPinsPublicIP(t *testing.T) {

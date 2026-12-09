@@ -18,6 +18,8 @@ type providerForm struct {
 	MaxConnections, Priority, RefreshMinutes int
 }
 
+var errReviewNotFound = errors.New("review group is no longer pending")
+
 type providerView struct {
 	AccountStatus                                                                        string
 	AccountTrial                                                                         bool
@@ -181,7 +183,7 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 				s.RuleLabels[item.ID] = s.Providers[item.Provider].Name + " · " + item.Group
 				return nil
 			}
-			return errors.New("review item no longer exists")
+			return errReviewNotFound
 		})
 	case r.Method == "DELETE" && r.URL.Path == "/api/rules":
 		err = refresh(func(s *State) error {
@@ -363,7 +365,11 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		textJSON(w, 400, map[string]string{"error": err.Error()})
+		status := http.StatusBadRequest
+		if errors.Is(err, errReviewNotFound) {
+			status = http.StatusNotFound
+		}
+		textJSON(w, status, map[string]string{"error": err.Error()})
 		return
 	}
 	textJSON(w, 200, result)
