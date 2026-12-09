@@ -421,30 +421,6 @@ func findChannel(s *State, id int) *Channel {
 	return &s.Channels[i]
 }
 
-func (a *App) logo(w http.ResponseWriter, r *http.Request) {
-	s, _ := a.store.snapshot()
-	user, _, ok := deviceAuth(s, r)
-	if !ok {
-		http.Error(w, "Invalid device credentials", 401)
-		return
-	}
-	id, _ := strconv.Atoi(r.PathValue("id"))
-	c := findChannel(s, id)
-	if c == nil || newLineup(s, s.DeviceProfiles[user], time.Now()).category(*c) == nil {
-		http.NotFound(w, r)
-		return
-	}
-	var initials strings.Builder
-	for _, part := range words.FindAllString(c.Name, 3) {
-		for _, letter := range strings.ToUpper(part) {
-			initials.WriteRune(letter)
-			break
-		}
-	}
-	svg := fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 84"><rect width="128" height="84" rx="15" fill="#163326"/><text x="64" y="53" text-anchor="middle" fill="#9cf5c4" font-family="sans-serif" font-weight="700" font-size="32">%s</text></svg>`, initials.String())
-	servePayload(w, r, "image/svg+xml", "", []byte(svg))
-}
-
 type Tuner interface {
 	ServeChannel(http.ResponseWriter, *http.Request, Channel)
 }

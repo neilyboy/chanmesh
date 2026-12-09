@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -31,6 +32,8 @@ type App struct {
 	tuner     Tuner
 	hls       *HLS
 	vod       *vodLibrary
+	logoOnce  sync.Once
+	logoCache *vodImages
 }
 
 func main() {

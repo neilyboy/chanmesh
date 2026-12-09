@@ -42,6 +42,7 @@ type Provider struct {
 	GuideError       string
 	Streams          []Source
 	Guide            map[string][]Programme
+	GuideLogos       map[string]string
 }
 
 type Source struct {

@@ -181,35 +181,15 @@ func (a *App) vodImage(w http.ResponseWriter, r *http.Request) {
 	if raw == "" {
 		raw = v.details[id]
 	}
-	entry := v.cache[id]
 	v.mu.Unlock()
 	if raw == "" {
 		http.NotFound(w, r)
 		return
 	}
-	if !time.Now().Before(entry.expiry) {
-		select {
-		case v.slots <- struct{}{}:
-			defer func() { <-v.slots }()
-		default:
-			http.Error(w, "Artwork busy", http.StatusServiceUnavailable)
-			return
-		}
-		entry = v.fetch(r.Context(), raw)
-		if r.Context().Err() == nil {
-			v.mu.Lock()
-			if len(v.cache) >= 64 {
-				var oldest string
-				for key, value := range v.cache {
-					if oldest == "" || value.expiry.Before(v.cache[oldest].expiry) {
-						oldest = key
-					}
-				}
-				delete(v.cache, oldest)
-			}
-			v.cache[id] = entry
-			v.mu.Unlock()
-		}
+	entry, ok := v.cached(r.Context(), id, raw)
+	if !ok {
+		http.Error(w, "Artwork busy", http.StatusServiceUnavailable)
+		return
 	}
 	if entry.mime == "" {
 		http.NotFound(w, r)
@@ -217,4 +197,35 @@ func (a *App) vodImage(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Security-Policy", "sandbox")
 	servePayload(w, r, entry.mime, "", entry.body)
+}
+
+func (v *vodImages) cached(ctx context.Context, id, raw string) (vodImageEntry, bool) {
+	v.mu.Lock()
+	entry := v.cache[id]
+	v.mu.Unlock()
+	if time.Now().Before(entry.expiry) {
+		return entry, true
+	}
+	select {
+	case v.slots <- struct{}{}:
+		defer func() { <-v.slots }()
+	default:
+		return vodImageEntry{}, false
+	}
+	entry = v.fetch(ctx, raw)
+	if ctx.Err() == nil {
+		v.mu.Lock()
+		if len(v.cache) >= 64 {
+			var oldest string
+			for key, value := range v.cache {
+				if oldest == "" || value.expiry.Before(v.cache[oldest].expiry) {
+					oldest = key
+				}
+			}
+			delete(v.cache, oldest)
+		}
+		v.cache[id] = entry
+		v.mu.Unlock()
+	}
+	return entry, true
 }

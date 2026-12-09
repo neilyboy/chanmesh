@@ -328,7 +328,7 @@ func xmlTime(value string) time.Time {
 	return time.Time{}
 }
 
-func parseXMLTV(raw io.Reader, wanted map[string]bool, now time.Time) (map[string][]Programme, error) {
+func parseXMLTV(raw io.Reader, wanted map[string]bool, now time.Time, logos map[string]string) (map[string][]Programme, error) {
 	d := xml.NewDecoder(raw)
 	d.CharsetReader = func(charset string, r io.Reader) (io.Reader, error) {
 		switch strings.ToLower(charset) {
@@ -358,6 +358,27 @@ func parseXMLTV(raw io.Reader, wanted map[string]bool, now time.Time) (map[strin
 				return nil, errors.New("expected XMLTV document")
 			}
 			root = true
+			continue
+		}
+		if element.Name.Local == "channel" {
+			var channel struct {
+				ID    string `xml:"id,attr"`
+				Icons []struct {
+					Src string `xml:"src,attr"`
+				} `xml:"icon"`
+			}
+			if d.DecodeElement(&channel, &element) != nil {
+				return nil, errors.New("invalid XMLTV channel")
+			}
+			key := strings.ToLower(strings.TrimSpace(channel.ID))
+			if wanted[key] && logos[key] == "" {
+				for _, icon := range channel.Icons {
+					if src := strings.TrimSpace(icon.Src); src != "" {
+						logos[key] = src
+						break
+					}
+				}
+			}
 			continue
 		}
 		if element.Name.Local != "programme" {
@@ -561,7 +582,7 @@ func (f *Fetcher) getGuide(ctx context.Context, raw string, p *Provider, wanted 
 		return errors.New("invalid guide URL")
 	}
 	req.Header.Set("User-Agent", "ChanMesh/0.1")
-	if key == prior.key && p.Guide != nil {
+	if key == prior.key && p.Guide != nil && p.GuideLogos != nil {
 		if prior.etag != "" {
 			req.Header.Set("If-None-Match", prior.etag)
 		}
@@ -679,14 +700,26 @@ func (f *Fetcher) getGuide(ctx context.Context, raw string, p *Provider, wanted 
 		reader = z
 	}
 	limit := &io.LimitedReader{R: reader, N: 512 << 20}
-	guide, err := parseXMLTV(limit, wanted, now)
+	logos := map[string]string{}
+	guide, err := parseXMLTV(limit, wanted, now, logos)
 	if limit.N == 0 {
 		return errors.New("guide exceeds decompressed size limit")
 	}
 	if err != nil {
 		return err
 	}
-	p.Guide = guide
+	logoBase := req.URL
+	if resp.Request != nil {
+		logoBase = resp.Request.URL
+	}
+	for id, icon := range logos {
+		if u, err := logoBase.Parse(icon); err == nil && validArtworkDestination(u) {
+			logos[id] = u.String()
+		} else {
+			delete(logos, id)
+		}
+	}
+	p.Guide, p.GuideLogos = guide, logos
 	f.guides[p.ID] = guideValidator{key: key, etag: resp.Header.Get("ETag"), modified: resp.Header.Get("Last-Modified")}
 	return nil
 }
@@ -716,7 +749,7 @@ func (f *Fetcher) ingest(ctx context.Context, p *Provider, now time.Time) error 
 	sort.SliceStable(streams, func(i, j int) bool { return streams[i].ID < streams[j].ID })
 	p.Streams = streams
 	if epg == "" {
-		p.Guide = nil
+		p.Guide, p.GuideLogos = nil, nil
 		p.GuideError = ""
 		return nil
 	}
@@ -735,7 +768,7 @@ func (f *Fetcher) ingest(ctx context.Context, p *Provider, now time.Time) error 
 		}
 	}
 	if len(wanted) == 0 {
-		p.Guide = nil
+		p.Guide, p.GuideLogos = nil, nil
 		return nil
 	}
 	err = f.getGuide(ctx, epg, p, wanted, now)

@@ -436,7 +436,7 @@ func updateProvider(previous *Provider, id string, form providerForm) (*Provider
 			p.AccountStatus, p.AccountTrial, p.Expiry, p.Active, p.AccountMax = "", false, 0, 0, 0
 		}
 		p.LastGuideAttempt = time.Time{}
-		p.Guide, p.Streams = nil, nil
+		p.Guide, p.GuideLogos, p.Streams = nil, nil, nil
 		p.Error, p.GuideError = "", ""
 		p.Next = maxTime(time.Now(), p.LastAttempt.Add(30*time.Minute))
 	} else if previous != nil && p.RefreshMinutes != previous.RefreshMinutes && p.Failures == 0 {
