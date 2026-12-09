@@ -201,7 +201,7 @@ func namedEvent(name string, now time.Time) Programme {
 	return Programme{}
 }
 
-func scheduledEvent(source Source, guide []Programme, now time.Time) (Programme, []Programme, bool) {
+func scheduledEvent(source Source, guide []Programme, now time.Time) (Programme, []Programme, bool, bool) {
 	named := namedEvent(source.Name, now)
 	var schedule []Programme
 	var idleUntil time.Time
@@ -225,7 +225,7 @@ func scheduledEvent(source Source, guide []Programme, now time.Time) (Programme,
 		}
 		if !named.Start.IsZero() {
 			if eventKey(p) == eventKey(named) {
-				return p, nil, true
+				return p, nil, true, false
 			}
 			if p.Start.After(named.Start) && eventTitleKey(p.Title) == eventTitleKey(named.Title) {
 				matching = append(matching, p)
@@ -242,11 +242,11 @@ func scheduledEvent(source Source, guide []Programme, now time.Time) (Programme,
 			}
 		}
 		if !delayed.Start.IsZero() {
-			return delayed, nil, true
+			return delayed, nil, true, false
 		}
-		return Programme{}, schedule, false
+		return Programme{}, schedule, false, false
 	}
-	return named, schedule, cutoff
+	return named, schedule, cutoff, cutoff
 }
 
 func idleEventNow(guide []Programme, now time.Time) bool {

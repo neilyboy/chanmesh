@@ -222,7 +222,7 @@ func TestPPVLabelDoesNotPreventMatchingItsGuide(t *testing.T) {
 	start := time.Date(2026, 6, 2, 14, 0, 0, 0, time.UTC)
 	stop := start.Add(5 * time.Hour)
 	source := Source{Name: "PPV: Fictional Awards (2026-06-02 14:00 UTC)"}
-	event, _, fromGuide := scheduledEvent(source, []Programme{{Title: "Fictional Awards", Start: start, Stop: stop}}, start)
+	event, _, fromGuide, _ := scheduledEvent(source, []Programme{{Title: "Fictional Awards", Start: start, Stop: stop}}, start)
 	if !fromGuide || event.Title != "Fictional Awards" || !event.Stop.Equal(stop) {
 		t.Fatalf("generic PPV label prevented authoritative timing: %+v", event)
 	}
@@ -332,7 +332,7 @@ func TestUpcomingNamedEventAfterIdleGuideWindow(t *testing.T) {
 func TestNamedEventDelayedPastOffAirAtKickoff(t *testing.T) {
 	start := time.Date(2026, 1, 1, 13, 0, 0, 0, time.UTC)
 	delayed := start.Add(37 * time.Minute)
-	got, _, fromGuide := scheduledEvent(Source{Name: "Fight Night 2026-01-01 13:00 UTC"}, []Programme{
+	got, _, fromGuide, _ := scheduledEvent(Source{Name: "Fight Night 2026-01-01 13:00 UTC"}, []Programme{
 		{Start: start, Stop: delayed, Title: "Off Air"},
 		{Start: delayed, Stop: delayed.Add(time.Minute), Title: "Other Event"},
 		{Start: delayed.Add(time.Minute), Stop: delayed.Add(time.Hour), Title: "Fight Night"},

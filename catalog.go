@@ -230,6 +230,7 @@ func guideKeys(guide []Programme, now time.Time) []string {
 
 type candidate struct {
 	eventFromGuide         bool
+	eventLocalCutoff       bool
 	event                  Programme
 	numbered               bool
 	source                 Source
@@ -276,6 +277,7 @@ func region(s Source) string {
 }
 
 func rebuild(s *State, now time.Time) {
+	legacyCutoffs := s.CatalogVersion == 11
 	s.CatalogVersion = catalogVersion
 	previousGuideEvents := map[string]Programme{}
 	previousGuideWindows := map[string]EventWindow{}
@@ -286,11 +288,11 @@ func rebuild(s *State, now time.Time) {
 		for id, window := range c.EventWindows {
 			if window.FromGuide {
 				key := eventKey(window.Programme)
-				if old := previousGuideEvents[key]; window.Stop.After(old.Stop) {
-					previousGuideEvents[key] = window.Programme
-				}
 				if !window.Inferred {
 					previousGuideWindows[id] = window
+					if old := previousGuideEvents[key]; !legacyCutoffs && !window.LocalCutoff && window.Stop.After(old.Stop) {
+						previousGuideEvents[key] = window.Programme
+					}
 				}
 			}
 		}
@@ -339,8 +341,9 @@ func rebuild(s *State, now time.Time) {
 				c.variant = "247:" + c.variant
 			}
 			if isEventSource {
-				event, schedule, fromGuide := scheduledEvent(source, guide, now)
+				event, schedule, fromGuide, localCutoff := scheduledEvent(source, guide, now)
 				c.event, c.eventFromGuide = event, fromGuide
+				c.eventLocalCutoff = localCutoff
 				c.numbered = event.Start.IsZero() && len(schedule) == 0 && numberedEvent.MatchString(strings.TrimSpace(source.Name)) && !matchup.MatchString(source.Name)
 				c.callsign, c.geo, c.variant = "", "", ""
 				if adultSource(source) {
@@ -560,9 +563,9 @@ func rebuild(s *State, now time.Time) {
 		}
 		channel := Channel{ID: id, Name: name}
 		guideEvents := map[string]Programme{}
-		var earliestStart time.Time
+		var earliestStart, latestStop time.Time
 		for _, c := range members {
-			if c.eventFromGuide {
+			if c.eventFromGuide && !c.eventLocalCutoff {
 				key := eventKey(c.event)
 				if old := guideEvents[key]; c.event.Stop.After(old.Stop) {
 					guideEvents[key] = c.event
@@ -582,7 +585,7 @@ func rebuild(s *State, now time.Time) {
 			channel.NumberedSlot = channel.NumberedSlot || c.numbered
 			if !c.event.Start.IsZero() {
 				key := eventKey(c.event)
-				window := EventWindow{Programme: c.event, FromGuide: c.eventFromGuide}
+				window := EventWindow{Programme: c.event, FromGuide: c.eventFromGuide, LocalCutoff: c.eventLocalCutoff}
 				if !window.FromGuide {
 					if previous, ok := previousGuideWindows[c.source.ID]; ok && eventKey(previous.Programme) == key {
 						window = previous
@@ -595,6 +598,9 @@ func rebuild(s *State, now time.Time) {
 				if earliestStart.IsZero() || window.Start.Before(earliestStart) {
 					earliestStart = window.Start
 				}
+				if window.Stop.After(latestStop) {
+					latestStop = window.Stop
+				}
 				if channel.EventWindows == nil {
 					channel.EventWindows = make(map[string]EventWindow)
 				}
@@ -603,8 +609,6 @@ func rebuild(s *State, now time.Time) {
 					event := window.Programme
 					channel.Event = &event
 					channel.EventFromGuide = window.FromGuide
-				} else if window.FromGuide == channel.EventFromGuide && window.Stop.After(channel.Event.Stop) {
-					channel.Event.Stop = window.Stop
 				}
 			}
 			coverage := 0
@@ -637,6 +641,7 @@ func rebuild(s *State, now time.Time) {
 		}
 		if channel.Event != nil {
 			channel.Event.Start = earliestStart
+			channel.Event.Stop = latestStop
 			channel.Name = channel.Event.Title
 			channel.Guide = []Programme{*channel.Event}
 		}

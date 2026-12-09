@@ -56,8 +56,9 @@ type Programme struct {
 
 type EventWindow struct {
 	Programme
-	FromGuide bool
-	Inferred  bool
+	FromGuide   bool
+	Inferred    bool
+	LocalCutoff bool
 }
 
 func (w EventWindow) covers(now time.Time) bool {
