@@ -129,3 +129,30 @@ func TestIdleSlotsExportAndDeviceOptOut(t *testing.T) {
 		t.Fatalf("renamed slot did not move into Events: %s", m3u)
 	}
 }
+
+func TestSyntheticIdleSlotHonorsMergeAndSplitAssignments(t *testing.T) {
+	start := time.Date(2026, 6, 2, 12, 0, 0, 0, time.UTC)
+	s := newState()
+	s.Providers["a"] = &Provider{ID: "a", Enabled: true, Streams: []Source{
+		{ID: "a4", Provider: "a", Group: "US NFHS", Name: "NFHS 4: Hawks vs Owls (2026-06-02 12:00 UTC)"},
+		{ID: "a5", Provider: "a", Group: "US NFHS", Name: "NFHS 5: Jays vs Eagles (2026-06-02 12:00 UTC)"},
+	}}
+	rebuild(s, start)
+	target := s.Identities["source:a4:idle"]
+	active := s.Identities["source:a4"]
+	s.Forced["a4:idle"], s.Forced["a5:idle"] = target, target
+	rebuild(s, start)
+	if ch := findChannel(s, target); ch == nil || ch.IdleSlot == nil || len(ch.Sources) != 2 {
+		t.Fatal("synthetic idle merge assignment was ignored")
+	}
+	split := s.NextChannel
+	s.NextChannel++
+	s.Forced["a5:idle"] = split
+	rebuild(s, start)
+	if ch := findChannel(s, split); ch == nil || ch.IdleSlot == nil || len(ch.Sources) != 1 || ch.Sources[0].ID != "a5:idle" {
+		t.Fatal("synthetic idle split assignment was ignored")
+	}
+	if ch := findChannel(s, active); ch == nil || ch.Event == nil || len(ch.Sources) != 1 || ch.Sources[0].ID != "a4" {
+		t.Fatal("idle assignments changed the scheduled event")
+	}
+}

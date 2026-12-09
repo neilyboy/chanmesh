@@ -254,7 +254,7 @@ func (c candidate) withForcedAlias() candidate {
 	return c
 }
 
-func (c candidate) idleSlot(service *eventService, synthetic bool) candidate {
+func (c candidate) idleSlot(service *eventService, synthetic bool, forced map[string]int) candidate {
 	c.idleSource = c.source.ID
 	var key string
 	c.idleFamily, c.idleNumber, key = idleSlotInfo(c.source, service)
@@ -264,7 +264,7 @@ func (c candidate) idleSlot(service *eventService, synthetic bool) candidate {
 	c.geo = region(c.source)
 	if synthetic {
 		c.source.ID += ":idle"
-		c.forced = 0
+		c.forced = forced[c.source.ID]
 	}
 	if key != "" {
 		c.aliases = append(c.aliases, key)
@@ -373,7 +373,7 @@ func rebuild(s *State, now time.Time) {
 					c.variant = "adult:"
 				}
 				if explicitIdle {
-					list = append(list, c.idleSlot(service, false))
+					list = append(list, c.idleSlot(service, false, s.Forced))
 					continue
 				}
 				event, schedule, fromGuide, localCutoff := scheduledEvent(source, guide, now)
@@ -413,12 +413,12 @@ func rebuild(s *State, now time.Time) {
 						eventCandidate.aliases = []string{key}
 						list = append(list, eventCandidate.withForcedAlias())
 					}
-					list = append(list, idle.idleSlot(service, false))
+					list = append(list, idle.idleSlot(service, false, s.Forced))
 					delete(s.Forced, source.ID)
 					continue
 				}
 				if !event.Start.IsZero() {
-					list = append(list, c.idleSlot(service, true))
+					list = append(list, c.idleSlot(service, true, s.Forced))
 					key := eventKey(event)
 					c.aliases = append(c.aliases, key)
 					if c.forced != 0 {
@@ -432,7 +432,7 @@ func rebuild(s *State, now time.Time) {
 						c.untimedMatchup = title
 						c.aliases = append(c.aliases, key)
 					} else {
-						list = append(list, c.idleSlot(service, false))
+						list = append(list, c.idleSlot(service, false, s.Forced))
 						continue
 					}
 				}
@@ -523,7 +523,7 @@ func rebuild(s *State, now time.Time) {
 			key = event
 		}
 		if key != "" {
-			simulcastSlots = append(simulcastSlots, c.idleSlot(serviceForSlot(c.source), true))
+			simulcastSlots = append(simulcastSlots, c.idleSlot(serviceForSlot(c.source), true, s.Forced))
 			c.aliases[0] = key
 		}
 	}
