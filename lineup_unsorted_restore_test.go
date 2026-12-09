@@ -33,3 +33,24 @@ func TestHiddenUnsortedGroupAllowsExplicitKeepOrMerge(t *testing.T) {
 		})
 	}
 }
+
+func TestUnsortedReviewOnlyIncludesUnresolvedSources(t *testing.T) {
+	s := newState()
+	p := &Provider{ID: "a", Enabled: true, Streams: []Source{
+		{ID: "one", Provider: "a", Name: "Unplaced Channel", Group: "US |"},
+		{ID: "two", Provider: "a", Name: "Other Channel", Group: "US |"},
+	}}
+	reviewID := "unsorted:" + providerGroupID(p.ID, "US |")
+	for i, source := range p.Streams {
+		if err := saveLineupRule(s, lineupRule{Kind: "name", Pattern: source.Name, Decision: "keep"}); err != nil {
+			t.Fatal(err)
+		}
+		groups, decisions := liveSourceDecisions(s, p, prepareLineupRules(s.LineupRules))
+		if decisions[source.ID].action != "keep" {
+			t.Fatal("explicit Keep did not keep the channel")
+		}
+		if g := groups[reviewID]; i == 0 && (g == nil || g.Count != 1) || i == 1 && g != nil {
+			t.Fatalf("unexpected review after keeping %d sources: %+v", i+1, g)
+		}
+	}
+}

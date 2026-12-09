@@ -99,15 +99,13 @@ func liveSourceDecisions(s *State, p *Provider, rules []compiledLineupRule) (map
 				pending[id]++
 			}
 		}
-		if d.action == "keep" && d.category == "" && taxonomy(source, s.Settings)[0].key == "unsorted" {
+		if d.action == "keep" && !sourceOverride && d.category == "" && taxonomy(source, s.Settings)[0].key == "unsorted" {
 			if service := serviceForSlot(source); !emptyEvent.MatchString(source.Name) && !eventSlotSource(source, service) {
 				reviewID := "unsorted:" + id
 				switch s.Rules[reviewID] {
 				case "keep":
 				case "drop":
-					if !sourceOverride {
-						d.action, d.reason = "drop", "Hidden from Unsorted by a saved review decision"
-					}
+					d.action, d.reason = "drop", "Hidden from Unsorted by a saved review decision"
 				default:
 					review := groups[reviewID]
 					if review == nil {
