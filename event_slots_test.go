@@ -1,0 +1,104 @@
+package main
+
+import (
+	"crypto/sha256"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestAnonymousM3UEventSlotsAreIngested(t *testing.T) {
+	raw := []byte("#EXTM3U\n#EXTINF:-1 group-title=\"US NFHS Events\",\nhttp://fixture.test/idle\n#EXTINF:-1,\nhttp://fixture.test/unknown\n")
+	got, _, err := parseM3U(raw, Provider{ID: "fixture"})
+	if err != nil || len(got) != 1 || got[0].URL != "http://fixture.test/idle" {
+		t.Fatalf("expected only the known anonymous event slot, got %+v (err %v)", got, err)
+	}
+}
+
+func TestIdleSlotsExportAndDeviceOptOut(t *testing.T) {
+	store, err := openStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.db.Close()
+	if err := store.update(func(s *State) error {
+		for _, user := range []string{"living-room", "other"} {
+			s.Devices[user] = sha256.Sum256([]byte("fixture-device"))
+		}
+		s.Providers["a"] = &Provider{ID: "a", Enabled: true, Priority: 10, Streams: []Source{
+			{ID: "a1", Provider: "a", Group: "US NFHS", Name: "NFHS Event 12: Off Air"},
+			{ID: "a2", Provider: "a", Group: "US NFHS", Name: "NFHS 2"},
+			{ID: "a3", Provider: "a", Group: "US ESPN+ Events", Name: "ESPN+ 3: Event has ended"},
+			{ID: "a4", Provider: "a", Group: "US Peacock Events", Name: "Feed 4"},
+			{ID: "a5", Provider: "a", Group: "US Paramount+ Events", Name: "TBA"},
+			{ID: "a6", Provider: "a", Group: "US PPV Events", Name: "PPV 12"},
+			{ID: "a7", Provider: "a", Group: "US Events", Name: "No event"},
+			{ID: "a8", Provider: "a", Group: "France Events", Name: "No game scheduled", Language: "fra"},
+		}}
+		s.Providers["b"] = &Provider{ID: "b", Enabled: true, Streams: []Source{
+			{ID: "b1", Provider: "b", Group: "US NFHS", Name: "NFHS 012: No event"},
+			{ID: "b6", Provider: "b", Group: "US PPV Events", Name: "PPV 12"},
+			{ID: "b7", Provider: "b", Group: "US Events", Name: "No event"},
+		}}
+		rebuild(s, time.Now())
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	app := &App{store: store, admin: sha256.Sum256([]byte("fixture-admin"))}
+	h := app.handler()
+	request := func(method, path, body string) string {
+		t.Helper()
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		if method == "PUT" {
+			r.SetBasicAuth("admin", "fixture-admin")
+			r.Header.Set("Content-Type", "application/json")
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != 200 {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body.String())
+		}
+		return w.Body.String()
+	}
+	credentials := "username=living-room&password=fixture-device"
+	m3u := request("GET", "/output/m3u?"+credentials, "")
+	for _, group := range []string{"ESPN+ Events", "NFHS Events", "PPV Events", "Peacock Events", "Paramount+ Events", "Other Events"} {
+		if !strings.Contains(m3u, `group-title="`+group+`" chanmesh-idle="1"`) {
+			t.Errorf("missing service group %s", group)
+		}
+	}
+	if strings.Count(m3u, "#EXTINF") != 9 || strings.Index(m3u, `,NFHS 2`) >= strings.Index(m3u, `,NFHS Event 12: Off Air`) {
+		t.Fatalf("slots incorrectly sorted, deduplicated, or language-filtered: %s", m3u)
+	}
+	x := request("GET", "/player_api.php?action=get_live_streams&"+credentials, "")
+	if first, last := strings.Index(x, `"name":"NFHS 2"`), strings.Index(x, `"name":"NFHS Event 12: Off Air"`); first < 0 || last <= first {
+		t.Fatalf("Xtream did not sort slots: %s", x)
+	}
+	checkGuide := func(user string, want bool) {
+		t.Helper()
+		xml := request("GET", "/output/epg?username="+user+"&password=fixture-device", "")
+		if strings.Contains(xml, "<title>NFHS Event 12: Off Air</title>") != want {
+			t.Errorf("idle placeholder for %s: want %v; got %s", user, want, xml)
+		}
+	}
+	checkGuide("living-room", true)
+	request("PUT", "/api/devices/living-room/idle-slots", `{"IncludeIdleEventSlots":false}`)
+	checkGuide("living-room", false)
+	checkGuide("other", true)
+	request("PUT", "/api/devices/living-room/idle-slots", `{"IncludeIdleEventSlots":true}`)
+	checkGuide("living-room", true)
+
+	if err := store.update(func(s *State) error {
+		s.Providers["a"].Streams[1].Name = "NFHS 2: Hawks vs Owls"
+		rebuild(s, time.Now())
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	m3u = request("GET", "/output/m3u?"+credentials, "")
+	if !strings.Contains(m3u, `group-title="PPV / Events",NFHS: Hawks vs Owls`) || strings.Contains(m3u, `chanmesh-idle="1",NFHS 2`) {
+		t.Fatalf("renamed slot did not move into Events: %s", m3u)
+	}
+}

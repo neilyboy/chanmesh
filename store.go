@@ -90,8 +90,13 @@ type Channel struct {
 	Event          *Programme
 	EventFromGuide bool
 	EventWindows   map[string]EventWindow
-	NumberedSlot   bool
 	UntimedMatchup string
+	IdleSlot       *IdleEventSlot
+}
+
+type IdleEventSlot struct {
+	Number int
+	Events []Programme
 }
 
 type Category struct {
@@ -117,10 +122,10 @@ type Device struct {
 }
 
 type Settings struct {
-	PublicURL, NtfyURL, ZIP, Market   string
-	GuideDays                         int
-	IncludeSpanish, SportsSubgroups   bool
-	Include247, IncludeNumberedEvents bool
+	PublicURL, NtfyURL, ZIP, Market string
+	GuideDays                       int
+	IncludeSpanish, SportsSubgroups bool
+	Include247                      bool
 }
 
 type State struct {
@@ -137,6 +142,7 @@ type State struct {
 	DeviceNames               map[string]string
 	DeviceProfiles            map[string][]string
 	DeviceAdult               map[string]bool
+	DeviceHideIdleSlots       map[string]bool
 	DeviceVOD                 map[string]vodProfile
 	DevicePlayback            map[string]devicePlayback
 	Settings                  Settings
@@ -150,10 +156,11 @@ func newState() *State {
 	return &State{
 		Providers: map[string]*Provider{}, Categories: map[string]*Category{}, Rules: map[string]string{}, RuleLabels: map[string]string{},
 		Forced: map[string]int{}, Identities: map[string]int{}, Devices: map[string][32]byte{}, DeviceNames: map[string]string{}, DeviceProfiles: map[string][]string{},
-		DeviceVOD:      map[string]vodProfile{},
-		DeviceAdult:    map[string]bool{},
-		DevicePlayback: map[string]devicePlayback{},
-		Settings:       Settings{GuideDays: 3}, NextChannel: 1, NextCategory: 1,
+		DeviceVOD:           map[string]vodProfile{},
+		DeviceAdult:         map[string]bool{},
+		DeviceHideIdleSlots: map[string]bool{},
+		DevicePlayback:      map[string]devicePlayback{},
+		Settings:            Settings{GuideDays: 3}, NextChannel: 1, NextCategory: 1,
 	}
 }
 

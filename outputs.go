@@ -48,6 +48,9 @@ func (g *GuideCache) getLineup(l lineup, profile []string) ([]byte, []byte) {
 	if l.includeAdult {
 		key = "adult:" + key
 	}
+	if l.hideIdleSlots {
+		key = "no-idle:" + key
+	}
 	current := g.payloads == nil || s.Revision >= g.revision
 	if current && (g.payloads == nil || g.revision != s.Revision || !g.bucket.Equal(bucket)) {
 		g.payloads, g.revision, g.bucket = make(map[string]guidePayload), s.Revision, bucket
@@ -110,15 +113,17 @@ func (g *GuideCache) getLineup(l lineup, profile []string) ([]byte, []byte) {
 }
 
 type lineup struct {
-	state        *State
-	allowed      map[string]bool
-	now          time.Time
-	includeAdult bool
+	state         *State
+	allowed       map[string]bool
+	now           time.Time
+	includeAdult  bool
+	hideIdleSlots bool
 }
 
 func deviceLineup(s *State, user string, now time.Time) lineup {
 	l := newLineup(s, s.DeviceProfiles[user], now)
 	l.includeAdult = s.DeviceAdult[user]
+	l.hideIdleSlots = s.DeviceHideIdleSlots[user]
 	return l
 }
 
@@ -138,11 +143,15 @@ func (l lineup) category(c Channel) *Category {
 		if !l.inWindow(*c.Event) {
 			return nil
 		}
-	} else if c.UntimedMatchup == "" && slices.Contains(c.Categories, "events") && (!(c.NumberedSlot && l.state.Settings.IncludeNumberedEvents) || idleEventNow(c.Guide, l.now)) {
+	}
+	if c.IdleSlot != nil && (l.hideIdleSlots || slices.ContainsFunc(c.IdleSlot.Events, l.inWindow)) {
 		return nil
 	}
 	var best *Category
 	for _, key := range c.Categories {
+		if c.IdleSlot == nil && strings.HasPrefix(key, "event-slots:") {
+			continue
+		}
 		cat := l.state.Categories[key]
 		if key == "adult" {
 			if l.includeAdult {
@@ -176,9 +185,13 @@ func (l lineup) playable(c Channel) bool {
 }
 
 func (l lineup) programmes(c Channel) []Programme {
-	if c.UntimedMatchup != "" {
+	title := c.UntimedMatchup
+	if c.IdleSlot != nil {
+		title = c.Name
+	}
+	if title != "" {
 		start := l.now.UTC().Truncate(24 * time.Hour)
-		return []Programme{{Start: start, Stop: start.Add(24 * time.Hour), Title: c.UntimedMatchup}}
+		return []Programme{{Start: start, Stop: start.Add(24 * time.Hour), Title: title}}
 	}
 	return c.Guide
 }
@@ -191,6 +204,25 @@ func (l lineup) channels() []Channel {
 		}
 	}
 	return out
+}
+
+func (l lineup) groupedChannels() map[string][]Channel {
+	groups := map[string][]Channel{}
+	for _, c := range l.state.Channels {
+		if cat := l.category(c); cat != nil {
+			groups[cat.Key] = append(groups[cat.Key], c)
+		}
+	}
+	for key, channels := range groups {
+		if !strings.HasPrefix(key, "event-slots:") {
+			continue
+		}
+		sort.SliceStable(channels, func(i, j int) bool {
+			a, b := channels[i].IdleSlot.Number, channels[j].IdleSlot.Number
+			return a >= 0 && (b < 0 || a < b)
+		})
+	}
+	return groups
 }
 
 func primaryCategory(s *State, c Channel) *Category {
@@ -304,16 +336,15 @@ func playlistPayload(l lineup, base, name, pass, extension string) []byte {
 	q := url.Values{"username": {name}, "password": {pass}}.Encode()
 	var out strings.Builder
 	fmt.Fprintf(&out, "#EXTM3U x-tvg-url=\"%s/output/epg?%s\" url-tvg=\"%s/output/epg?%s\"\n", tag(base), q, tag(base), q)
-	groups := map[string][]Channel{}
-	for _, c := range l.state.Channels {
-		if cat := l.category(c); cat != nil {
-			groups[cat.Key] = append(groups[cat.Key], c)
-		}
-	}
+	groups := l.groupedChannels()
 	for _, cat := range sortedCategories(l.state) {
 		for _, c := range groups[cat.Key] {
-			fmt.Fprintf(&out, "#EXTINF:-1 tvg-id=\"%s\" tvg-chno=\"%d\" tvg-name=\"%s\" tvg-logo=\"%s/logo/%d?%s\" group-title=\"%s\",%s\n%s/live/%s/%s/%d%s\n",
-				tvgID(c.ID), c.ID, tag(c.Name), tag(base), c.ID, q, tag(categoryName(cat)), tag(c.Name), base, url.PathEscape(name), url.PathEscape(pass), c.ID, extension)
+			idle := ""
+			if c.IdleSlot != nil {
+				idle = " chanmesh-idle=\"1\""
+			}
+			fmt.Fprintf(&out, "#EXTINF:-1 tvg-id=\"%s\" tvg-chno=\"%d\" tvg-name=\"%s\" tvg-logo=\"%s/logo/%d?%s\" group-title=\"%s\"%s,%s\n%s/live/%s/%s/%d%s\n",
+				tvgID(c.ID), c.ID, tag(c.Name), tag(base), c.ID, q, tag(categoryName(cat)), idle, tag(c.Name), base, url.PathEscape(name), url.PathEscape(pass), c.ID, extension)
 		}
 	}
 	return []byte(out.String())
@@ -408,12 +439,14 @@ func (a *App) xtream(w http.ResponseWriter, r *http.Request) {
 		filter := q.Get("category_id")
 		query := url.Values{"username": {user}, "password": {pass}}.Encode()
 		base := baseURL(s, r)
-		for _, c := range s.Channels {
-			cat := lineup.category(c)
-			if cat == nil || filter != "" && strconv.Itoa(cat.Number) != filter {
+		groups := lineup.groupedChannels()
+		for _, cat := range sortedCategories(s) {
+			if filter != "" && strconv.Itoa(cat.Number) != filter {
 				continue
 			}
-			result = append(result, map[string]any{"num": c.ID, "stream_id": c.ID, "name": c.Name, "stream_type": "live", "category_id": strconv.Itoa(cat.Number), "category_ids": []int{cat.Number}, "epg_channel_id": tvgID(c.ID), "stream_icon": fmt.Sprintf("%s/logo/%d?%s", base, c.ID, query), "tv_archive": 0, "direct_source": "", "added": "0"})
+			for _, c := range groups[cat.Key] {
+				result = append(result, map[string]any{"num": c.ID, "stream_id": c.ID, "name": c.Name, "stream_type": "live", "category_id": strconv.Itoa(cat.Number), "category_ids": []int{cat.Number}, "epg_channel_id": tvgID(c.ID), "stream_icon": fmt.Sprintf("%s/logo/%d?%s", base, c.ID, query), "tv_archive": 0, "direct_source": "", "added": "0"})
+			}
 		}
 	case "get_short_epg", "get_simple_data_table":
 		id, _ := strconv.Atoi(q.Get("stream_id"))

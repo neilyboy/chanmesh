@@ -233,7 +233,9 @@ type candidate struct {
 	eventLocalCutoff       bool
 	event                  Programme
 	untimedMatchup         string
-	numbered               bool
+	idleSource             string
+	idleFamily             family
+	idleNumber             int
 	source                 Source
 	guide                  []Programme
 	aliases                []string
@@ -250,6 +252,23 @@ func (c candidate) withForcedAlias() candidate {
 		c.aliases = append(c.aliases, fmt.Sprintf("forced:%d", c.forced))
 	}
 	return c
+}
+
+func (c candidate) idleSlot(service *eventService, synthetic bool) candidate {
+	c.idleSource = c.source.ID
+	var key string
+	c.idleFamily, c.idleNumber, key = idleSlotInfo(c.source, service)
+	c.event, c.guide, c.aliases = Programme{}, nil, nil
+	c.eventFromGuide, c.eventLocalCutoff = false, false
+	c.geo = region(c.source)
+	if synthetic {
+		c.source.ID += ":idle"
+		c.forced = 0
+	}
+	if key != "" {
+		c.aliases = append(c.aliases, key)
+	}
+	return c.withForcedAlias()
 }
 
 var geography = regexp.MustCompile(`(?i)^\s*[|\[( ]*(us|usa|uk|gb|ca|can|au|ie|nz)(?:[|\]) :_-]|$)`)
@@ -331,25 +350,29 @@ func rebuild(s *State, now time.Time) {
 			}
 		}
 		for _, source := range p.Streams {
-			if decisions[source.ID] != "keep" || emptyEvent.MatchString(source.Name) {
+			if decisions[source.ID] != "keep" {
 				continue
 			}
 			guide := p.Guide[strings.ToLower(strings.TrimSpace(source.TVG))]
 			always := alwaysOn(source)
-			isEventSource := isEvent(source) && !always
+			service := serviceForSlot(source)
+			explicitIdle := emptyEvent.MatchString(source.Name)
+			isEventSource := explicitIdle || !always && (isEvent(source) || eventSlotSource(source, service))
 			c := candidate{source: source, guide: guide, variant: strings.ReplaceAll(strings.ToLower(shift.FindString(source.Name)), " ", ""), callsign: station(source.Name), forced: s.Forced[source.ID], geo: region(source)}
 			if always {
 				c.variant = "247:" + c.variant
 			}
 			if isEventSource {
-				event, schedule, fromGuide, localCutoff := scheduledEvent(source, guide, now)
-				c.event, c.eventFromGuide = event, fromGuide
-				c.eventLocalCutoff = localCutoff
-				c.numbered = event.Start.IsZero() && len(schedule) == 0 && numberedEvent.MatchString(strings.TrimSpace(source.Name)) && !matchup.MatchString(source.Name)
 				c.callsign, c.geo, c.variant = "", "", ""
 				if adultSource(source) {
 					c.variant = "adult:"
 				}
+				if explicitIdle {
+					list = append(list, c.idleSlot(service, false))
+					continue
+				}
+				event, schedule, fromGuide, localCutoff := scheduledEvent(source, guide, now)
+				c.event, c.eventFromGuide, c.eventLocalCutoff = event, fromGuide, localCutoff
 				if len(schedule) > 0 {
 					assigned := -1
 					if c.forced != 0 {
@@ -359,6 +382,8 @@ func rebuild(s *State, now time.Time) {
 							}
 						}
 					}
+					idle := c
+					idle.forced = 0
 					seen := map[string]bool{}
 					for i, entry := range schedule {
 						if !entry.Stop.After(now) {
@@ -380,10 +405,12 @@ func rebuild(s *State, now time.Time) {
 						eventCandidate.aliases = []string{key}
 						list = append(list, eventCandidate.withForcedAlias())
 					}
+					list = append(list, idle.idleSlot(service, false))
 					delete(s.Forced, source.ID)
 					continue
 				}
 				if !event.Start.IsZero() {
+					list = append(list, c.idleSlot(service, true))
 					key := eventKey(event)
 					c.aliases = append(c.aliases, key)
 					if c.forced != 0 {
@@ -392,10 +419,13 @@ func rebuild(s *State, now time.Time) {
 						}
 						eventsByAssignment[c.forced] = append(eventsByAssignment[c.forced], event)
 					}
-				} else if len(guide) == 0 {
+				} else {
 					if title, key := untimedMatchup(source.Name); key != "" {
 						c.untimedMatchup = title
 						c.aliases = append(c.aliases, key)
+					} else {
+						list = append(list, c.idleSlot(service, false))
+						continue
 					}
 				}
 			} else {
@@ -491,7 +521,7 @@ func rebuild(s *State, now time.Time) {
 		sets[j].parent = i
 		return true
 	}
-	for _, class := range []string{"forced:", "epg:", "tvg:", "station:", "local:", "home-network:", "event:", "name:"} {
+	for _, class := range []string{"forced:", "epg:", "tvg:", "station:", "local:", "home-network:", "event:", "slot:", "name:"} {
 		index := map[string][]int{}
 		for i, c := range list {
 			for _, key := range c.aliases {
@@ -529,6 +559,8 @@ func rebuild(s *State, now time.Time) {
 		}
 	}
 	seenCategories := map[string]bool{}
+	idleSources := map[int][]string{}
+	slotEvents := map[string][]Programme{}
 	for _, r := range order {
 		members := groups[r]
 		id := sets[r].forced
@@ -567,6 +599,9 @@ func rebuild(s *State, now time.Time) {
 		if name == "" {
 			name = members[0].source.Name
 		}
+		if strings.TrimSpace(name) == "" && members[0].idleFamily.key != "" {
+			name = members[0].idleFamily.name + " slot"
+		}
 		channel := Channel{ID: id, Name: name}
 		guideEvents := map[string]Programme{}
 		var earliestStart, latestStop time.Time
@@ -589,7 +624,12 @@ func rebuild(s *State, now time.Time) {
 				}
 			}
 			channel.Sources = append(channel.Sources, c.source)
-			channel.NumberedSlot = channel.NumberedSlot || c.numbered
+			if c.idleSource != "" {
+				idleSources[id] = append(idleSources[id], c.idleSource)
+				if channel.IdleSlot == nil || channel.IdleSlot.Number < 0 && c.idleNumber >= 0 {
+					channel.IdleSlot = &IdleEventSlot{Number: c.idleNumber}
+				}
+			}
 			if channel.UntimedMatchup == "" {
 				channel.UntimedMatchup = c.untimedMatchup
 			}
@@ -638,7 +678,15 @@ func rebuild(s *State, now time.Time) {
 				future = coverage
 				channel.Guide = c.guide
 			}
-			for _, f := range taxonomy(c.source, s.Settings) {
+			families := taxonomy(c.source, s.Settings)
+			if !adultSource(c.source) {
+				if c.idleFamily.key != "" {
+					families = []family{c.idleFamily}
+				} else if !c.event.Start.IsZero() || c.untimedMatchup != "" {
+					families = []family{{"events", "PPV / Events", 66, false}}
+				}
+			}
+			for _, f := range families {
 				if !categories[f.key] {
 					categories[f.key] = true
 					channel.Categories = append(channel.Categories, f.key)
@@ -665,6 +713,15 @@ func rebuild(s *State, now time.Time) {
 		} else if channel.UntimedMatchup != "" {
 			channel.Name = channel.UntimedMatchup
 		}
+		if channel.Event != nil || channel.UntimedMatchup != "" {
+			channel.IdleSlot = nil
+			if channel.Event != nil {
+				for _, source := range channel.Sources {
+					base, _, _ := strings.Cut(source.ID, ":event:")
+					slotEvents[base] = append(slotEvents[base], *channel.Event)
+				}
+			}
+		}
 		if schoolLabel != "" && !schoolEventPrefix.MatchString(channel.Name) {
 			channel.Name = schoolLabel + ": " + channel.Name
 		}
@@ -672,6 +729,13 @@ func rebuild(s *State, now time.Time) {
 			channel.Categories = []string{"adult"}
 		}
 		out = append(out, channel)
+	}
+	for _, channel := range out {
+		if channel.IdleSlot != nil {
+			for _, source := range idleSources[channel.ID] {
+				channel.IdleSlot.Events = append(channel.IdleSlot.Events, slotEvents[source]...)
+			}
+		}
 	}
 	for k, c := range s.Categories {
 		if strings.HasPrefix(k, "us-local:") || k == "locals" && !seenCategories[k] || c.Dynamic && !seenCategories[k] && now.Sub(c.LastSeen) >= 24*time.Hour {

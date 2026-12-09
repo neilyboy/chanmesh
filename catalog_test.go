@@ -118,6 +118,7 @@ func TestUntimedMatchupsInEvents(t *testing.T) {
 	}}
 	rebuild(s, now)
 	l := newLineup(s, nil, now)
+	l.hideIdleSlots = true
 	got := l.channels()
 	if len(got) != 1 {
 		t.Fatalf("expected only the named matchup, got %+v", got)
@@ -146,7 +147,8 @@ func TestUntimedMatchupsInEvents(t *testing.T) {
 	s.Providers["a"].Streams[0].Name = "NFHS 81: Rivér Hawks vs. West High 2026-06-04 19:30 UTC"
 	s.Providers["b"].Streams = nil
 	rebuild(s, now)
-	got = newLineup(s, nil, now).channels()
+	l.now = now
+	got = l.channels()
 	if len(got) != 1 || got[0].ID != c.ID || got[0].Event == nil || got[0].UntimedMatchup != "" || got[0].Name != "NFHS: Rivér Hawks vs. West High" {
 		t.Fatalf("provider rename did not replace the placeholder with the scheduled event: %+v", got)
 	}

@@ -77,7 +77,7 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 	}
 	p := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	id := ""
-	if len(p) == 3 || len(p) == 4 && p[1] == "devices" && (p[3] == "vod" || p[3] == "playback" || p[3] == "adult") && r.Method == "PUT" {
+	if len(p) == 3 || len(p) == 4 && p[1] == "devices" && (p[3] == "vod" || p[3] == "playback" || p[3] == "adult" || p[3] == "idle-slots") && r.Method == "PUT" {
 		id = p[2]
 	}
 	switch {
@@ -301,6 +301,7 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 			delete(s.DeviceNames, id)
 			delete(s.DeviceProfiles, id)
 			delete(s.DeviceAdult, id)
+			delete(s.DeviceHideIdleSlots, id)
 			delete(s.DeviceVOD, id)
 			delete(s.DevicePlayback, id)
 			return nil
@@ -318,6 +319,26 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 				s.DeviceAdult[id] = true
 			} else {
 				delete(s.DeviceAdult, id)
+			}
+			return nil
+		})
+	case r.Method == "PUT" && id != "" && r.URL.Path == "/api/devices/"+id+"/idle-slots":
+		var form struct{ IncludeIdleEventSlots *bool }
+		if err = decode(w, r, &form); err != nil {
+			break
+		}
+		if form.IncludeIdleEventSlots == nil {
+			err = errors.New("include idle event slots must be set")
+			break
+		}
+		err = mutate(func(s *State) error {
+			if _, exists := s.Devices[id]; !exists {
+				return errors.New("unknown device")
+			}
+			if *form.IncludeIdleEventSlots {
+				delete(s.DeviceHideIdleSlots, id)
+			} else {
+				s.DeviceHideIdleSlots[id] = true
 			}
 			return nil
 		})
@@ -503,7 +524,7 @@ func (a *App) readAPI(w http.ResponseWriter, r *http.Request) {
 			if engine, ok := a.tuner.(*StreamEngine); ok {
 				active = engine.deviceCount(user)
 			}
-			devices = append(devices, map[string]any{"Username": user, "Name": s.DeviceNames[user], "Categories": s.DeviceProfiles[user], "IncludeAdult": s.DeviceAdult[user], "VOD": s.DeviceVOD[user], "Playback": s.DevicePlayback[user], "ActiveStreams": active})
+			devices = append(devices, map[string]any{"Username": user, "Name": s.DeviceNames[user], "Categories": s.DeviceProfiles[user], "IncludeAdult": s.DeviceAdult[user], "IncludeIdleEventSlots": !s.DeviceHideIdleSlots[user], "VOD": s.DeviceVOD[user], "Playback": s.DevicePlayback[user], "ActiveStreams": active})
 		}
 		sort.Slice(devices, func(i, j int) bool { return devices[i]["Username"].(string) < devices[j]["Username"].(string) })
 		counts := map[string]int{}

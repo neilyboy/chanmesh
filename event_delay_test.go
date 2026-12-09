@@ -17,7 +17,7 @@ func TestOffAirAtKickoffDoesNotRecoverLaterReplay(t *testing.T) {
 		}},
 	}
 	rebuild(s, start)
-	if out := newLineup(s, nil, start).channels(); len(out) != 0 {
-		t.Fatalf("later replay incorrectly restored the event: %+v", out[0].Event)
+	if out := newLineup(s, nil, start).channels(); len(out) != 1 || out[0].IdleSlot == nil || out[0].Event != nil {
+		t.Fatalf("later replay incorrectly restored the event instead of leaving the slot idle: %+v", out)
 	}
 }

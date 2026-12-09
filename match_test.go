@@ -18,12 +18,12 @@ func TestAdultFeedsDoNotEnterDeviceLineup(t *testing.T) {
 	}}
 	rebuild(s, now)
 	got := newLineup(s, []string{"247", "events"}, now).channels()
-	if len(s.Channels) != 3 || len(got) != 1 || len(got[0].Sources) != 1 || got[0].Sources[0].ID != "a3" {
+	if len(got) != 1 || len(got[0].Sources) != 1 || got[0].Sources[0].ID != "a3" {
 		t.Fatalf("expected only the non-adult 24/7 feed, got %+v", got)
 	}
 }
 
-func TestExplicitlyIdleSourcesAreDroppedRegardlessOfGroupOrGuide(t *testing.T) {
+func TestExplicitlyIdleSourcesAreRetainedRegardlessOfGroupOrGuide(t *testing.T) {
 	now := time.Date(2026, 6, 2, 14, 0, 0, 0, time.UTC)
 	s := newState()
 	s.Providers["a"] = &Provider{ID: "a", Enabled: true, Streams: []Source{
@@ -32,8 +32,8 @@ func TestExplicitlyIdleSourcesAreDroppedRegardlessOfGroupOrGuide(t *testing.T) {
 		{ID: "a3", Provider: "a", Group: "UK | DAZN", Name: "DAZN 2"},
 	}, Guide: map[string][]Programme{"feed4": {{Title: "Cycling roundup", Start: now, Stop: now.Add(time.Hour)}}}}
 	rebuild(s, now)
-	if len(s.Channels) != 1 || s.Channels[0].Name != "DAZN 2" {
-		t.Fatalf("explicit placeholders should not reach the catalog: %+v", s.Channels)
+	if len(s.Channels) != 3 || s.Channels[0].IdleSlot == nil || s.Channels[1].IdleSlot == nil || s.Channels[2].Name != "DAZN 2" || s.Channels[2].IdleSlot != nil {
+		t.Fatalf("explicit placeholders should stay separate from regular channels: %+v", s.Channels)
 	}
 }
 
@@ -47,8 +47,8 @@ func TestSportsBrandAloneDoesNotCreateAnEvent(t *testing.T) {
 	}, Guide: map[string][]Programme{"dazn2": {{Title: "Cycling roundup", Start: now, Stop: now.Add(time.Hour)}}}}
 	rebuild(s, now)
 	got := newLineup(s, nil, now.Add(2*time.Hour)).channels()
-	if len(got) != 2 || got[0].Name != "DAZN 1" || got[1].Name != "DAZN 2" || len(got[1].Guide) != 1 {
-		t.Fatalf("expected both continuous channels but not the PPV slot, got %+v", got)
+	if len(got) != 3 || got[0].Name != "DAZN 1" || got[1].Name != "DAZN 2" || len(got[1].Guide) != 1 || got[2].IdleSlot == nil {
+		t.Fatalf("expected both continuous channels and the separate PPV slot, got %+v", got)
 	}
 }
 
@@ -73,8 +73,8 @@ func TestUnnamedEventSlotAdvancesWithoutRebuild(t *testing.T) {
 		m3u := string(playlistPayload(l, "http://chanmesh.test", "fixture", "fixture", ".ts"))
 		xmltv, _ := cache.get(s, tc.at, nil)
 		if tc.title == "" {
-			if strings.Contains(m3u, "#EXTINF") || strings.Contains(string(xmltv), "<programme ") {
-				t.Fatal("expired slot still exported")
+			if !strings.Contains(m3u, `chanmesh-idle="1",PPV 12`) || !strings.Contains(string(xmltv), "<title>PPV 12</title>") || strings.Contains(string(xmltv), "Fictional") {
+				t.Fatal("expected the idle slot instead of the expired game")
 			}
 		} else if !strings.Contains(m3u, tc.title) || strings.Count(string(xmltv), tc.title) != 2 {
 			t.Fatalf("expected %q in both lineup and guide", tc.title)
@@ -105,6 +105,7 @@ func TestRotatingSlotDedupeKeepsTheNextEventSeparate(t *testing.T) {
 		t.Fatal("only the active event should be playable")
 	}
 	l = newLineup(s, nil, next)
+	l.hideIdleSlots = true
 	if active := l.channels(); len(active) != 1 || active[0].ID != got[1].ID || !l.playable(active[0]) {
 		t.Fatalf("wrong event after cutover: %+v", active)
 	}
@@ -165,6 +166,7 @@ func TestRotatingSlotHonorsExistingAssignments(t *testing.T) {
 				successor := l.channels()[1].ID
 				rebuild(s, next)
 				l = newLineup(s, nil, next)
+				l.hideIdleSlots = true
 				got := l.channels()
 				if len(got) != 1 || got[0].ID != successor || got[0].Name != "Fictional Conference" ||
 					len(got[0].Sources) != 1 || got[0].Sources[0].Provider != "a" || !l.playable(got[0]) {
@@ -243,8 +245,9 @@ func TestMergedEventPrefersGuideOverEstimatedEnd(t *testing.T) {
 	if len(got) != 1 || len(got[0].Sources) != 2 || got[0].Sources[0].ID != "a1" || len(got[0].Guide) != 1 || !got[0].Guide[0].Stop.Equal(stop) {
 		t.Fatalf("expected the preferred source and authoritative event time, got %+v", got)
 	}
-	if got := newLineup(s, nil, stop).channels(); len(got) != 0 {
-		t.Fatal("ended event still listed")
+	got = newLineup(s, nil, stop).channels()
+	if len(got) != 2 || got[0].IdleSlot == nil || got[1].IdleSlot == nil {
+		t.Fatal("ended event did not return to its reusable slots")
 	}
 }
 
@@ -290,15 +293,16 @@ func TestGuideRefreshDoesNotResurrectEndedEvent(t *testing.T) {
 	}
 	s.Providers["b"].Guide = nil
 	rebuild(s, stop)
-	if got := newLineup(s, nil, stop).channels(); len(got) != 0 {
-		t.Fatalf("ended event came back after guide refresh: %+v", got)
+	for _, got := range newLineup(s, nil, stop).channels() {
+		if got.Event != nil || got.IdleSlot == nil {
+			t.Fatalf("ended event came back as active after guide refresh: %+v", got)
+		}
 	}
 }
 
-func TestIdleEventGuideHidesSlots(t *testing.T) {
+func TestIdleEventGuideKeepsSlotsSeparate(t *testing.T) {
 	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	s := newState()
-	s.Settings.IncludeNumberedEvents = true
 	p := &Provider{ID: "test", Enabled: true, Guide: map[string][]Programme{}}
 	for i, title := range []string{"TODAYS EVENT HAS ENDED", "Event ended", "No event"} {
 		id := fmt.Sprint(i)
@@ -310,8 +314,8 @@ func TestIdleEventGuideHidesSlots(t *testing.T) {
 	s.Providers[p.ID] = p
 	rebuild(s, now)
 	out := newLineup(s, nil, now).channels()
-	if len(out) != 1 || out[0].Name != "A vs B" {
-		t.Fatalf("expected only the real upcoming event, got %+v", out)
+	if len(out) != 4 || out[0].IdleSlot == nil || out[1].IdleSlot == nil || out[2].Name != "A vs B" || out[3].IdleSlot == nil {
+		t.Fatalf("expected the idle slots and the real upcoming event, got %+v", out)
 	}
 }
 
@@ -359,8 +363,8 @@ func TestNamedEventEndsAtFirstOffAirGuideMarker(t *testing.T) {
 	if len(out) != 1 || !out[0].Event.Stop.Equal(ended) || !newLineup(s, nil, kickoff).playable(out[0]) {
 		t.Fatalf("expected a playable event up to the first later marker, got %+v", out)
 	}
-	if lineup := newLineup(s, nil, ended); len(lineup.channels()) != 0 || lineup.playable(out[0]) {
-		t.Fatal("off-air event was still listed or playable")
+	if lineup := newLineup(s, nil, ended); len(lineup.channels()) != 1 || lineup.channels()[0].IdleSlot == nil || lineup.playable(out[0]) {
+		t.Fatal("ended event should be replaced by the idle slot")
 	}
 }
 
@@ -378,13 +382,19 @@ func TestScheduledEventLineup(t *testing.T) {
 		{ID: "b1", Provider: "b", Group: "UK | PPV", Name: "Game Network: Bullfrogs versus Tridents (2 June at 2:30 PM UTC)"},
 	}}
 	rebuild(s, now)
-	at := func(when time.Time, profile []string) []Channel { return newLineup(s, profile, when).channels() }
+	at := func(when time.Time, profile []string) []Channel {
+		l := newLineup(s, profile, when)
+		l.hideIdleSlots = true
+		return l.channels()
+	}
 	initial := at(now, nil)
 	if len(initial) != 1 || len(initial[0].Sources) != 2 || initial[0].Name != "Tridents vs Bullfrogs" || len(initial[0].Guide) != 1 {
 		t.Fatalf("unexpected scheduled event lineup: %+v", initial)
 	}
 	var cache GuideCache
-	before, _ := cache.get(s, now, nil)
+	l := newLineup(s, nil, now)
+	l.hideIdleSlots = true
+	before, _ := cache.getLineup(l, nil)
 	if !strings.Contains(string(before), "Tridents vs Bullfrogs") || strings.Contains(string(before), "Fictional Awards") {
 		t.Fatal("bad initial event XMLTV")
 	}
@@ -399,14 +409,15 @@ func TestScheduledEventLineup(t *testing.T) {
 		}
 	}
 	s.Revision++
-	cache.get(s, now, nil)
-	after, _ := cache.get(s, now.Add(time.Minute), nil)
+	cache.getLineup(l, nil)
+	l.now = now.Add(time.Minute)
+	after, _ := cache.getLineup(l, nil)
 	if !strings.Contains(string(after), "Fictional Awards") {
 		t.Fatal("cached event failed to enter the visibility window")
 	}
-	s.Settings.Include247, s.Settings.IncludeNumberedEvents = true, true
-	if len(at(now, nil)) != 3 {
-		t.Fatal("default inclusion toggles not applied")
+	s.Settings.Include247 = true
+	if len(at(now, nil)) != 2 {
+		t.Fatal("24/7 inclusion toggle not applied")
 	}
 }
 
@@ -428,18 +439,16 @@ func TestCatalogEventAndNameIdentity(t *testing.T) {
 	rebuild(state, time.Now())
 	var clusters, singles int
 	for _, ch := range state.Channels {
+		if ch.IdleSlot != nil {
+			continue
+		}
 		if len(ch.Sources) == 2 {
 			clusters++
 		} else if len(ch.Sources) == 1 {
 			singles++
 		}
-		for _, src := range ch.Sources {
-			if src.ID == "a3" {
-				t.Fatal("idle event appeared in channel output")
-			}
-		}
 	}
-	if clusters != 2 || singles != 4 {
+	if clusters != 2 || singles != 2 {
 		t.Fatalf("got %d matches and %d singles", clusters, singles)
 	}
 }

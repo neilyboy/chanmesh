@@ -9,8 +9,8 @@ type Category = {Key:string;Name:string;Override:string;Number:number;Order:numb
 type Source = {ID:string;Provider:string;Name:string;Group:string;TVG:string}
 type Channel = {ID:number;Name:string;Sources:Source[];Categories:string[];Programmes:number}
 type Review = {ID:string;Provider:string;Group:string;Reason:string;Count:number;English:number;NonEnglish:number}
-type Config = {PublicURL:string;NtfyURL:string;ZIP:string;Market:string;GuideDays:number;IncludeSpanish:boolean;SportsSubgroups:boolean;Include247:boolean;IncludeNumberedEvents:boolean}
-type Device = {Name:string;Username:string;Categories:string[]|null;IncludeAdult:boolean;VOD:{Hidden:string[]|null};Playback:{MaxStreams:number;Quality:string;NormalizeTimestamps:boolean};ActiveStreams:number}
+type Config = {PublicURL:string;NtfyURL:string;ZIP:string;Market:string;GuideDays:number;IncludeSpanish:boolean;SportsSubgroups:boolean;Include247:boolean}
+type Device = {Name:string;Username:string;Categories:string[]|null;IncludeAdult:boolean;IncludeIdleEventSlots:boolean;VOD:{Hidden:string[]|null};Playback:{MaxStreams:number;Quality:string;NormalizeTimestamps:boolean};ActiveStreams:number}
 type VODCategory = {Key:string;Name:string;Series:boolean}
 type Secret = {username:string;password:string}
 type State = {providers:Provider[];channels:number;sources:number;review:number;epg:number;categories:Category[];categoryCounts:Record<string,number>;settings:Config;devices:Device[];alerts:{Time:string;Text:string}[]|null;rules:Record<string,string>;ruleLabels:Record<string,string>;market:string;markets:string[];ntfy:boolean;base:string;vodCategories:VODCategory[]}
@@ -340,7 +340,7 @@ function ConfigForm({data,run,locals}:{data:State;run:Run;locals?:boolean}) {
     <Card title={locals?'Home market':'System configuration'} caption={locals?'Use the offline ZIP lookup or choose a TV market. Clear both to turn off the home Locals category.':'Use the HTTPS origin of your reverse proxy for remote clients.'}>
       <form className="form" onSubmit={e=>{
         e.preventDefault();const fd=new FormData(e.currentTarget)
-        const body=locals?{...values,ZIP:zip.trim(),Market:market,IncludeSpanish:spanish,SaveHomeMarket:true}:{...values,PublicURL:String(fd.get('public')).trim(),GuideDays:Number(fd.get('days')),NtfyURL:String(fd.get('ntfy')).trim(),SportsSubgroups:fd.has('sports'),Include247:fd.has('always-on'),IncludeNumberedEvents:fd.has('event-slots'),ClearNtfy:fd.has('clear')}
+        const body=locals?{...values,ZIP:zip.trim(),Market:market,IncludeSpanish:spanish,SaveHomeMarket:true}:{...values,PublicURL:String(fd.get('public')).trim(),GuideDays:Number(fd.get('days')),NtfyURL:String(fd.get('ntfy')).trim(),SportsSubgroups:fd.has('sports'),Include247:fd.has('always-on'),ClearNtfy:fd.has('clear')}
         void run('settings','PUT',body,locals?'Home market settings saved':'Changes saved')
       }}>
         {locals?<><Field label="ZIP code" hint={data.market?'Current market: '+data.market:values.ZIP?'This ZIP is outside the bundled market table.':undefined}><input value={zip} onChange={e=>setZip(e.target.value)} inputMode="numeric" placeholder="Five-digit ZIP"/></Field>
@@ -353,7 +353,6 @@ function ConfigForm({data,run,locals}:{data:State;run:Run;locals?:boolean}) {
           </div>
           <label className="check"><input type="checkbox" name="sports" defaultChecked={values.SportsSubgroups}/> Show league and team groups when identified</label>
           <label className="check"><input type="checkbox" name="always-on" defaultChecked={values.Include247}/> Include 24/7 channels in the default device lineup</label>
-          <label className="check"><input type="checkbox" name="event-slots" defaultChecked={values.IncludeNumberedEvents}/> Include unidentified numbered event slots</label>
           {data.ntfy&&<label className="check"><input type="checkbox" name="clear"/> Remove configured ntfy topic</label>}
         </>}
         <button className="primary"><CircleCheck size={16}/> {locals?'Save home market':'Save settings'}</button>
@@ -426,6 +425,7 @@ function Devices({data,run}:View) {
         </details>
         <details><summary>Playlist profile · {d.Categories===null?'Default':d.Categories.length+' selected'}</summary>
           <button type="button" className="ghost" role="switch" aria-checked={d.IncludeAdult} onClick={()=>void run('devices/'+d.Username+'/adult','PUT',{IncludeAdult:!d.IncludeAdult},'Adult lineup setting saved')}>Include adult: {d.IncludeAdult?'On':'Off'}</button>
+          <button type="button" className="ghost" role="switch" aria-checked={d.IncludeIdleEventSlots} onClick={()=>void run('devices/'+d.Username+'/idle-slots','PUT',{IncludeIdleEventSlots:!d.IncludeIdleEventSlots},'Idle event slot setting saved')}>Include idle event slots: {d.IncludeIdleEventSlots?'On':'Off'}</button>
           <form className="form" key={JSON.stringify(d.Categories)} onSubmit={e=>{
             e.preventDefault();const fd=new FormData(e.currentTarget)
             void run('devices/'+d.Username,'PUT',{Categories:fd.getAll('category')},'Playlist profile saved')

@@ -278,15 +278,6 @@ func scheduledEvent(source Source, guide []Programme, now time.Time) (Programme,
 	return named, schedule, cutoff, cutoff
 }
 
-func idleEventNow(guide []Programme, now time.Time) bool {
-	for _, p := range guide {
-		if !p.Start.After(now) && p.Stop.After(now) && emptyEvent.MatchString(p.Title) {
-			return true
-		}
-	}
-	return false
-}
-
 func qualifiedLocal(s Source) string {
 	parts := strings.Split(s.Name, "|")
 	if len(parts) < 3 {

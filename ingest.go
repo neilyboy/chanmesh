@@ -300,7 +300,7 @@ func parseM3U(raw []byte, p Provider) ([]Source, string, error) {
 		} else if strings.HasPrefix(line, "#EXTGRP:") && pending != nil && pending.Group == "" {
 			pending.Group = strings.TrimSpace(strings.TrimPrefix(line, "#EXTGRP:"))
 		} else if pending != nil && line != "" && !strings.HasPrefix(line, "#") {
-			if _, err := webURL(line); err == nil && pending.Name != "" {
+			if _, err := webURL(line); err == nil && (pending.Name != "" || isEvent(*pending) || eventSlotSource(*pending, serviceForSlot(*pending))) {
 				pending.URL = line
 				key := sha256.Sum256([]byte(line + "\x00" + pending.Group + "\x00" + pending.Name))
 				pending.ID = fmt.Sprintf("%s:%x", p.ID, key[:12])
