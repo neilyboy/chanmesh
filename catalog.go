@@ -301,6 +301,8 @@ func region(s Source) string {
 }
 
 func rebuild(s *State, now time.Time) {
+	aliases := s.categoryAliasIndex()
+	resolvedCategories := make(map[string]string)
 	legacyCutoffs := s.CatalogVersion == 11
 	s.CatalogVersion = catalogVersion
 	previousGuideEvents := map[string]Programme{}
@@ -831,10 +833,6 @@ func rebuild(s *State, now time.Time) {
 				}
 			}
 			for _, f := range families {
-				if !categories[f.key] {
-					categories[f.key] = true
-					channel.Categories = append(channel.Categories, f.key)
-				}
 				seenCategories[f.key] = true
 				cat := s.Categories[f.key]
 				if cat == nil {
@@ -846,6 +844,23 @@ func rebuild(s *State, now time.Time) {
 					}
 				}
 				cat.LastSeen = now
+				key := f.key
+				if len(s.CategoryAliases) != 0 {
+					if cached := resolvedCategories[key]; cached != "" {
+						key = cached
+					} else {
+						name := ""
+						if cat.Dynamic {
+							name = categoryAliasName(cat.Name)
+						}
+						key = aliases.target(key, name)
+						resolvedCategories[f.key] = key
+					}
+				}
+				if !categories[key] {
+					categories[key] = true
+					channel.Categories = append(channel.Categories, key)
+				}
 			}
 		}
 		if channel.Event != nil {
@@ -876,7 +891,7 @@ func rebuild(s *State, now time.Time) {
 				assignedCategory = key
 			}
 			if assignedCategory != "" {
-				channel.Categories = []string{assignedCategory}
+				channel.Categories = []string{aliases.target(assignedCategory, "")}
 			}
 		}
 		out = append(out, channel)
@@ -899,6 +914,9 @@ func rebuild(s *State, now time.Time) {
 	}
 	for _, key := range s.ChannelCategories {
 		assignable[key] = true
+	}
+	for _, rule := range s.CategoryAliases {
+		assignable[rule.Source], assignable[rule.Target] = true, true
 	}
 	for k, c := range s.Categories {
 		if strings.HasPrefix(k, "us-local:") || k == "locals" && !seenCategories[k] && !assignable[k] ||

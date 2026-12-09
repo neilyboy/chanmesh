@@ -134,6 +134,11 @@ func newLineup(s *State, profile []string, now time.Time) lineup {
 		for _, key := range profile {
 			l.allowed[key] = true
 		}
+		for _, alias := range s.CategoryAliases {
+			if l.allowed[alias.Source] {
+				l.allowed[alias.Target] = true
+			}
+		}
 	}
 	return l
 }

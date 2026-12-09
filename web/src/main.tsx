@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { FormEvent, ReactNode } from 'react'
 import { Activity, ArrowRight, Bell, Boxes, ChevronLeft, ChevronRight, CircleCheck, Globe2, Layers, ListFilter, Monitor, Plus, RadioTower, RefreshCw, Search, Server, Settings2, ShieldCheck, Split, Tv, X } from 'lucide-react'
@@ -20,7 +20,9 @@ type Secret = {username:string;password:string}
 type Subscription = {Start:string;Expiry:string;Suspended:boolean;Notes:string}
 type Account = Subscription & {Username:string;Name:string;Status:string;DaysLeft:number|null;MaxStreams:number;ActiveStreams:number;LiveStreams:number;VODStreams:number;LastSeen:string|null;IP:string;Watching:{Kind:string;Title:string;Provider:string;Count:number}[]}
 type Accounts = {accounts:Account[];providers:Record<string,number>}
-type State = {providers:Provider[];channels:number;sources:number;review:number;epg:number;categories:Category[];categoryCounts:Record<string,number>;settings:Config;devices:Device[];alerts:{Time:string;Text:string}[]|null;rules:Record<string,string>;ruleLabels:Record<string,string>;lineupRules:LineupRule[]|null;market:string;markets:string[];ntfy:boolean;base:string;vodCategories:VODCategory[]}
+type CategoryAlias = {Source:string;Name:string;Target:string}
+type CategoryMerge = {Sources:string[];Target:string;Name?:string}
+type State = {providers:Provider[];channels:number;sources:number;review:number;epg:number;categories:Category[];categoryCounts:Record<string,number>;categoryAliases:CategoryAlias[]|null;categoryMergeSuggestions:CategoryMerge[];settings:Config;devices:Device[];alerts:{Time:string;Text:string}[]|null;rules:Record<string,string>;ruleLabels:Record<string,string>;lineupRules:LineupRule[]|null;market:string;markets:string[];ntfy:boolean;base:string;vodCategories:VODCategory[]}
 type Page<T> = {items:T[];total:number}
 
 const nav = [
@@ -442,7 +444,19 @@ function Categories({data,change,fail}:{data:State;change:Change;fail:(s:string)
   const [opened,open]=useState<number>()
   const [id,setID]=useState<number>()
   const [creating,create]=useState(false)
-  const [pending,setPending]=useState<number>()
+  const [selected,setSelected]=useState<string[]>([])
+  const [destination,setDestination]=useState('')
+  const [mergePending,setMergePending]=useState('')
+  const aliases=data.categoryAliases??[]
+  const categoryLabel=(key:string)=>{const item=data.categories.find(c=>c.Key===key);return item?nameOf(item):key}
+  const eligible=regularCategories(data.categories).filter(c=>c.Key!=='247'&&!aliases.some(a=>a.Source===c.Key))
+  const selectable=(key:string)=>eligible.some(c=>c.Key===key)&&!aliases.some(a=>a.Target===key)
+  const sources=selected.filter(selectable)
+  async function merge(payload:CategoryMerge,button:string) {
+    setMergePending(button)
+    if(await change('category-merges','POST',payload,'Categories merged')){setSelected([]);setDestination('')}
+    setMergePending('')
+  }
   return <>
     <Heading title="Categories" detail="Set the order, visibility, and display name for each category."/>
     <Card title="Category directory" caption="Dynamic groups expire 24 hours after they disappear from every provider.">
@@ -450,8 +464,36 @@ function Categories({data,change,fail}:{data:State;change:Change;fail:(s:string)
         <button className="ghost" aria-expanded={creating} onClick={()=>create(!creating)}><Plus size={15}/> New category</button>
       </div>
       {creating&&<CategoryForm save={async payload=>{if(await change('categories','POST',payload,'Category created'))create(false)}}/>}
+      {sources.length>0&&<form className="toolbar" onSubmit={e=>{
+        e.preventDefault()
+        const name=String(new FormData(e.currentTarget).get('mergeName')??'').trim()
+        void merge({Sources:sources,Target:destination==='new'?'':destination,Name:name},'bulk')
+      }}>
+        <span>{sources.length} selected</span>
+        <select aria-label="Merge into" required value={destination} onChange={e=>setDestination(e.target.value)}>
+          <option value="" disabled>Merge into…</option><option value="new">A new category</option>
+          {eligible.filter(c=>!sources.includes(c.Key)).map(c=><option key={c.Key} value={c.Key}>{nameOf(c)}</option>)}
+        </select>
+        {destination==='new'&&<input name="mergeName" required aria-label="New category name" placeholder="New name (emoji welcome)"/>}
+        <button className="primary" disabled={!!mergePending}>{mergePending==='bulk'?'Applying…':'Merge selected'}</button>
+        <button type="button" className="ghost" onClick={()=>{setSelected([]);setDestination('')}}>Clear selection</button>
+      </form>}
+      {(data.categoryMergeSuggestions??[]).length>0&&<details className="merge-suggestions"><summary>Suggested merges ({data.categoryMergeSuggestions.length})</summary>
+        {data.categoryMergeSuggestions.map(suggestion=><div className="line" key={suggestion.Target}>
+          <span className="grow">{suggestion.Sources.map(categoryLabel).join(', ')} → <b>{categoryLabel(suggestion.Target)}</b></span>
+          <button type="button" className="ghost" disabled={!!mergePending} onClick={()=>void merge(suggestion,suggestion.Target)}>{mergePending===suggestion.Target?'Applying…':'Merge'}</button>
+        </div>)}
+      </details>}
       {data.categories.filter(c=>nameOf(c).toLowerCase().includes(q.toLowerCase())).map(c=><div key={c.Number}>
-        <div className="line"><button className="browser-label grow" aria-expanded={opened===c.Number} onClick={()=>open(opened===c.Number?undefined:c.Number)}><b>{nameOf(c)}</b><small>Order {c.Order} · {fmt.format(data.categoryCounts[c.Key]||0)} channels · {opened===c.Number?'− Close channels':'+ Browse channels'}</small></button>{c.Dynamic&&<Pill tone={recently(c.FirstSeen)?'green':'neutral'}>{recently(c.FirstSeen)?'New':'Dynamic'}</Pill>}{c.Hidden&&<Pill>Hidden</Pill>}<button className="ghost" onClick={()=>setID(id===c.Number?undefined:c.Number)}>Edit</button></div>
+        <div className="line">{selectable(c.Key)&&<input type="checkbox" aria-label={'Select '+nameOf(c)+' for merge'} checked={sources.includes(c.Key)} onChange={e=>{
+          const checked=e.target.checked;setSelected(current=>checked?[...current,c.Key]:current.filter(key=>key!==c.Key))
+          if(checked&&destination===c.Key)setDestination('')
+        }}/>}
+        <button className="browser-label grow" aria-expanded={opened===c.Number} onClick={()=>open(opened===c.Number?undefined:c.Number)}><b>{nameOf(c)}</b><small>Order {c.Order} · {fmt.format(data.categoryCounts[c.Key]||0)} channels · {opened===c.Number?'− Close channels':'+ Browse channels'}</small></button>{c.Dynamic&&<Pill tone={recently(c.FirstSeen)?'green':'neutral'}>{recently(c.FirstSeen)?'New':'Dynamic'}</Pill>}{c.Hidden&&<Pill>Hidden</Pill>}
+        {aliases.filter(a=>a.Source===c.Key).map(a=><span key={a.Source} className="toolbar"><Pill>Merged into {categoryLabel(a.Target)}</Pill><button className="ghost" disabled={!!mergePending} onClick={async()=>{
+          setMergePending(a.Source);await change('category-merges','DELETE',{Source:a.Source},'Category unmerged');setMergePending('')
+        }}>{mergePending===a.Source?'Applying…':'Unmerge'}</button></span>)}
+        <button className="ghost" onClick={()=>setID(id===c.Number?undefined:c.Number)}>Edit</button></div>
         {id===c.Number&&<CategoryForm category={c} save={async payload=>{
           if(payload.Name===c.Override&&payload.Order===c.Order&&payload.Hidden===c.Hidden){setID(undefined);return}
           if(await change('categories/'+c.Number+'?async=1','PUT',payload,'Category updated'))setID(undefined)
@@ -665,12 +707,31 @@ function DeviceCredentials({base,secret,dismiss}:{base:string;secret:Secret;dism
   return <div className="banner credentials"><ShieldCheck size={20}/><div className="grow"><h3>Save these credentials now</h3><p>The password is shown only once.</p><dl>{entries.map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd><button className="ghost" aria-label={'Copy '+label} onClick={()=>void copy(label,value)}>Copy</button></div>)}</dl><small role="status">{copied}</small></div><button className="icon" aria-label="Dismiss device credentials" onClick={dismiss}><X size={17}/></button></div>
 }
 
+type AccountFilter = 'all'|'active'|'expiring'|'expired'|'suspended'|'streaming'
+type AccountSort = 'name'|'status'|'expiry'|'streams'|'seen'
+const accountFilters:Record<AccountFilter,string> = {all:'All accounts',active:'Active',expiring:'Expiring in 7 days',expired:'Expired',suspended:'Suspended',streaming:'Streaming now'}
+const isExpiring=(a:Account)=>a.Status==='Active'&&a.DaysLeft!==null&&a.DaysLeft<=7
+const isStreaming=(a:Account)=>a.ActiveStreams>0
+function compareAccounts(a:Account,b:Account,key:AccountSort) {
+  switch(key) {
+    case 'name':return a.Name.localeCompare(b.Name)
+    case 'status':return a.Status.localeCompare(b.Status)
+    case 'expiry':return (a.Expiry||'9999-12-31').localeCompare(b.Expiry||'9999-12-31')
+    case 'streams':return a.ActiveStreams-b.ActiveStreams
+    case 'seen':return (a.LastSeen||'').localeCompare(b.LastSeen||'')
+  }
+}
+
 function Devices({data,run}:View) {
   const [secret,setSecret]=useState<Secret>()
   const [accounts,setAccounts]=useState<Accounts>()
   const [readError,setReadError]=useState('')
   const [version,refresh]=useState(0)
   const [createVersion,resetCreate]=useState(0)
+  const [search,setSearch]=useState('')
+  const [filter,setFilter]=useState<AccountFilter>('all')
+  const [sort,setSort]=useState<{key:AccountSort;descending:boolean}>({key:'name',descending:false})
+  const [opened,setOpened]=useState<string>()
   const createRequest=useRef({body:'',id:''})
   const saved=(credentials?:Secret)=>{if(credentials?.password)setSecret(credentials);refresh(v=>v+1)}
   useEffect(()=>{
@@ -682,6 +743,15 @@ function Devices({data,run}:View) {
     const timer=window.setInterval(update,5000)
     return ()=>{mounted=false;window.clearInterval(timer)}
   },[version,data.devices.length])
+  const accountRows=accounts?.accounts??[]
+  const summaries:[AccountFilter,number][]=[['all',accountRows.length],['active',accountRows.filter(a=>a.Status==='Active').length],['streaming',accountRows.filter(isStreaming).length],['expiring',accountRows.filter(isExpiring).length]]
+  const matchesFilter=(a:Account)=>filter==='all'||(filter==='streaming'?isStreaming(a):filter==='expiring'?isExpiring(a):a.Status.toLowerCase()===filter)
+  const query=search.trim().toLowerCase()
+  const visible=accountRows.filter(a=>matchesFilter(a)&&(!query||[a.Name,a.Username,a.IP,a.Notes].some(s=>s.toLowerCase().includes(query))))
+    .sort((a,b)=>(sort.descending?-1:1)*compareAccounts(a,b,sort.key)||a.Username.localeCompare(b.Username))
+  const activeAccount=visible.find(a=>a.Username===opened)
+  const activeDevice=activeAccount&&data.devices.find(d=>d.Username===activeAccount.Username)
+  const sortable=(key:AccountSort,label:string)=><th scope="col" aria-sort={sort.key!==key?'none':sort.descending?'descending':'ascending'}><button className="account-sort" onClick={()=>setSort(s=>({key,descending:s.key===key?!s.descending:key==='streams'||key==='seen'}))}>{label} {sort.key===key&&(sort.descending?'↓':'↑')}</button></th>
   return <>
     <Heading title="Devices" detail="Give each player separate credentials and choose which categories it receives."/>
     {secret&&<DeviceCredentials key={secret.password} base={data.base} secret={secret} dismiss={()=>setSecret(undefined)}/>}
@@ -703,21 +773,32 @@ function Devices({data,run}:View) {
     </Card>
     <Card title="Accounts" caption="Playback and last-seen activity refresh every 5 seconds. Last-seen IP is the connecting address.">
       {readError&&<p className="device-error" role="alert">{readError}</p>}
-      {!accounts?<p role="status">Loading accounts…</p>:accounts.accounts.length?<div className="account-scroll"><table className="account-table"><thead><tr>
-        <th>Account</th><th>Status</th><th>Active through</th><th>Streams</th><th>Watching now</th><th>Last seen / IP</th>
-      </tr></thead><tbody>{accounts.accounts.map(account=><tr key={account.Username}>
-        <td><b>{account.Name}</b><small>{account.Username}</small>{account.Notes&&<small>{account.Notes}</small>}</td>
-        <td><Pill tone={account.Status==='Active'?'green':'neutral'}>{account.Status}</Pill></td>
-        <td>{account.Expiry||'Never'}{account.DaysLeft!==null&&<small>{account.DaysLeft} days left</small>}</td>
-        <td>{account.ActiveStreams} / {account.MaxStreams||'Unlimited'}<small>{account.LiveStreams} live · {account.VODStreams} VOD</small></td>
-        <td>{account.Watching.length?account.Watching.map((watch,i)=><small key={i}>{watch.Kind}: {watch.Title}{watch.Provider&&' · '+watch.Provider}{watch.Count>1&&' ×'+watch.Count}</small>):'—'}</td>
-        <td>{account.LastSeen?stamp(account.LastSeen):'Not yet'}{account.IP&&<small>{account.IP}</small>}</td>
-      </tr>)}</tbody></table></div>:<p>No accounts yet.</p>}
-      {accounts&&<p>Provider connections in use (shared across devices): {Object.entries(accounts.providers).map(([name,count])=>name+': '+count).join(' · ')||'None'}</p>}
+      {!accounts?<p role="status">Loading accounts…</p>:<>
+        <div className="account-summary">{summaries.map(([kind,count])=><button className="ghost" key={kind} aria-pressed={filter===kind} onClick={()=>{setFilter(kind);setOpened(undefined)}}><b>{fmt.format(count)}</b> {accountFilters[kind]}</button>)}</div>
+        <div className="toolbar"><label className="search"><Search size={16}/><input aria-label="Search accounts" placeholder="Search name, username, notes or IP" value={search} onChange={e=>{setSearch(e.target.value);setOpened(undefined)}}/></label>
+          <select aria-label="Filter accounts" value={filter} onChange={e=>{setFilter(e.target.value as AccountFilter);setOpened(undefined)}}>{Object.entries(accountFilters).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select>
+          <small>{visible.length} of {accountRows.length} accounts</small>
+        </div>
+        {visible.length?<div className="account-scroll"><table className="account-table"><thead><tr>
+          {sortable('name','Account')}{sortable('status','Status')}{sortable('expiry','Active through')}{sortable('streams','Streams')}{sortable('seen','Last seen')}
+        </tr></thead><tbody>{visible.map(account=><Fragment key={account.Username}><tr className={opened===account.Username?'selected':''}>
+          <td><button className="account-sort" aria-expanded={opened===account.Username} aria-controls={opened===account.Username?'device-account-drawer':undefined} onClick={()=>setOpened(old=>old===account.Username?undefined:account.Username)}><b>{account.Name}</b><small>{account.Username} · {opened===account.Username?'Close details':'Open details'}</small></button></td>
+          <td><Pill tone={isExpiring(account)?'amber':account.Status==='Active'?'green':'neutral'}>{account.Status}</Pill></td>
+          <td>{account.Expiry||'Never'}{account.DaysLeft!==null&&<><small>{account.DaysLeft} days left</small><meter className="account-meter" aria-label="Days remaining, up to 30" value={Math.min(account.DaysLeft,30)} max={30} low={7} optimum={30}/></>}</td>
+          <td>{account.ActiveStreams} / {account.MaxStreams||'Unlimited'}{account.MaxStreams>0&&<meter className="account-meter" aria-label="Stream slots in use" value={Math.min(account.ActiveStreams,account.MaxStreams)} max={account.MaxStreams} high={account.MaxStreams} optimum={0}/>}<small>{account.LiveStreams} live · {account.VODStreams} VOD</small></td>
+          <td>{account.LastSeen?stamp(account.LastSeen):'Not yet'}</td>
+        </tr>{activeDevice&&activeAccount?.Username===account.Username&&<tr><td className="account-drawer" colSpan={5} id="device-account-drawer"><div role="region" aria-label={account.Name+' details'}><AccountDetails d={activeDevice} account={account} data={data} run={run} saved={saved} close={()=>setOpened(undefined)}/></div></td></tr>}</Fragment>)}</tbody></table></div>:<p>{accountRows.length?'No accounts match.':'No accounts yet.'}</p>}
+        <p className="account-providers">Provider connections in use (shared): {Object.entries(accounts.providers).map(([name,count])=>name+': '+count).join(' · ')||'None'}</p>
+      </>}
     </Card>
-    <Card title="Registered devices">
-      {data.devices.length?data.devices.map(d=><div key={d.Username}><div className="line"><span className="tile-icon"><Monitor size={17}/></span><div className="grow"><b>{d.Name}</b><small>{d.Username}</small></div><button className="ghost danger" onClick={()=>{if(confirm('Revoke this device’s access?'))void run('devices/'+d.Username,'DELETE')}}>Revoke</button></div>
-        {accounts?.accounts.filter(account=>account.Username===d.Username).map(account=><details key={account.Username}><summary>Subscription and account actions</summary>
+  </>
+}
+
+function AccountDetails({d,account,data,run,saved,close}:{d:Device;account:Account;data:State;run:View['run'];saved:(credentials?:Secret)=>void;close:()=>void}) {
+  return <><div className="toolbar"><div className="grow"><h3>{account.Name}</h3><small>{account.Username} · Last seen IP: {account.IP||'—'}</small>{account.Notes&&<p>{account.Notes}</p>}</div>
+    <button className="ghost danger" onClick={()=>{if(confirm('Revoke this device’s access?'))void run('devices/'+d.Username,'DELETE')}}>Revoke</button><button className="ghost" onClick={close}>Close details</button></div>
+    <div className="toolbar"><b>Watching now:</b> {account.Watching.length?account.Watching.map((watch,i)=><Pill key={i}>{watch.Kind}: {watch.Title}{watch.Provider&&' · '+watch.Provider}{watch.Count>1&&' ×'+watch.Count}</Pill>):'Nothing playing'}</div>
+        <details open><summary>Subscription and account actions</summary>
           <DeviceForm path={'devices/'+d.Username+'/subscription'} label="Save subscription" key={JSON.stringify([account.Start,account.Expiry,account.Suspended,account.Notes])} makeBody={subscriptionFields} onSaved={saved}>
             <div className="form-grid"><label>Start date<input type="date" name="Start" defaultValue={account.Start}/></label><label>Active through (UTC, blank = never)<input type="date" name="Expiry" defaultValue={account.Expiry}/></label>
               <label>Notes<textarea name="Notes" maxLength={4096} defaultValue={account.Notes}/></label><label className="check"><input type="checkbox" name="Suspended" defaultChecked={account.Suspended}/> Suspend account</label></div>
@@ -725,7 +806,7 @@ function Devices({data,run}:View) {
           <DeviceForm path={'devices/'+d.Username+'/extend'} method="POST" label="Extend subscription" makeBody={durationFields} onSaved={saved}><SubscriptionLength/></DeviceForm>
           <div className="toolbar"><DeviceForm path={'devices/'+d.Username+'/reset-password'} method="POST" label="Reset password" reset makeBody={fd=>({Password:String(fd.get('Password'))})} onSaved={saved}><DevicePassword/></DeviceForm>
             <DeviceForm path={'devices/'+d.Username+'/kick'} method="POST" label="Kick streams" makeBody={()=>({})} onSaved={saved}/></div>
-        </details>)}
+        </details>
         <details><summary>Playback · {d.Playback.Quality||'Auto'} · {d.Playback.MaxStreams||'Unlimited'}</summary>
           <DeviceForm path={'devices/'+d.Username+'/playback'} label="Save playback profile" key={JSON.stringify(d.Playback)} onSaved={saved} makeBody={fd=>({
             Quality:String(fd.get('quality')),MaxStreams:Number(fd.get('limit')),NormalizeTimestamps:fd.has('normalize')
@@ -757,8 +838,6 @@ function Devices({data,run}:View) {
             </fieldset>)}
           </DeviceForm>
         </details>
-      </div>):<Empty icon={Monitor} title="No devices registered">Create an account for a TV box or phone.</Empty>}
-    </Card>
   </>
 }
 

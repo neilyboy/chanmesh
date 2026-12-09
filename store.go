@@ -8,8 +8,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -140,6 +142,7 @@ type State struct {
 	Rules                     map[string]string
 	RuleLabels                map[string]string
 	LineupRules               []lineupRule
+	CategoryAliases           []categoryAlias
 	SourceCategories          map[string]string
 	ChannelCategories         map[int]string
 	ChannelOrder              map[int]int
@@ -295,19 +298,59 @@ func (s *Store) encrypt(value any) ([]byte, error) {
 	return s.box.Seal(nonce, nonce, raw, nil), nil
 }
 
+func (s *State) copyForUpdate() *State {
+	next := *s
+	// Published inventory and channel details are immutable; writers replace them.
+	next.Providers = make(map[string]*Provider, len(s.Providers))
+	for id, provider := range s.Providers {
+		copy := *provider
+		next.Providers[id] = &copy
+	}
+	next.Channels = slices.Clone(s.Channels)
+	next.Categories = make(map[string]*Category, len(s.Categories))
+	for key, category := range s.Categories {
+		copy := *category
+		next.Categories[key] = &copy
+	}
+	next.Reviews = slices.Clone(s.Reviews)
+	next.Rules = maps.Clone(s.Rules)
+	next.RuleLabels = maps.Clone(s.RuleLabels)
+	next.LineupRules = slices.Clone(s.LineupRules)
+	next.CategoryAliases = slices.Clone(s.CategoryAliases)
+	next.SourceCategories = maps.Clone(s.SourceCategories)
+	next.ChannelCategories = maps.Clone(s.ChannelCategories)
+	next.ChannelOrder = maps.Clone(s.ChannelOrder)
+	next.HiddenChannels = maps.Clone(s.HiddenChannels)
+	next.HiddenIdleSources = maps.Clone(s.HiddenIdleSources)
+	next.Forced = maps.Clone(s.Forced)
+	next.Identities = maps.Clone(s.Identities)
+	next.Alerts = slices.Clone(s.Alerts)
+	next.deviceState = s.deviceState.copyForUpdate()
+	return &next
+}
+
+func (d deviceState) copyForUpdate() deviceState {
+	next := deviceState{
+		Devices: maps.Clone(d.Devices), DeviceNames: maps.Clone(d.DeviceNames), DeviceProfiles: maps.Clone(d.DeviceProfiles),
+		DeviceAdult: maps.Clone(d.DeviceAdult), DeviceHideIdleSlots: maps.Clone(d.DeviceHideIdleSlots),
+		DeviceVOD: maps.Clone(d.DeviceVOD), DevicePlayback: maps.Clone(d.DevicePlayback), DeviceSubscriptions: maps.Clone(d.DeviceSubscriptions),
+	}
+	for user, keys := range next.DeviceProfiles {
+		next.DeviceProfiles[user] = slices.Clone(keys)
+	}
+	for user, profile := range next.DeviceVOD {
+		profile.Hidden = slices.Clone(profile.Hidden)
+		next.DeviceVOD[user] = profile
+	}
+	return next
+}
+
 func (s *Store) update(fn func(*State) error) error {
 	s.writer.Lock()
 	defer s.writer.Unlock()
 	current, _ := s.snapshot()
-	next := newState()
-	raw, err := json.Marshal(current)
-	if err != nil {
-		return err
-	}
-	if err = json.Unmarshal(raw, next); err != nil {
-		return err
-	}
-	if err = fn(next); err != nil {
+	next := current.copyForUpdate()
+	if err := fn(next); err != nil {
 		return err
 	}
 	next.Revision++

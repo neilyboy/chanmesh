@@ -256,6 +256,24 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 			a.enqueueAdminChange(w, adminChange{rebuild: true, apply: func(s *State) error { return applyLiveReviewSource(s, f) }})
 		}
 		return
+	case r.URL.Path == "/api/category-merges" && r.Method == "POST":
+		var f categoryMergeForm
+		if err = decode(w, r, &f); err != nil {
+			break
+		}
+		a.enqueueAdminChange(w, adminChange{rebuild: true, apply: func(s *State) error {
+			return applyCategoryMerge(s, f, time.Now())
+		}})
+		return
+	case r.URL.Path == "/api/category-merges" && r.Method == "DELETE":
+		var f struct{ Source string }
+		if err = decode(w, r, &f); err != nil {
+			break
+		}
+		a.enqueueAdminChange(w, adminChange{rebuild: true, apply: func(s *State) error {
+			return removeCategoryAlias(s, f.Source)
+		}})
+		return
 	case r.Method == "POST" && r.URL.Path == "/api/categories":
 		var f struct {
 			Name  string
@@ -298,7 +316,7 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 			}
 			if f.Category != "" {
 				s.ChannelCategories[number] = f.Category
-				c.Categories = []string{f.Category}
+				c.Categories = []string{s.categoryAliasIndex().target(f.Category, "")}
 			}
 			if f.Order != nil {
 				s.ChannelOrder[number] = *f.Order
@@ -660,7 +678,8 @@ func (a *App) readAPI(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		textJSON(w, 200, map[string]any{"providers": providers, "channels": len(s.Channels), "sources": totalSources, "review": len(s.Reviews) + len(a.vod.pendingReviews(s)),
-			"epg": epg, "categories": sortedCategories(s), "categoryCounts": counts, "settings": settings, "devices": devices,
+			"epg": epg, "categories": sortedCategories(s), "categoryCounts": counts, "categoryAliases": s.CategoryAliases,
+			"categoryMergeSuggestions": categoryMergeSuggestions(s), "settings": settings, "devices": devices,
 			"alerts": s.Alerts, "rules": s.Rules, "ruleLabels": s.RuleLabels, "lineupRules": s.LineupRules, "market": homeMarket(settings), "markets": availableMarkets(), "ntfy": s.Settings.NtfyURL != "", "base": baseURL(s, r), "vodCategories": vodCategories()})
 	case "/api/hidden":
 		items, err := hiddenSources(s, r, time.Now())

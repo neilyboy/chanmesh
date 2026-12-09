@@ -101,6 +101,16 @@ input[type=checkbox]{accent-color:#7ce8ad}
 .account-table{width:100%;border-collapse:collapse;text-align:left}
 .account-table th,.account-table td{padding:10px;vertical-align:top;border-bottom:1px solid var(--border)}
 .account-table small{display:block;margin-top:4px;color:var(--muted)}
+.account-summary{display:flex;flex-wrap:wrap;gap:8px;margin:6px 0 12px}
+.account-summary .ghost[aria-pressed=true]{border-color:#305844;background:#1a3528;color:var(--green)}
+.account-summary b{font-size:17px}
+.account-sort{background:none;border:0;text-align:left;padding:0;color:inherit}
+.account-sort:hover{color:var(--green)}
+.account-table tr.selected,.account-table .account-drawer{background:#16241d}
+.account-table .account-drawer{padding:14px}
+.account-meter{display:block;width:90px;height:8px;margin:4px 0}
+.account-providers{font-size:12px;color:var(--muted);margin-top:12px}
+.merge-suggestions{margin:8px 0}
 .device-error{color:#f59696}
 .device-spinner{animation:device-spin .8s linear infinite}
 @keyframes device-spin{to{transform:rotate(360deg)}}
