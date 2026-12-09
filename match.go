@@ -18,7 +18,7 @@ var nameRegion = regexp.MustCompile(`(?i)^(?:live\s*[|:]\s*)?(?:us|usa|uk|gb|gbr
 var endRegion = regexp.MustCompile(`(?i)\s*\((?:us|usa|uk|gb|canada|can|ca|au|aus|nz|ie|en|eng)\)\s*$`)
 var episodeTitle = regexp.MustCompile(`(?i)(?:\s*[[(](?:new|repeat|premiere|hd|live)[\])]\s*)+$`)
 var eventGroup = regexp.MustCompile(`(?i)\b(?:ppv|events?|replays?|pay[ -]+per[ -]+view)\b`)
-var emptyEvent = regexp.MustCompile(`(?i)\b(?:no (?:live |scheduled )?event(?:s)?(?: scheduled)?|off[ -]air|not in use|no game scheduled|placeholder|no stream available)\b`)
+var emptyEvent = regexp.MustCompile(`(?i)\b(?:no (?:live |scheduled )?events?(?: scheduled)?|events? (?:has |have )?ended|off[ -]air|not in use|no game scheduled|placeholder|no stream available)\b`)
 var numberedEvent = regexp.MustCompile(`\b\d{1,5}\s*$`)
 
 const eventClock = `(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?\s*(Z|[+-]\d{2}:?\d{2}|UTC|GMT|[ECMP][SD]T|BST)?\b`
@@ -214,7 +214,19 @@ func scheduledEvent(source Source, guide []Programme, now time.Time) (Programme,
 			schedule = append(schedule, p)
 		}
 	}
+	if idleEventNow(guide, now) {
+		return Programme{}, schedule, false
+	}
 	return named, schedule, false
+}
+
+func idleEventNow(guide []Programme, now time.Time) bool {
+	for _, p := range guide {
+		if !p.Start.After(now) && p.Stop.After(now) && emptyEvent.MatchString(p.Title) {
+			return true
+		}
+	}
+	return false
 }
 
 func qualifiedLocal(s Source) string {

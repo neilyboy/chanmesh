@@ -124,7 +124,7 @@ func (l lineup) category(c Channel) *Category {
 		if !l.inWindow(*c.Event) {
 			return nil
 		}
-	} else if slices.Contains(c.Categories, "events") && !(c.NumberedSlot && l.state.Settings.IncludeNumberedEvents) {
+	} else if slices.Contains(c.Categories, "events") && (!(c.NumberedSlot && l.state.Settings.IncludeNumberedEvents) || idleEventNow(c.Guide, l.now)) {
 		return nil
 	}
 	var best *Category

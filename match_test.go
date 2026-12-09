@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -291,6 +292,26 @@ func TestGuideRefreshDoesNotResurrectEndedEvent(t *testing.T) {
 	rebuild(s, stop)
 	if got := newLineup(s, nil, stop).channels(); len(got) != 0 {
 		t.Fatalf("ended event came back after guide refresh: %+v", got)
+	}
+}
+
+func TestIdleEventGuideHidesSlots(t *testing.T) {
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	s := newState()
+	s.Settings.IncludeNumberedEvents = true
+	p := &Provider{ID: "test", Enabled: true, Guide: map[string][]Programme{}}
+	for i, title := range []string{"TODAYS EVENT HAS ENDED", "Event ended", "No event"} {
+		id := fmt.Sprint(i)
+		p.Streams = append(p.Streams, Source{ID: id, Provider: p.ID, Name: "ESPN+ EVENT 11" + id, Group: "US Events", TVG: id})
+		p.Guide[id] = []Programme{{Start: now, Stop: now.Add(time.Hour), Title: title}}
+	}
+	p.Streams = append(p.Streams, Source{ID: "dated", Provider: p.ID, Name: "Fight Night 2026-01-01 11:00 UTC", Group: "US Events", TVG: "0"})
+	p.Guide["2"] = append(p.Guide["2"], Programme{Start: now.Add(time.Hour), Stop: now.Add(2 * time.Hour), Title: "A vs B"})
+	s.Providers[p.ID] = p
+	rebuild(s, now)
+	out := newLineup(s, nil, now).channels()
+	if len(out) != 1 || out[0].Name != "A vs B" {
+		t.Fatalf("expected only the real upcoming event, got %+v", out)
 	}
 }
 
