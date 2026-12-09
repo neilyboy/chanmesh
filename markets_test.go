@@ -24,6 +24,25 @@ func TestNationalMarketZIPCoverage(t *testing.T) {
 	}
 }
 
+func TestStarterStationMarketsRemainLocal(t *testing.T) {
+	for market, calls := range map[string]string{
+		"Washington":                    "WJLA WRC WUSA WTTG",
+		"Quad Cities":                   "WHBF WQAD KWQC KLJB",
+		"Champaign–Springfield–Decatur": "WAND WCIA WICS WRSP WILL",
+	} {
+		for _, call := range strings.Fields(calls) {
+			if got := taxonomy(Source{Name: call, Group: "US Locals"}, Settings{Market: market})[0].key; got != "locals" {
+				t.Errorf("%s did not appear in %s Locals: %s", call, market, got)
+			}
+		}
+	}
+	for label, market := range map[string]string{"NBC Davenport": "Quad Cities", "CBS Champaign": "Champaign–Springfield–Decatur", "NBC Washington DC": "Washington"} {
+		if !sourceInMarket(Source{Name: label}, "", market) {
+			t.Errorf("%s did not match %s", label, market)
+		}
+	}
+}
+
 func TestMarketSearchMatchesTownsAndTypos(t *testing.T) {
 	const peoria = "Peoria–Bloomington"
 	for _, query := range []string{"metamora", "Metamora, IL", "metmaora il", "peoria", "peoira", "Bloomington"} {

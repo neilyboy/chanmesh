@@ -71,13 +71,18 @@ func loadMarkets(data string) tvMarketIndex {
 				firstName[key] = name
 			}
 			addCity("", name)
+			addNameParts := func(label string) {
+				for _, part := range strings.FieldsFunc(label, func(ch rune) bool { return strings.ContainsRune("–-&/()", ch) }) {
+					if len(marketText(part)) >= 4 {
+						addCity("", part)
+					}
+				}
+			}
+			addNameParts(name)
 			for _, city := range cities {
 				addCity(city[0], city[1])
-			}
-			parts := strings.FieldsFunc(name, func(ch rune) bool { return strings.ContainsRune("–-&/()", ch) })
-			for _, part := range parts {
-				if len(marketText(part)) >= 4 {
-					addCity("", part)
+				if city[0] == "" {
+					addNameParts(city[1])
 				}
 			}
 			out.names = append(out.names, name)
@@ -108,6 +113,13 @@ func loadMarkets(data string) tvMarketIndex {
 		"WANF": {"Atlanta", "GA", "CBS"}, "WXTV": {"New York", "NY", "UNIVISION"},
 		"WEEK": {"Peoria–Bloomington", "IL", "NBC"}, "WTVP": {"Peoria–Bloomington", "IL", "PBS"},
 		"WMBD": {"Peoria–Bloomington", "IL", "CBS"}, "WYZZ": {"Peoria–Bloomington", "IL", "FOX"},
+		"WAND": {"Champaign–Springfield–Decatur", "IL", "NBC"}, "WCIA": {"Champaign–Springfield–Decatur", "IL", "CBS"},
+		"WICS": {"Champaign–Springfield–Decatur", "IL", "ABC"}, "WRSP": {"Champaign–Springfield–Decatur", "IL", "FOX"},
+		"WILL": {"Champaign–Springfield–Decatur", "IL", "PBS"},
+		"WHBF": {"Quad Cities", "IL", "CBS"}, "WQAD": {"Quad Cities", "IL", "ABC"},
+		"KWQC": {"Quad Cities", "IA", "NBC"}, "KLJB": {"Quad Cities", "IA", "FOX"},
+		"WJLA": {"Washington", "DC", "ABC"}, "WRC": {"Washington", "DC", "NBC"},
+		"WUSA": {"Washington", "DC", "CBS"}, "WTTG": {"Washington", "DC", "FOX"},
 	} {
 		out.stations[call] = market
 	}
