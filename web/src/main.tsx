@@ -271,6 +271,31 @@ function Categories({data,run}:View) {
   </>
 }
 
+function MarketPicker({markets,market,onChange}:{markets:string[];market:string;onChange:(value:string)=>void}) {
+  const [query,setQuery]=useState('')
+  const [results,setResults]=useState<string[]|null>(null)
+  const [failed,setFailed]=useState(false)
+  useEffect(()=>{
+    if(!query.trim())return
+    let current=true
+    const timer=setTimeout(()=>request<string[]>('markets?'+new URLSearchParams({q:query})).then(values=>{
+      if(current)setResults(values)
+    }).catch(()=>{if(current)setFailed(true)}),150)
+    return ()=>{current=false;clearTimeout(timer)}
+  },[query])
+  const options=query.trim()&&!failed?(results??[]):markets
+  return <>
+    <Field label="Find a TV market" hint={failed?'Search unavailable; choose from the full list.':query.trim()?(results===null?'Searching…':results.length===0?'No markets found. Try a nearby city.':fmt.format(results.length)+' matching markets'):undefined}>
+      <input type="search" value={query} placeholder="City, town, or market" onChange={e=>{setResults(null);setFailed(false);setQuery(e.target.value)}}/>
+    </Field>
+    <Field label="Market override"><select value={market} onChange={e=>onChange(e.target.value)}>
+      <option value="">Automatic from ZIP</option>
+      {market&&!options.includes(market)&&<option>{market}</option>}
+      {options.map(name=><option key={name}>{name}</option>)}
+    </select></Field>
+  </>
+}
+
 function ConfigForm({data,run,locals}:{data:State;run:Run;locals?:boolean}) {
   const [zip,setZip]=useState(data.settings.ZIP)
   const [market,setMarket]=useState(data.settings.Market)
@@ -287,7 +312,7 @@ function ConfigForm({data,run,locals}:{data:State;run:Run;locals?:boolean}) {
         void run('settings','PUT',body,locals?'Home market settings saved':'Changes saved')
       }}>
         {locals?<><Field label="ZIP code" hint={data.market?'Current market: '+data.market:values.ZIP?'This ZIP is outside the bundled market table.':undefined}><input value={zip} onChange={e=>setZip(e.target.value)} inputMode="numeric" placeholder="Five-digit ZIP"/></Field>
-          <Field label="Market override"><select value={market} onChange={e=>setMarket(e.target.value)}><option value="">Automatic from ZIP</option>{data.markets.map(name=><option key={name}>{name}</option>)}</select></Field>
+          <MarketPicker markets={data.markets} market={market} onChange={setMarket}/>
           <label className="check"><input type="checkbox" checked={spanish} onChange={e=>setSpanish(e.target.checked)}/> Include Spanish-language US stations</label></>:<>
           <div className="form-grid">
             <Field label="Public base URL"><input name="public" type="url" defaultValue={values.PublicURL} placeholder="https://…"/></Field>

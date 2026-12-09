@@ -68,7 +68,8 @@ func TestSettingsHomeMarket(t *testing.T) {
 	}{
 		{`{"GuideDays":3,"ZIP":"99999"}`, "", 400},
 		{`{"GuideDays":3,"ZIP":"99999","Market":"Peoria–Bloomington"}`, "Peoria–Bloomington", 200},
-		{`{"GuideDays":3,"ZIP":" 61500 "}`, "Peoria–Bloomington", 200},
+		{`{"GuideDays":3,"ZIP":" 61602 "}`, "Peoria–Bloomington", 200},
+		{`{"GuideDays":3,"ZIP":"61602-1234"}`, "Peoria–Bloomington", 200},
 		{`{"GuideDays":3,"Market":"Invented"}`, "", 400},
 		{`{"GuideDays":3}`, "", 200},
 	} {
@@ -86,6 +87,15 @@ func TestSettingsHomeMarket(t *testing.T) {
 				t.Fatalf("market=%q, want %q", got, tc.market)
 			}
 		}
+	}
+	r := httptest.NewRequest("GET", "/api/markets?q=metmaora+il", nil)
+	r.SetBasicAuth("admin", admin)
+	w := httptest.NewRecorder()
+	app.handler().ServeHTTP(w, r)
+	var matches []string
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &matches) != nil ||
+		len(matches) == 0 || matches[0] != "Peoria–Bloomington" {
+		t.Fatalf("market search: HTTP %d, %s", w.Code, w.Body)
 	}
 }
 

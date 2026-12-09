@@ -46,8 +46,9 @@ type channelView struct {
 }
 
 var (
-	deviceName = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,40}$`)
-	zipCode    = regexp.MustCompile(`^[0-9]{5}$`)
+	deviceName  = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,40}$`)
+	zipCode     = regexp.MustCompile(`^[0-9]{5}$`)
+	zipPlusFour = regexp.MustCompile(`^[0-9]{5}-[0-9]{4}$`)
 )
 
 func page(r *http.Request, total int) (int, int) {
@@ -134,6 +135,9 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 				return errors.New("guide window must be 1–7 days")
 			}
 			form.ZIP = strings.TrimSpace(form.ZIP)
+			if zipPlusFour.MatchString(form.ZIP) {
+				form.ZIP = form.ZIP[:5]
+			}
 			if form.ZIP != "" && !zipCode.MatchString(form.ZIP) {
 				return errors.New("enter a five-digit ZIP or leave it blank")
 			}
@@ -395,6 +399,10 @@ func maxTime(a, b time.Time) time.Time {
 }
 
 func (a *App) readAPI(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/api/markets" {
+		textJSON(w, 200, searchMarkets(r.URL.Query().Get("q")))
+		return
+	}
 	s, _ := a.store.snapshot()
 	switch r.URL.Path {
 	case "/api/playback":

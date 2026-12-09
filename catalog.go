@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -28,28 +27,6 @@ func streamName(s string) string {
 	return strings.Join(strings.Fields(strings.TrimSpace(quality.ReplaceAllString(regionPrefix.ReplaceAllString(s, ""), " "))), " ")
 }
 
-type market struct{ State, Name string }
-
-var stations = map[string]market{
-	"WABC": {"NY", "New York"}, "WNBC": {"NY", "New York"}, "WCBS": {"NY", "New York"}, "WNYW": {"NY", "New York"}, "WXTV": {"NY", "New York"},
-	"KABC": {"CA", "Los Angeles"}, "KNBC": {"CA", "Los Angeles"}, "KCBS": {"CA", "Los Angeles"}, "KTTV": {"CA", "Los Angeles"}, "KMEX": {"CA", "Los Angeles"},
-	"WLS": {"IL", "Chicago"}, "WMAQ": {"IL", "Chicago"}, "WBBM": {"IL", "Chicago"}, "WFLD": {"IL", "Chicago"}, "WGBO": {"IL", "Chicago"},
-	"WEEK": {"IL", "Peoria–Bloomington"}, "WHOI": {"IL", "Peoria–Bloomington"}, "WMBD": {"IL", "Peoria–Bloomington"}, "WYZZ": {"IL", "Peoria–Bloomington"}, "WTVP": {"IL", "Peoria–Bloomington"},
-	"WAND": {"IL", "Champaign–Springfield–Decatur"}, "WCIA": {"IL", "Champaign–Springfield–Decatur"}, "WICS": {"IL", "Champaign–Springfield–Decatur"}, "WRSP": {"IL", "Champaign–Springfield–Decatur"}, "WILL": {"IL", "Champaign–Springfield–Decatur"},
-	"WREX": {"IL", "Rockford"}, "WIFR": {"IL", "Rockford"}, "WTVO": {"IL", "Rockford"}, "WQRF": {"IL", "Rockford"},
-	"WHBF": {"IL", "Quad Cities"}, "WQAD": {"IL", "Quad Cities"}, "KWQC": {"IA", "Quad Cities"}, "KLJB": {"IA", "Quad Cities"},
-	"KGO": {"CA", "San Francisco"}, "KNTV": {"CA", "San Francisco"}, "KPIX": {"CA", "San Francisco"}, "KTVU": {"CA", "San Francisco"},
-	"KTRK": {"TX", "Houston"}, "KPRC": {"TX", "Houston"}, "KHOU": {"TX", "Houston"}, "KRIV": {"TX", "Houston"},
-	"WFAA": {"TX", "Dallas–Fort Worth"}, "KXAS": {"TX", "Dallas–Fort Worth"}, "KTVT": {"TX", "Dallas–Fort Worth"}, "KDFW": {"TX", "Dallas–Fort Worth"},
-	"WPVI": {"PA", "Philadelphia"}, "WCAU": {"PA", "Philadelphia"}, "KYW": {"PA", "Philadelphia"}, "WTXF": {"PA", "Philadelphia"},
-	"WCVB": {"MA", "Boston"}, "WBTS": {"MA", "Boston"}, "WBZ": {"MA", "Boston"}, "WFXT": {"MA", "Boston"},
-	"WSB": {"GA", "Atlanta"}, "WXIA": {"GA", "Atlanta"}, "WANF": {"GA", "Atlanta"}, "WAGA": {"GA", "Atlanta"},
-	"WPLG": {"FL", "Miami"}, "WTVJ": {"FL", "Miami"}, "WFOR": {"FL", "Miami"}, "WSVN": {"FL", "Miami"},
-	"KOMO": {"WA", "Seattle"}, "KING": {"WA", "Seattle"}, "KIRO": {"WA", "Seattle"}, "KCPQ": {"WA", "Seattle"},
-	"KMGH": {"CO", "Denver"}, "KUSA": {"CO", "Denver"}, "KCNC": {"CO", "Denver"}, "KDVR": {"CO", "Denver"},
-	"WJLA": {"DC", "Washington"}, "WRC": {"DC", "Washington"}, "WUSA": {"DC", "Washington"}, "WTTG": {"DC", "Washington"},
-}
-
 func station(name string) string {
 	for _, m := range stationPattern.FindAllString(name, -1) {
 		callsign := strings.Split(m, "-")[0]
@@ -61,63 +38,6 @@ func station(name string) string {
 		}
 	}
 	return ""
-}
-
-func zipMarket(zip string) string {
-	if len(zip) != 5 {
-		return ""
-	}
-	p, _ := strconv.Atoi(zip[:3])
-	switch {
-	case p >= 100 && p <= 104 || p >= 110 && p <= 116:
-		return "New York"
-	case p >= 900 && p <= 908:
-		return "Los Angeles"
-	case p == 606 || p == 607 || p == 608:
-		return "Chicago"
-	case p >= 615 && p <= 617:
-		return "Peoria–Bloomington"
-	case p == 618 || p == 625 || p == 627:
-		return "Champaign–Springfield–Decatur"
-	case p == 611:
-		return "Rockford"
-	case p == 528:
-		return "Quad Cities"
-	case p >= 940 && p <= 941 || p >= 944 && p <= 946:
-		return "San Francisco"
-	case p >= 770 && p <= 772:
-		return "Houston"
-	case p == 750 || p == 752 || p == 761:
-		return "Dallas–Fort Worth"
-	case p == 191:
-		return "Philadelphia"
-	case p >= 21 && p <= 22:
-		return "Boston"
-	case p == 303 || p == 311:
-		return "Atlanta"
-	case p == 331 || p == 332:
-		return "Miami"
-	case p == 981:
-		return "Seattle"
-	case p == 802:
-		return "Denver"
-	case p == 200 || p == 202 || p == 203 || p == 204 || p == 205:
-		return "Washington"
-	}
-	return ""
-}
-
-func availableMarkets() []string {
-	seen := map[string]bool{}
-	for _, market := range stations {
-		seen[market.Name] = true
-	}
-	out := make([]string, 0, len(seen))
-	for name := range seen {
-		out = append(out, name)
-	}
-	sort.Strings(out)
-	return out
 }
 
 func homeMarket(settings Settings) string {
@@ -157,7 +77,10 @@ func affiliateNetwork(s Source, callsign string) string {
 			return strings.ToUpper(network)
 		}
 	}
-	return affiliateNetworks[callsign]
+	if network := affiliateNetworks[callsign]; network != "" {
+		return network
+	}
+	return stations[callsign].Network
 }
 
 type family struct {
@@ -187,12 +110,11 @@ func taxonomy(s Source, settings Settings) []family {
 	if isEvent(s) {
 		return []family{{"events", "PPV / Events", 66, false}}
 	}
-	if st := station(s.Name); st != "" || qualifiedLocal(s) != "" || contains("local", "locals", "affiliate", "affiliates") {
-		m := stations[st].Name
-		near := homeMarket(settings)
-		if near != "" && (near == m || m == "" && localMarketMatches(s, near)) {
-			return []family{{"locals", "Locals", 20, false}}
-		}
+	st := station(s.Name)
+	if near := homeMarket(settings); near != "" && sourceInMarket(s, st, near) {
+		return []family{{"locals", "Locals", 20, false}}
+	}
+	if st != "" || qualifiedLocal(s) != "" || contains("local", "locals", "affiliate", "affiliates") {
 		net := affiliateNetwork(s, st)
 		switch net {
 		case "ABC", "NBC", "CBS", "FOX", "PBS", "CW":
@@ -478,6 +400,11 @@ func rebuild(s *State, now time.Time) {
 				if local := qualifiedLocal(source); local != "" {
 					c.aliases = append(c.aliases, "local:"+local)
 				}
+				if near := homeMarket(s.Settings); near != "" && sourceInMarket(source, c.callsign, near) {
+					if network := affiliateNetwork(source, c.callsign); network != "" {
+						c.aliases = append(c.aliases, "home-network:"+near+":"+network)
+					}
+				}
 				name := normalizedName(source.Name)
 				if len(name) >= 3 && (c.callsign != "" || !strings.Contains(normal(source.Group), "local")) {
 					c.aliases = append(c.aliases, "name:"+name)
@@ -554,7 +481,7 @@ func rebuild(s *State, now time.Time) {
 		sets[j].parent = i
 		return true
 	}
-	for _, class := range []string{"forced:", "epg:", "tvg:", "station:", "local:", "event:", "name:"} {
+	for _, class := range []string{"forced:", "epg:", "tvg:", "station:", "local:", "home-network:", "event:", "name:"} {
 		index := map[string][]int{}
 		for i, c := range list {
 			for _, key := range c.aliases {

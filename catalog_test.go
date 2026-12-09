@@ -52,7 +52,7 @@ func TestCatalog(t *testing.T) {
 
 func TestLocalLineupUsesHomeMarketAndNationalNetworks(t *testing.T) {
 	s := newState()
-	s.Settings.ZIP = "61600"
+	s.Settings.ZIP = "61602"
 	s.Categories["us-local:illinois:nbc"] = &Category{Key: "us-local:illinois:nbc"}
 	p := &Provider{ID: "test", Enabled: true}
 	for i, name := range []string{"NBC WEEK", "WEEK-TV HD", "ABC WHOI", "WABC", "KNBC", "ION KXYZ", "WXTV", "AZ | Peoria | ABC"} {
@@ -75,6 +75,12 @@ func TestLocalLineupUsesHomeMarketAndNationalNetworks(t *testing.T) {
 	if s.Categories["us-local:illinois:nbc"] != nil {
 		t.Fatal("obsolete state category remains")
 	}
+	p.Streams = append(p.Streams, Source{ID: "city", Provider: p.ID, Name: "US | IL | Bloomington | ABC", Group: "US Locals"})
+	rebuild(s, now)
+	if got := counts(); got["Locals"] != 2 {
+		t.Fatalf("city-only duplicate did not merge with its home-market network: %v", got)
+	}
+	p.Streams = p.Streams[:len(p.Streams)-1]
 	s.Settings.ZIP = ""
 	rebuild(s, now)
 	if got := counts(); s.Categories["locals"] != nil || got["National ABC"] != 3 || got["National NBC"] != 2 || got["National Other"] != 1 || len(got) != 3 {

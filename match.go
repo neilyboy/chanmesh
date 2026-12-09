@@ -251,17 +251,3 @@ func qualifiedLocal(s Source) string {
 	}
 	return state + ":" + market + ":" + net
 }
-
-func localMarketMatches(s Source, market string) bool {
-	state, rest, _ := strings.Cut(qualifiedLocal(s), ":")
-	city, _, _ := strings.Cut(rest, ":")
-	if city == "" || !strings.Contains(" "+normal(market)+" ", " "+city+" ") {
-		return false
-	}
-	for _, station := range stations {
-		if station.Name == market && strings.EqualFold(station.State, state) {
-			return true
-		}
-	}
-	return false
-}
