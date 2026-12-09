@@ -40,6 +40,44 @@ func TestDevicePlaybackBudgetAcrossTransports(t *testing.T) {
 	}
 }
 
+func TestAdaptiveQualityRequiresAHealthySharedSource(t *testing.T) {
+	app, e := streamFixtureApp(context.Background(), "https://example.invalid/live", "")
+	app.hls.ffmpeg = "fixture"
+	now := time.Now()
+	b := &broadcast{ctx: context.Background(), devices: map[string]int{"one": 1},
+		source: "p:1", sourceSince: now.Add(-time.Minute), lastTS: now}
+	e.sessions[1] = b
+	e.health[b.source] = SourceHealth{Height: 1080}
+	get := func(password, from string) (int, string) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		app.handler().ServeHTTP(w, httptest.NewRequest("GET", "/adaptive-quality/1?username=one&password="+password+"&from="+from, nil))
+		return w.Code, strings.TrimSpace(w.Body.String())
+	}
+	if status, _ := get("invalid", ""); status != 401 {
+		t.Fatalf("unauthenticated negotiation: %d", status)
+	}
+	if _, body := get("fixture-only", ""); body != `{"quality":""}` {
+		t.Fatalf("solo client should stay raw: %s", body)
+	}
+	b.devices["two"] = 1
+	if _, body := get("fixture-only", ""); body != `{"quality":"720p"}` {
+		t.Fatalf("1080p should step down to 720p: %s", body)
+	}
+	if _, body := get("fixture-only", "720p"); body != `{"quality":"480p"}` {
+		t.Fatalf("720p should step down to 480p: %s", body)
+	}
+	e.state().DevicePlayback["one"] = devicePlayback{Quality: "Original"}
+	if _, body := get("fixture-only", ""); body != `{"quality":""}` {
+		t.Fatalf("Original should disable adaptation: %s", body)
+	}
+	delete(e.state().DevicePlayback, "one")
+	b.lastTS = now.Add(-e.stall)
+	if _, body := get("fixture-only", ""); body != `{"quality":""}` {
+		t.Fatalf("a stalled upstream should not be transcoded: %s", body)
+	}
+}
+
 func TestDeviceQualitySharesTranscodeAndUpstream(t *testing.T) {
 	raw := generatedTS(t)
 	p, hits, _ := mediaFixture(t, raw, 0xaa, nil, false)

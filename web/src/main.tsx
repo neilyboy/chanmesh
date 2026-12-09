@@ -10,7 +10,7 @@ type Source = {ID:string;Provider:string;Name:string;Group:string;TVG:string}
 type Channel = {ID:number;Name:string;Sources:Source[];Categories:string[];Programmes:number}
 type Review = {ID:string;Provider:string;Group:string;Reason:string;Count:number;English:number;NonEnglish:number}
 type Config = {PublicURL:string;NtfyURL:string;ZIP:string;Market:string;GuideDays:number;IncludeSpanish:boolean;SportsSubgroups:boolean;Include247:boolean;IncludeNumberedEvents:boolean}
-type Device = {Name:string;Username:string;Categories:string[]|null;VOD:{Hidden:string[]|null};Playback:{MaxStreams:number;Quality:string};ActiveStreams:number}
+type Device = {Name:string;Username:string;Categories:string[]|null;VOD:{Hidden:string[]|null};Playback:{MaxStreams:number;Quality:string;NormalizeTimestamps:boolean};ActiveStreams:number}
 type VODCategory = {Key:string;Name:string;Series:boolean}
 type Secret = {username:string;password:string}
 type State = {providers:Provider[];channels:number;sources:number;review:number;epg:number;categories:Category[];categoryCounts:Record<string,number>;settings:Config;devices:Device[];alerts:{Time:string;Text:string}[]|null;rules:Record<string,string>;ruleLabels:Record<string,string>;market:string;markets:string[];ntfy:boolean;base:string;vodCategories:VODCategory[]}
@@ -378,17 +378,18 @@ function Devices({data,run}:View) {
     </Card>
     <Card title="Registered devices">
       {data.devices.length?data.devices.map(d=><div key={d.Username}><div className="line"><span className="tile-icon"><Monitor size={17}/></span><div className="grow"><b>{d.Name}</b><small>{d.Username} · {active?active[d.Username]??0:d.ActiveStreams} active</small></div><button className="ghost danger" onClick={()=>{if(confirm('Revoke this device’s access?'))void run('devices/'+d.Username,'DELETE')}}>Revoke</button></div>
-        <details><summary>Playback · {d.Playback.Quality||'Original'} · {d.Playback.MaxStreams||'Unlimited'}</summary>
+        <details><summary>Playback · {d.Playback.Quality||'Auto'} · {d.Playback.MaxStreams||'Unlimited'}</summary>
           <form className="form" key={JSON.stringify(d.Playback)} onSubmit={e=>{
             e.preventDefault();const fd=new FormData(e.currentTarget)
-            void run('devices/'+d.Username+'/playback','PUT',{Quality:String(fd.get('quality')),MaxStreams:Number(fd.get('limit'))},'Playback profile saved')
+            void run('devices/'+d.Username+'/playback','PUT',{Quality:String(fd.get('quality')),MaxStreams:Number(fd.get('limit')),NormalizeTimestamps:fd.has('normalize')},'Playback profile saved')
           }}>
             <div className="form-grid">
               <label>Live quality<select name="quality" defaultValue={d.Playback.Quality}>
-                <option value="">Original</option><option>1080p</option><option>720p</option><option>480p</option>
+                <option value="">Auto (raw first)</option><option>Original</option><option>1080p</option><option>720p</option><option>480p</option>
               </select></label>
               <label>Maximum concurrent streams (0 = unlimited)<input name="limit" type="number" min={0} max={100} required defaultValue={d.Playback.MaxStreams}/></label>
             </div>
+            <label><input name="normalize" type="checkbox" defaultChecked={d.Playback.NormalizeTimestamps}/> Normalize timestamps on original-quality live streams (remux only)</label>
             <button className="primary">Save playback profile</button>
           </form>
         </details>

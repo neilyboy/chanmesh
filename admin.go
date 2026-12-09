@@ -298,12 +298,12 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 		if err = decode(w, r, &form); err != nil {
 			break
 		}
-		if form.MaxStreams < 0 || form.MaxStreams > 100 || form.Quality != "" && qualityHeight(form.Quality) == 0 {
+		if form.MaxStreams < 0 || form.MaxStreams > 100 || form.Quality != "" && form.Quality != "Original" && qualityHeight(form.Quality) == 0 {
 			err = errors.New("enter a stream limit between 0 and 100 and a supported quality")
 			break
 		}
-		if form.Quality != "" && (a.hls == nil || a.hls.ffmpeg == "") {
-			err = errors.New("transcoding requires ffmpeg and enabled playback")
+		if form.hlsProfile() != "" && (a.hls == nil || a.hls.ffmpeg == "") {
+			err = errors.New("transcoding or timestamp normalization requires ffmpeg and enabled playback")
 			break
 		}
 		err = mutate(func(s *State) error {

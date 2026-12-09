@@ -163,8 +163,15 @@ func (h *HLS) run(key hlsKey, ch Channel, session *hlsSession) {
 func (h *HLS) serve(w http.ResponseWriter, r *http.Request, ch Channel, user string, policy devicePlayback) {
 	profile, file := r.PathValue("profile"), r.PathValue("file")
 	allowed := profile == "copy" || profile == "nvenc" && h.nvenc
-	if policy.Quality != "" {
-		allowed = profile == policy.Quality && qualityHeight(profile) != 0
+	key := hlsKey{ch.ID, profile}
+	lease := deviceHLSLease{user, key}
+	if required := policy.hlsProfile(); required != "" {
+		allowed = profile == required
+	}
+	if policy.Quality == "" && qualityHeight(profile) != 0 {
+		now := time.Now()
+		allowed = h.engine.hasHLSLease(lease, now) ||
+			file == "index.m3u8" && profile == h.engine.adaptiveProfile(ch.ID, user, r.URL.Query().Get("from"), now)
 	}
 	if !allowed {
 		http.NotFound(w, r)
@@ -188,8 +195,6 @@ func (h *HLS) serve(w http.ResponseWriter, r *http.Request, ch Channel, user str
 		http.NotFound(w, r)
 		return
 	}
-	key := hlsKey{ch.ID, profile}
-	lease := deviceHLSLease{user, key}
 	// Segment requests only read an already established HLS session.
 	if file != "index.m3u8" {
 		h.mu.Lock()
@@ -204,7 +209,7 @@ func (h *HLS) serve(w http.ResponseWriter, r *http.Request, ch Channel, user str
 			http.NotFound(w, r)
 			return
 		}
-		if !h.engine.reserveHLSDevice(lease, policy.MaxStreams, h.idle) {
+		if !h.engine.refreshHLSSegment(lease, policy.MaxStreams, h.idle, policy.Quality == "" && qualityHeight(profile) > 0) {
 			writeDeviceLimit(w)
 			return
 		}
@@ -215,7 +220,7 @@ func (h *HLS) serve(w http.ResponseWriter, r *http.Request, ch Channel, user str
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	if !h.engine.reserveHLSDevice(lease, policy.MaxStreams, h.idle) {
+	if !h.engine.switchHLSDevice(lease, policy.MaxStreams, h.idle, policy.Quality == "") {
 		writeDeviceLimit(w)
 		return
 	}

@@ -64,6 +64,7 @@ type broadcast struct {
 	cancel      context.CancelFunc
 	done        chan struct{}
 	viewers     int
+	devices     map[string]int
 	mu          sync.Mutex
 	ring        [ringSlots][]byte
 	seq         uint64
@@ -101,6 +102,13 @@ func (e *StreamEngine) attachSource(ctx context.Context, ch Channel, device, pin
 	for {
 		state := e.state()
 		e.mu.Lock()
+		if device != "" && state.DevicePlayback[device].Quality == "" {
+			for lease := range e.hlsDevices {
+				if lease.device == device && lease.key.channel == ch.ID && qualityHeight(lease.key.profile) > 0 {
+					delete(e.hlsDevices, lease)
+				}
+			}
+		}
 		if device != "" && !e.deviceHasCapacity(device, state.DevicePlayback[device].MaxStreams) {
 			e.mu.Unlock()
 			return nil, nil, errDeviceLimit
@@ -157,6 +165,10 @@ func (e *StreamEngine) attachSource(ctx context.Context, ch Channel, device, pin
 		b.viewers++
 		if device != "" {
 			e.devices[device]++
+			if b.devices == nil {
+				b.devices = make(map[string]int)
+			}
+			b.devices[device]++
 		}
 		e.mu.Unlock()
 		var once sync.Once
@@ -166,6 +178,10 @@ func (e *StreamEngine) attachSource(ctx context.Context, ch Channel, device, pin
 				defer e.mu.Unlock()
 				if device != "" {
 					e.releaseDevice(device)
+					b.devices[device]--
+					if b.devices[device] == 0 {
+						delete(b.devices, device)
+					}
 				}
 				b.viewers--
 				if b.viewers == 0 {

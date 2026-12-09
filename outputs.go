@@ -262,7 +262,7 @@ func (a *App) playlist(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	extension := ".ts"
-	if (s.DevicePlayback[name].Quality != "" || r.URL.Query().Get("output") == "m3u8") && a.hls != nil && a.hls.ffmpeg != "" {
+	if (s.DevicePlayback[name].hlsProfile() != "" || r.URL.Query().Get("output") == "m3u8") && a.hls != nil && a.hls.ffmpeg != "" {
 		extension = ".m3u8"
 	}
 	data := playlistPayload(newLineup(s, s.DeviceProfiles[name], time.Now()), baseURL(s, r), name, pass, extension)
@@ -472,20 +472,33 @@ func (a *App) live(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	if quality := s.DevicePlayback[user].Quality; quality != "" || strings.HasSuffix(stream, ".m3u8") {
+	policy := s.DevicePlayback[user]
+	profile := policy.hlsProfile()
+	query := r.URL.Query()
+	if next := query.Get("adaptive"); policy.Quality == "" && qualityHeight(next) > 0 {
+		profile = next
+	}
+	if profile != "" || strings.HasSuffix(stream, ".m3u8") {
 		if a.hls == nil || a.hls.ffmpeg == "" {
 			http.Error(w, "HLS unavailable", 503)
 			return
 		}
-		profile := "copy"
-		if quality != "" {
-			profile = quality
-		} else if r.URL.Query().Get("profile") == "nvenc" && a.hls.nvenc {
-			profile = "nvenc"
+		if profile == "" {
+			profile = "copy"
+			if query.Get("profile") == "nvenc" && a.hls.nvenc {
+				profile = "nvenc"
+			}
 		}
 		path := fmt.Sprintf("/hls/%s/%s/%d/%s/index.m3u8", url.PathEscape(user), url.PathEscape(pass), id, profile)
-		if pin := r.URL.Query().Get("source"); pin != "" {
-			path += "?" + url.Values{"source": {pin}}.Encode()
+		params := url.Values{}
+		if pin := query.Get("source"); pin != "" {
+			params.Set("source", pin)
+		}
+		if profile == query.Get("adaptive") {
+			params.Set("from", query.Get("from"))
+		}
+		if len(params) > 0 {
+			path += "?" + params.Encode()
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		http.Redirect(w, r, path, http.StatusTemporaryRedirect)
