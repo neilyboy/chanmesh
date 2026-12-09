@@ -268,7 +268,7 @@ func (e *StreamEngine) reserve(original Channel, tried map[string]bool) (Source,
 		return score(a) > score(b)
 	})
 	for _, source := range candidates {
-		if ch.Event != nil && len(ch.EventWindows) > 0 && !ch.EventWindows[source.ID].covers(now) {
+		if window, scheduled := ch.EventWindows[source.ID]; scheduled && !window.covers(now) {
 			continue
 		}
 		provider := state.Providers[source.Provider]

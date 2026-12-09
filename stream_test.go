@@ -136,6 +136,36 @@ func TestMergedEventReservationSkipsExpiredSlot(t *testing.T) {
 	t.Fatal("merged event not found")
 }
 
+func TestMergedEventReservationAllowsUndatedBackup(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Minute)
+	start := now.Add(-time.Hour)
+	s := newState()
+	s.NextChannel = 43
+	s.Forced["a1"], s.Forced["b1"] = 42, 42
+	s.Providers["a"] = &Provider{ID: "a", Enabled: true, Priority: 10, Streams: []Source{
+		{ID: "a1", Provider: "a", Name: "Fictional Awards (" + start.Format("2006-01-02 15:04 UTC") + ")", Group: "UK | PPV", URL: "http://provider.test/a"},
+	}}
+	s.Providers["b"] = &Provider{ID: "b", Enabled: true, Streams: []Source{
+		{ID: "b1", Provider: "b", Name: "PPV 12", Group: "UK | PPV", URL: "http://provider.test/b"},
+	}}
+	rebuild(s, now)
+	ch := findChannel(s, 42)
+	if ch == nil || len(ch.Sources) != 2 || len(ch.EventWindows) != 1 || !newLineup(s, nil, now).playable(*ch) {
+		t.Fatalf("expected a live event with a manually merged undated backup: %+v", ch)
+	}
+	engine := newStreamEngine(context.Background(), func() *State { return s })
+	tried := map[string]bool{"a1": true}
+	backup, ok := engine.reserve(*ch, tried)
+	if !ok || backup.ID != "b1" {
+		t.Fatalf("expected the undated backup after the scheduled source failed: %+v, ok=%t", backup, ok)
+	}
+	delete(engine.inUse, backup.Provider)
+	ch.Event.Stop = now
+	if _, ok := engine.reserve(*ch, tried); ok {
+		t.Fatal("undated backup remained eligible after the merged event ended")
+	}
+}
+
 func TestMergedEventIsPlayableAtEarlierSourceStart(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Minute)
 	start, later := now.Add(-time.Minute), now.Add(time.Minute)
