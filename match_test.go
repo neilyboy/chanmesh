@@ -247,6 +247,32 @@ func TestMergedEventPrefersGuideOverEstimatedEnd(t *testing.T) {
 	}
 }
 
+func TestManualMergeUsesLatestGuideEndAcrossDifferentKeys(t *testing.T) {
+	start := time.Date(2026, 6, 2, 14, 0, 0, 0, time.UTC)
+	stop := start.Add(5 * time.Hour)
+	s := newState()
+	s.NextChannel = 43
+	s.Providers["a"] = &Provider{ID: "a", Enabled: true, Priority: 10, Streams: []Source{
+		{ID: "a1", Provider: "a", Group: "UK | PPV", Name: "Fictional Awards (2026-06-02 14:00 UTC)"},
+	}}
+	for i, id := range []string{"b", "c"} {
+		s.Providers[id] = &Provider{ID: id, Enabled: true, Streams: []Source{
+			{ID: id + "1", Provider: id, Group: "UK | PPV", Name: "PPV 12", TVG: "slot12"},
+		}, Guide: map[string][]Programme{"slot12": {{
+			Title: "Awards Live", Start: start.Add(-5 * time.Minute), Stop: stop.Add(time.Duration(i-1) * time.Hour),
+		}}}}
+		s.Forced[id+"1"] = 42
+	}
+	s.Forced["a1"] = 42
+	rebuild(s, start)
+	l := newLineup(s, nil, stop.Add(-30*time.Minute))
+	got := l.channels()
+	if len(got) != 1 || len(got[0].Sources) != 3 || !l.playable(got[0]) ||
+		len(got[0].Guide) != 1 || !got[0].Guide[0].Stop.Equal(stop) {
+		t.Fatalf("manual merge did not use the latest authoritative end: %+v", got)
+	}
+}
+
 func TestGuideRefreshDoesNotResurrectEndedEvent(t *testing.T) {
 	start := time.Date(2026, 6, 2, 14, 0, 0, 0, time.UTC)
 	stop := start.Add(time.Hour)

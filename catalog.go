@@ -595,10 +595,14 @@ func rebuild(s *State, now time.Time) {
 			}
 			channel.Sources = append(channel.Sources, c.source)
 			channel.NumberedSlot = channel.NumberedSlot || c.numbered
-			if !c.event.Start.IsZero() && (channel.Event == nil || c.eventFromGuide && !eventFromGuide && eventKey(c.event) == eventKey(*channel.Event)) {
-				event := c.event
-				channel.Event = &event
-				eventFromGuide = c.eventFromGuide
+			if !c.event.Start.IsZero() {
+				if channel.Event == nil || c.eventFromGuide && !eventFromGuide {
+					event := c.event
+					channel.Event = &event
+					eventFromGuide = c.eventFromGuide
+				} else if c.eventFromGuide && c.event.Stop.After(channel.Event.Stop) {
+					channel.Event.Stop = c.event.Stop
+				}
 			}
 			coverage := 0
 			for _, programme := range c.guide {
