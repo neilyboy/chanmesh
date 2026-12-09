@@ -16,6 +16,33 @@ func TestAnonymousM3UEventSlotsAreIngested(t *testing.T) {
 	}
 }
 
+func TestScheduledSlotKeepsIdlePlaybackID(t *testing.T) {
+	start := time.Date(2026, 6, 2, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []string{"title", "XMLTV"} {
+		t.Run(tc, func(t *testing.T) {
+			s := newState()
+			p := &Provider{ID: "a", Enabled: true, Streams: []Source{
+				{ID: "slot", Provider: "a", Group: "US NFHS", Name: "NFHS 4", TVG: "slot"},
+			}}
+			s.Providers["a"] = p
+			rebuild(s, start)
+			id := s.Channels[0].ID
+			if tc == "title" {
+				p.Streams[0].Name = "NFHS 4: Hawks vs Owls (2026-06-02 12:00 UTC)"
+			} else {
+				p.Guide = map[string][]Programme{"slot": {{Start: start, Stop: start.Add(time.Hour), Title: "Hawks vs Owls"}}}
+			}
+			for range 2 {
+				rebuild(s, start)
+				ch := findChannel(s, id)
+				if l := newLineup(s, nil, start); ch == nil || ch.Event == nil || !l.playable(*ch) {
+					t.Fatalf("saved channel ID %d did not follow the active game", id)
+				}
+			}
+		})
+	}
+}
+
 func TestIdleSlotsExportAndDeviceOptOut(t *testing.T) {
 	store, err := openStore(t.TempDir())
 	if err != nil {

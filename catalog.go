@@ -302,7 +302,11 @@ func rebuild(s *State, now time.Time) {
 	s.CatalogVersion = catalogVersion
 	previousGuideEvents := map[string]Programme{}
 	previousGuideWindows := map[string]EventWindow{}
+	previousIdle := map[int]bool{}
 	for _, c := range s.Channels {
+		if c.IdleSlot != nil {
+			previousIdle[c.ID] = true
+		}
 		if len(c.EventWindows) == 0 && c.Event != nil && c.EventFromGuide {
 			previousGuideEvents[eventKey(*c.Event)] = *c.Event
 		}
@@ -376,11 +380,9 @@ func rebuild(s *State, now time.Time) {
 				c.event, c.eventFromGuide, c.eventLocalCutoff = event, fromGuide, localCutoff
 				if len(schedule) > 0 {
 					assigned := -1
-					if c.forced != 0 {
-						for i, entry := range schedule {
-							if entry.Stop.After(now) && (assigned == -1 || entry.Start.Before(schedule[assigned].Start)) {
-								assigned = i
-							}
+					for i, entry := range schedule {
+						if entry.Stop.After(now) && (assigned == -1 || entry.Start.Before(schedule[assigned].Start)) {
+							assigned = i
 						}
 					}
 					idle := c
@@ -400,8 +402,13 @@ func rebuild(s *State, now time.Time) {
 						hash := sha256.Sum256([]byte(key))
 						eventCandidate.source.ID = fmt.Sprintf("%s:event:%x", source.ID, hash[:12])
 						eventCandidate.forced = s.Forced[eventCandidate.source.ID]
-						if i == assigned && eventCandidate.forced == 0 {
-							legacyAssignments[len(list)] = c.forced
+						if i == assigned {
+							if eventCandidate.forced == 0 && c.forced != 0 {
+								legacyAssignments[len(list)] = c.forced
+							}
+							if id := s.Identities["source:"+source.ID]; previousIdle[id] && s.Identities["source:"+eventCandidate.source.ID] == 0 {
+								s.Identities["source:"+eventCandidate.source.ID] = id
+							}
 						}
 						eventCandidate.aliases = []string{key}
 						list = append(list, eventCandidate.withForcedAlias())
@@ -616,6 +623,14 @@ func rebuild(s *State, now time.Time) {
 		groups[r] = append(groups[r], c)
 	}
 	used := map[int]bool{}
+	promoted := map[int]bool{}
+	for _, c := range list {
+		if !c.event.Start.IsZero() {
+			if id := s.Identities["source:"+c.source.ID]; previousIdle[id] {
+				promoted[id] = true
+			}
+		}
+	}
 	out := make([]Channel, 0, len(groups))
 	// Reserve explicit IDs before assigning automatic IDs.
 	for _, r := range order {
@@ -630,9 +645,12 @@ func rebuild(s *State, now time.Time) {
 		members := groups[r]
 		id := sets[r].forced
 		if id == 0 {
+			idAvailable := func(id int) bool {
+				return id != 0 && !used[id] && !(members[0].idleSource != "" && promoted[id])
+			}
 			count := map[int]int{}
 			for _, c := range members {
-				if old := s.Identities["source:"+c.source.ID]; old != 0 && !used[old] {
+				if old := s.Identities["source:"+c.source.ID]; idAvailable(old) {
 					count[old]++
 				}
 			}
@@ -644,7 +662,7 @@ func rebuild(s *State, now time.Time) {
 			if id == 0 {
 				for _, c := range members {
 					for _, key := range c.aliases {
-						if old := s.Identities[key+":"+c.variant+":"+c.geo+":"+c.callsign]; old != 0 && !used[old] {
+						if old := s.Identities[key+":"+c.variant+":"+c.geo+":"+c.callsign]; idAvailable(old) {
 							id = old
 							break
 						}
