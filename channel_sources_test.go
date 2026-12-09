@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -21,6 +22,10 @@ func TestChannelSourcesUsesPassiveQualityAndPrefersStableFeed(t *testing.T) {
 		t.Fatalf("stable feed was not preferred: %s", got.ID)
 	}
 	engine.releaseProvider(got.Provider)
+	engine.sessions[ch.ID] = &broadcast{ctx: context.Background(), source: "p:1"}
+	if _, _, err := engine.attachSource(context.Background(), ch, "one", "p:1"); !errors.Is(err, errSourceBusy) {
+		t.Fatalf("a new pin must not change the shared playback session: %v", err)
+	}
 	got, _, ok = engine.reserveOrRetry(ch, nil, "p:1")
 	if !ok || got.ID != "p:1" {
 		t.Fatalf("valid pin was not honored: %s", got.ID)

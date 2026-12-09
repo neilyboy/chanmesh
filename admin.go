@@ -290,6 +290,27 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 			delete(s.DeviceNames, id)
 			delete(s.DeviceProfiles, id)
 			delete(s.DeviceVOD, id)
+			delete(s.DevicePlayback, id)
+			return nil
+		})
+	case r.Method == "PUT" && p[1] == "devices" && id != "" && r.URL.Path == "/api/devices/"+id+"/playback":
+		var form devicePlayback
+		if err = decode(w, r, &form); err != nil {
+			break
+		}
+		if form.MaxStreams < 0 || form.MaxStreams > 100 || form.Quality != "" && qualityHeight(form.Quality) == 0 {
+			err = errors.New("enter a stream limit between 0 and 100 and a supported quality")
+			break
+		}
+		if form.Quality != "" && (a.hls == nil || a.hls.ffmpeg == "") {
+			err = errors.New("transcoding requires ffmpeg and enabled playback")
+			break
+		}
+		err = mutate(func(s *State) error {
+			if _, exists := s.Devices[id]; !exists {
+				return errors.New("unknown device")
+			}
+			s.DevicePlayback[id] = form
 			return nil
 		})
 	case r.Method == "PUT" && p[1] == "devices" && id != "" && r.URL.Path == "/api/devices/"+id+"/vod":
@@ -446,7 +467,11 @@ func (a *App) readAPI(w http.ResponseWriter, r *http.Request) {
 		settings.NtfyURL = ""
 		devices := make([]map[string]any, 0, len(s.Devices))
 		for user := range s.Devices {
-			devices = append(devices, map[string]any{"Username": user, "Name": s.DeviceNames[user], "Categories": s.DeviceProfiles[user], "VOD": s.DeviceVOD[user]})
+			active := 0
+			if engine, ok := a.tuner.(*StreamEngine); ok {
+				active = engine.deviceCount(user)
+			}
+			devices = append(devices, map[string]any{"Username": user, "Name": s.DeviceNames[user], "Categories": s.DeviceProfiles[user], "VOD": s.DeviceVOD[user], "Playback": s.DevicePlayback[user], "ActiveStreams": active})
 		}
 		sort.Slice(devices, func(i, j int) bool { return devices[i]["Username"].(string) < devices[j]["Username"].(string) })
 		counts := map[string]int{}

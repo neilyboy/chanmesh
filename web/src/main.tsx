@@ -10,7 +10,7 @@ type Source = {ID:string;Provider:string;Name:string;Group:string;TVG:string}
 type Channel = {ID:number;Name:string;Sources:Source[];Categories:string[];Programmes:number}
 type Review = {ID:string;Provider:string;Group:string;Reason:string;Count:number;English:number;NonEnglish:number}
 type Config = {PublicURL:string;NtfyURL:string;ZIP:string;Market:string;GuideDays:number;IncludeSpanish:boolean;SportsSubgroups:boolean;Include247:boolean;IncludeNumberedEvents:boolean}
-type Device = {Name:string;Username:string;Categories:string[]|null;VOD:{Hidden:string[]|null}}
+type Device = {Name:string;Username:string;Categories:string[]|null;VOD:{Hidden:string[]|null};Playback:{MaxStreams:number;Quality:string};ActiveStreams:number}
 type VODCategory = {Key:string;Name:string;Series:boolean}
 type Secret = {username:string;password:string}
 type State = {providers:Provider[];channels:number;sources:number;review:number;epg:number;categories:Category[];categoryCounts:Record<string,number>;settings:Config;devices:Device[];alerts:{Time:string;Text:string}[]|null;rules:Record<string,string>;ruleLabels:Record<string,string>;market:string;markets:string[];ntfy:boolean;base:string;vodCategories:VODCategory[]}
@@ -356,6 +356,16 @@ function ConfigForm({data,run,locals}:{data:State;run:Run;locals?:boolean}) {
 
 function Devices({data,run}:View) {
   const [secret,setSecret]=useState<Secret>()
+  const [active,setActive]=useState<Record<string,number>>()
+  useEffect(()=>{
+    let mounted=true
+    const update=()=>void fetch('/api/playback').then(res=>res.ok?res.json():null).then(result=>{
+      if(mounted&&result)setActive(result.devices??{})
+    }).catch(()=>{})
+    update()
+    const timer=window.setInterval(update,5000)
+    return ()=>{mounted=false;window.clearInterval(timer)}
+  },[])
   const query=secret?new URLSearchParams(secret).toString():''
   return <>
     <Heading title="Devices" detail="Give each player separate credentials and choose which categories it receives."/>
@@ -367,7 +377,21 @@ function Devices({data,run}:View) {
       }}><input aria-label="Device label" name="Name" required placeholder="Device label"/><input aria-label="Device username" name="Username" pattern="[a-zA-Z0-9_\-]{1,40}" required placeholder="Username"/><button className="primary"><Plus size={16}/> Create device</button></form>
     </Card>
     <Card title="Registered devices">
-      {data.devices.length?data.devices.map(d=><div key={d.Username}><div className="line"><span className="tile-icon"><Monitor size={17}/></span><div className="grow"><b>{d.Name}</b><small>{d.Username}</small></div><button className="ghost danger" onClick={()=>{if(confirm('Revoke this device’s access?'))void run('devices/'+d.Username,'DELETE')}}>Revoke</button></div>
+      {data.devices.length?data.devices.map(d=><div key={d.Username}><div className="line"><span className="tile-icon"><Monitor size={17}/></span><div className="grow"><b>{d.Name}</b><small>{d.Username} · {active?active[d.Username]??0:d.ActiveStreams} active</small></div><button className="ghost danger" onClick={()=>{if(confirm('Revoke this device’s access?'))void run('devices/'+d.Username,'DELETE')}}>Revoke</button></div>
+        <details><summary>Playback · {d.Playback.Quality||'Original'} · {d.Playback.MaxStreams||'Unlimited'}</summary>
+          <form className="form" key={JSON.stringify(d.Playback)} onSubmit={e=>{
+            e.preventDefault();const fd=new FormData(e.currentTarget)
+            void run('devices/'+d.Username+'/playback','PUT',{Quality:String(fd.get('quality')),MaxStreams:Number(fd.get('limit'))},'Playback profile saved')
+          }}>
+            <div className="form-grid">
+              <label>Live quality<select name="quality" defaultValue={d.Playback.Quality}>
+                <option value="">Original</option><option>1080p</option><option>720p</option><option>480p</option>
+              </select></label>
+              <label>Maximum concurrent streams (0 = unlimited)<input name="limit" type="number" min={0} max={100} required defaultValue={d.Playback.MaxStreams}/></label>
+            </div>
+            <button className="primary">Save playback profile</button>
+          </form>
+        </details>
         <details><summary>Playlist profile · {d.Categories===null?'Default':d.Categories.length+' selected'}</summary>
           <form className="form" key={JSON.stringify(d.Categories)} onSubmit={e=>{
             e.preventDefault();const fd=new FormData(e.currentTarget)

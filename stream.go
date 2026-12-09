@@ -26,7 +26,7 @@ const (
 var (
 	errClosed      = errors.New("stream ended")
 	errUnavailable = errors.New("no available upstream")
-	errSourceBusy  = errors.New("another source is already playing")
+	errSourceBusy  = errors.New("channel already has a shared playback session")
 )
 
 type SourceHealth struct {
@@ -53,6 +53,7 @@ type StreamEngine struct {
 	sessions       map[int]*broadcast
 	inUse          map[string]int
 	devices        map[string]int
+	hlsDevices     map[deviceHLSLease]time.Time
 	health         map[string]SourceHealth
 	vodPins        map[vodPinKey]*vodPin
 }
@@ -89,7 +90,7 @@ func newStreamEngine(ctx context.Context, state func() *State) *StreamEngine {
 	}}
 	probe, _ := exec.LookPath("ffprobe")
 	return &StreamEngine{root: ctx, state: state, client: client, stall: 10 * time.Second, startup: 15 * time.Second, outageTimeout: time.Minute, probe: probe, probeSlots: make(chan struct{}, 2),
-		sessions: map[int]*broadcast{}, inUse: map[string]int{}, devices: map[string]int{}, health: map[string]SourceHealth{}, vodPins: map[vodPinKey]*vodPin{}}
+		sessions: map[int]*broadcast{}, inUse: map[string]int{}, devices: map[string]int{}, hlsDevices: map[deviceHLSLease]time.Time{}, health: map[string]SourceHealth{}, vodPins: map[vodPinKey]*vodPin{}}
 }
 
 func (e *StreamEngine) attach(ctx context.Context, ch Channel, device string) (*broadcast, func(), error) {
@@ -100,6 +101,10 @@ func (e *StreamEngine) attachSource(ctx context.Context, ch Channel, device, pin
 	for {
 		state := e.state()
 		e.mu.Lock()
+		if device != "" && !e.deviceHasCapacity(device, state.DevicePlayback[device].MaxStreams) {
+			e.mu.Unlock()
+			return nil, nil, errDeviceLimit
+		}
 		b := e.sessions[ch.ID]
 		if b == nil {
 			if e.root.Err() != nil {
@@ -146,13 +151,8 @@ func (e *StreamEngine) attachSource(ctx context.Context, ch Channel, device, pin
 			}
 		}
 		if pin != "" && b.pin != pin {
-			b.mu.Lock()
-			matches := b.source == pin
-			b.mu.Unlock()
-			if !matches {
-				e.mu.Unlock()
-				return nil, nil, errSourceBusy
-			}
+			e.mu.Unlock()
+			return nil, nil, errSourceBusy
 		}
 		b.viewers++
 		if device != "" {
@@ -165,11 +165,7 @@ func (e *StreamEngine) attachSource(ctx context.Context, ch Channel, device, pin
 				e.mu.Lock()
 				defer e.mu.Unlock()
 				if device != "" {
-					if e.devices[device] <= 1 {
-						delete(e.devices, device)
-					} else {
-						e.devices[device]--
-					}
+					e.releaseDevice(device)
 				}
 				b.viewers--
 				if b.viewers == 0 {
@@ -350,7 +346,7 @@ func (e *StreamEngine) run(b *broadcast) {
 			}
 			health.failureWeight = health.recentFailures(now) + 1
 			health.lastFailure = now
-			health.RetryAt = now.Add(time.Duration(1<<min(int(health.failureWeight), 5)) * time.Second)
+			health.RetryAt = now.Add(time.Duration(1<<min(int(math.Ceil(health.failureWeight)), 5)) * time.Second)
 		}
 		e.health[source.ID] = health
 		e.mu.Unlock()
@@ -626,8 +622,12 @@ func (e *StreamEngine) ServeChannel(w http.ResponseWriter, r *http.Request, c Ch
 	}
 	b, release, err := e.attachSource(wait, c, device, pin)
 	if err != nil {
+		if errors.Is(err, errDeviceLimit) {
+			writeDeviceLimit(w)
+			return
+		}
 		if errors.Is(err, errSourceBusy) {
-			http.Error(w, "Another source is already playing", http.StatusConflict)
+			http.Error(w, errSourceBusy.Error(), http.StatusConflict)
 			return
 		}
 		http.Error(w, "No upstream available", 503)
@@ -663,7 +663,7 @@ func (e *StreamEngine) ServeChannel(w http.ResponseWriter, r *http.Request, c Ch
 func (e *StreamEngine) deviceCount(username string) int {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.devices[username]
+	return e.deviceTotal(username, time.Now())
 }
 
 func (e *StreamEngine) activity() map[string]any {
@@ -681,5 +681,15 @@ func (e *StreamEngine) activity() map[string]any {
 	for id, value := range e.health {
 		health[id] = value
 	}
-	return map[string]any{"upstreams": providers, "viewers": channels, "quality": health}
+	devices := map[string]int{}
+	for id, count := range e.devices {
+		devices[id] = count
+	}
+	now := time.Now()
+	for lease, expires := range e.hlsDevices {
+		if now.Before(expires) {
+			devices[lease.device]++
+		}
+	}
+	return map[string]any{"upstreams": providers, "viewers": channels, "quality": health, "devices": devices}
 }

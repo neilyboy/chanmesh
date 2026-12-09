@@ -262,7 +262,7 @@ func (a *App) playlist(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	extension := ".ts"
-	if r.URL.Query().Get("output") == "m3u8" && a.hls != nil && a.hls.ffmpeg != "" {
+	if (s.DevicePlayback[name].Quality != "" || r.URL.Query().Get("output") == "m3u8") && a.hls != nil && a.hls.ffmpeg != "" {
 		extension = ".m3u8"
 	}
 	data := playlistPayload(newLineup(s, s.DeviceProfiles[name], time.Now()), baseURL(s, r), name, pass, extension)
@@ -350,7 +350,7 @@ func (a *App) xtream(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		textJSON(w, 200, map[string]any{
-			"user_info":   map[string]any{"username": user, "password": pass, "auth": 1, "status": "Active", "exp_date": nil, "is_trial": "0", "active_cons": strconv.Itoa(active), "max_connections": "0", "allowed_output_formats": formats},
+			"user_info":   map[string]any{"username": user, "password": pass, "auth": 1, "status": "Active", "exp_date": nil, "is_trial": "0", "active_cons": strconv.Itoa(active), "max_connections": strconv.Itoa(s.DevicePlayback[user].MaxStreams), "allowed_output_formats": formats},
 			"server_info": map[string]any{"url": u.Hostname(), "port": port, "https_port": "443", "server_protocol": u.Scheme, "timezone": "UTC", "timestamp_now": time.Now().Unix()},
 		})
 		return
@@ -472,16 +472,21 @@ func (a *App) live(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	if strings.HasSuffix(stream, ".m3u8") {
+	if quality := s.DevicePlayback[user].Quality; quality != "" || strings.HasSuffix(stream, ".m3u8") {
 		if a.hls == nil || a.hls.ffmpeg == "" {
 			http.Error(w, "HLS unavailable", 503)
 			return
 		}
 		profile := "copy"
-		if r.URL.Query().Get("profile") == "nvenc" && a.hls.nvenc {
+		if quality != "" {
+			profile = quality
+		} else if r.URL.Query().Get("profile") == "nvenc" && a.hls.nvenc {
 			profile = "nvenc"
 		}
 		path := fmt.Sprintf("/hls/%s/%s/%d/%s/index.m3u8", url.PathEscape(user), url.PathEscape(pass), id, profile)
+		if pin := r.URL.Query().Get("source"); pin != "" {
+			path += "?" + url.Values{"source": {pin}}.Encode()
+		}
 		w.Header().Set("Cache-Control", "no-store")
 		http.Redirect(w, r, path, http.StatusTemporaryRedirect)
 		return
@@ -502,5 +507,5 @@ func (a *App) hlsOutput(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	a.hls.serve(w, r, *c)
+	a.hls.serve(w, r, *c, user, s.DevicePlayback[user])
 }

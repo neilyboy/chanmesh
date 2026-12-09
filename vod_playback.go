@@ -91,6 +91,15 @@ func (a *App) vodPlayback(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if !engine.reserveDevice(user, s.DevicePlayback[user].MaxStreams) {
+		writeDeviceLimit(w)
+		return
+	}
+	defer func() {
+		engine.mu.Lock()
+		defer engine.mu.Unlock()
+		engine.releaseDevice(user)
+	}()
 	key := vodPinKey{user, id, episode}
 	ranged := r.Header.Get("Range") != ""
 	for _, source := range entry.available(s) {
@@ -125,7 +134,7 @@ func (a *App) vodPlayback(w http.ResponseWriter, r *http.Request) {
 		if mismatch {
 			continue
 		}
-		if engine.serveVOD(w, r, p, user, upstream, func() (func(), bool) {
+		if engine.serveVOD(w, r, p, upstream, func() (func(), bool) {
 			return engine.acceptVODFile(key, file, ranged)
 		}) {
 			return
@@ -134,12 +143,9 @@ func (a *App) vodPlayback(w http.ResponseWriter, r *http.Request) {
 	http.Error(w, "No VOD source available", 503)
 }
 
-func (e *StreamEngine) serveVOD(w http.ResponseWriter, r *http.Request, p *Provider, device, upstream string, accept func() (func(), bool)) bool {
+func (e *StreamEngine) serveVOD(w http.ResponseWriter, r *http.Request, p *Provider, upstream string, accept func() (func(), bool)) bool {
 	e.mu.Lock()
 	ok := e.reserveProvider(p)
-	if ok {
-		e.devices[device]++
-	}
 	e.mu.Unlock()
 	if !ok {
 		return false
@@ -148,9 +154,6 @@ func (e *StreamEngine) serveVOD(w http.ResponseWriter, r *http.Request, p *Provi
 		e.mu.Lock()
 		defer e.mu.Unlock()
 		e.releaseProvider(p.ID)
-		if e.devices[device]--; e.devices[device] == 0 {
-			delete(e.devices, device)
-		}
 	}()
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
