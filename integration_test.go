@@ -533,6 +533,44 @@ func TestGuideRedirects(t *testing.T) {
 	}
 }
 
+func TestGuideFollowsPublicStaticXMLRedirect(t *testing.T) {
+	const origin = "http://192.0.2.1/xmltv.php?username=fixture-user&password=fixture-pass"
+	const target = "http://192.0.2.2/epg.xml"
+	now := time.Now().UTC()
+	var hits atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch hits.Add(1) {
+		case 1:
+			if r.URL.String() != origin {
+				t.Errorf("unexpected guide origin: %s", r.URL)
+			}
+			http.SetCookie(w, &http.Cookie{Name: "guide_session", Value: "fixture-session", Path: "/"})
+			http.Redirect(w, r, target, http.StatusFound)
+		case 2:
+			if r.URL.String() != target || r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" || r.Referer() != "" {
+				t.Error("static guide request changed the URL or forwarded origin credentials")
+			}
+			fmt.Fprintf(w, `<tv><programme channel="fixture" start="%s" stop="%s"><title>Fictional Show</title></programme></tv>`,
+				now.Format(time.RFC3339), now.Add(time.Hour).Format(time.RFC3339))
+		default:
+			t.Error("unexpected additional request to the guide proxy")
+			http.NotFound(w, r)
+		}
+	}))
+	defer proxy.Close()
+	proxyURL, err := url.Parse(proxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newFetcher()
+	f.client.Transport = &http.Transport{Proxy: http.ProxyURL(proxyURL)}
+	p := &Provider{ID: "fixture"}
+	err = f.getGuide(context.Background(), origin, p, map[string]bool{"fixture": true}, now)
+	if err != nil || hits.Load() != 2 || len(p.Guide["fixture"]) != 1 {
+		t.Fatalf("static guide was not loaded: requests=%d programmes=%d err=%v", hits.Load(), len(p.Guide["fixture"]), err)
+	}
+}
+
 func TestGuideSameHostHTTPSUpgradeOnDifferentPort(t *testing.T) {
 	target := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("username") != "fixture-user" || r.URL.Query().Get("password") != "fixture-pass" || r.Referer() != "" {
