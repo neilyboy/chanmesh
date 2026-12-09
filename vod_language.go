@@ -58,6 +58,13 @@ func (v *vodLibrary) reviewAvailable(s *State, item Review) bool {
 		accountAlert(provider, time.Now()) == "" && v.providers[item.Provider].account == vodAccount(provider)
 }
 
+func vodReviewDecision(rules map[string]string, item Review) string {
+	if decision, ok := rules[item.ID]; ok {
+		return decision
+	}
+	return rules[vodReviewPrefix+providerGroupID(item.Provider, item.Group)]
+}
+
 func (v *vodLibrary) pendingReviews(s *State) []Review {
 	if v == nil {
 		return nil
@@ -65,8 +72,8 @@ func (v *vodLibrary) pendingReviews(s *State) []Review {
 	v.mu.RLock()
 	defer v.mu.RUnlock()
 	var items []Review
-	for id, item := range v.reviews {
-		if s.Rules[id] == "" && v.reviewAvailable(s, item) {
+	for _, item := range v.reviews {
+		if vodReviewDecision(s.Rules, item) == "" && v.reviewAvailable(s, item) {
 			items = append(items, item)
 		}
 	}
@@ -87,7 +94,7 @@ func (a *App) updateVODRule(id, decision string) error {
 			return nil
 		}
 		item, ok := v.reviews[id]
-		if !ok || s.Rules[id] != "" || !v.reviewAvailable(s, item) {
+		if !ok || vodReviewDecision(s.Rules, item) != "" || !v.reviewAvailable(s, item) {
 			return errReviewNotFound
 		}
 		s.Rules[id] = decision

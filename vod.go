@@ -318,7 +318,7 @@ func (v *vodLibrary) rebuild(rules map[string]string) {
 				}
 				review.Count++
 				reviews[id] = review
-				if rules[id] != "keep" {
+				if vodReviewDecision(rules, review) != "keep" {
 					if item.tmdb != "" {
 						if prior, ok := reviewTMDB[item.titleKey]; !ok || prior == item.tmdb {
 							reviewTMDB[item.titleKey] = item.tmdb

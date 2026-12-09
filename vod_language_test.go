@@ -108,6 +108,34 @@ func TestVODLanguageReviewRules(t *testing.T) {
 	}
 	request("POST", "/api/rules", fmt.Sprintf(`{"ID":%q,"Decision":"keep"}`, id), 200)
 	checkMovies("A Generic Film", "English Film", "Viral Prapancham", "(K)einen Ton sagen")
+
+	legacy := vodReviewPrefix + providerGroupID(items[0].Provider, "Movies · Action")
+	for _, test := range []struct {
+		decision string
+		movies   []string
+	}{
+		{"keep", []string{"A Generic Film", "English Film", "Viral Prapancham", "(K)einen Ton sagen"}},
+		{"drop", []string{"A Generic Film", "English Film"}},
+	} {
+		if err := store.update(func(s *State) error {
+			delete(s.Rules, id)
+			s.Rules[legacy] = test.decision
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		s, _ := store.snapshot()
+		app.vod.rebuild(s.Rules)
+		checkMovies(test.movies...)
+		if items := getReviews(); len(items) != 0 {
+			t.Fatalf("legacy %s decision should resolve the review: %+v", test.decision, items)
+		}
+		request("POST", "/api/rules", fmt.Sprintf(`{"ID":%q,"Decision":"keep"}`, id), 404)
+	}
+	request("DELETE", "/api/rules?key="+url.QueryEscape(legacy), "", 200)
+	if items := getReviews(); len(items) != 1 || items[0].ID != id {
+		t.Fatalf("deleting the legacy rule should reopen only the category without a scoped rule: %+v", items)
+	}
 }
 
 func TestVODReviewRemovalPreservesTMDBLink(t *testing.T) {
