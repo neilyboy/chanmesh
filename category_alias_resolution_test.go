@@ -94,3 +94,43 @@ func TestManualPlacementFollowsCategoryAliasByName(t *testing.T) {
 	s, _ = store.snapshot()
 	requireAliasCategory(t, s, "Delta Channel", peacockTarget)
 }
+
+func TestCategoryUnmergeKeepsOtherSameNameAliases(t *testing.T) {
+	now := time.Now()
+	s := peacockMergeFixture(now)
+	if err := applyCategoryMerge(s, categoryMergeForm{Sources: []string{peacockSource, peacockVariant}, Target: peacockTarget}, now); err != nil {
+		t.Fatal(err)
+	}
+	rebuild(s, now)
+	for _, name := range []string{"Alpha Channel", "Beta Channel", "Epsilon Channel"} {
+		requireAliasCategory(t, s, name, peacockTarget)
+	}
+	dir := t.TempDir()
+	store, err := openStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.state = s
+	app := &App{store: store}
+	w := httptest.NewRecorder()
+	app.api(w, httptest.NewRequest("DELETE", "/api/category-merges", strings.NewReader(`{"Source":"provider:uk peacock original"}`)))
+	waitAdminJob(t, app, decodeAdminJob(t, w))
+	if err := store.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err = openStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.db.Close()
+	s, _ = store.snapshot()
+	rebuild(s, now)
+	requireAliasCategory(t, s, "Beta Channel", peacockVariant)
+	requireAliasCategory(t, s, "Alpha Channel", peacockTarget)
+	requireAliasCategory(t, s, "Epsilon Channel", peacockTarget)
+	if err := applyCategoryMerge(s, categoryMergeForm{Sources: []string{peacockVariant}, Target: peacockTarget}, now); err != nil {
+		t.Fatal(err)
+	}
+	rebuild(s, now)
+	requireAliasCategory(t, s, "Beta Channel", peacockTarget)
+}

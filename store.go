@@ -143,6 +143,7 @@ type State struct {
 	RuleLabels                map[string]string
 	LineupRules               []lineupRule
 	CategoryAliases           []categoryAlias
+	CategoryAliasExclusions   map[string]bool `json:",omitempty"`
 	SourceCategories          map[string]string
 	ChannelCategories         map[int]string
 	ChannelOrder              map[int]int
@@ -317,6 +318,7 @@ func (s *State) copyForUpdate() *State {
 	next.RuleLabels = maps.Clone(s.RuleLabels)
 	next.LineupRules = slices.Clone(s.LineupRules)
 	next.CategoryAliases = slices.Clone(s.CategoryAliases)
+	next.CategoryAliasExclusions = maps.Clone(s.CategoryAliasExclusions)
 	next.SourceCategories = maps.Clone(s.SourceCategories)
 	next.ChannelCategories = maps.Clone(s.ChannelCategories)
 	next.ChannelOrder = maps.Clone(s.ChannelOrder)

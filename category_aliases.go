@@ -32,10 +32,11 @@ func canMergeCategory(s *State, key string) bool {
 type categoryAliases struct {
 	keys, names map[string]string
 	categories  map[string]*Category
+	exclusions  map[string]bool
 }
 
 func (s *State) categoryAliasIndex() categoryAliases {
-	index := categoryAliases{keys: map[string]string{}, names: map[string]string{}, categories: s.Categories}
+	index := categoryAliases{keys: map[string]string{}, names: map[string]string{}, categories: s.Categories, exclusions: s.CategoryAliasExclusions}
 	destinations := map[string]bool{}
 	for _, rule := range s.CategoryAliases {
 		index.keys[rule.Source] = rule.Target
@@ -54,7 +55,7 @@ func (a categoryAliases) target(key string) string {
 	if target := a.keys[key]; target != "" {
 		return target
 	}
-	if c := a.categories[key]; len(a.names) != 0 && c != nil && c.Dynamic {
+	if c := a.categories[key]; len(a.names) != 0 && !a.exclusions[key] && c != nil && c.Dynamic {
 		if target := a.names[categoryAliasName(c.Name)]; target != "" {
 			return target
 		}
@@ -104,6 +105,7 @@ func applyCategoryMerge(s *State, f categoryMergeForm, now time.Time) error {
 			rule.Name = categoryAliasName(c.Name)
 		}
 		s.CategoryAliases = append(s.CategoryAliases, rule)
+		delete(s.CategoryAliasExclusions, key)
 	}
 	return nil
 }
@@ -112,6 +114,12 @@ func removeCategoryAlias(s *State, source string) error {
 	for i, rule := range s.CategoryAliases {
 		if rule.Source == source {
 			s.CategoryAliases = append(s.CategoryAliases[:i], s.CategoryAliases[i+1:]...)
+			if rule.Name != "" {
+				if s.CategoryAliasExclusions == nil {
+					s.CategoryAliasExclusions = map[string]bool{}
+				}
+				s.CategoryAliasExclusions[source] = true
+			}
 			return nil
 		}
 	}
