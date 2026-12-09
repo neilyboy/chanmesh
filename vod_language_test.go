@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -148,6 +149,56 @@ func TestVODLanguageReviewRules(t *testing.T) {
 	request("DELETE", "/api/rules?key="+url.QueryEscape(legacy), "", 200)
 	if items := getReviews(); len(items) != 1 || items[0].ID != id {
 		t.Fatalf("deleting the legacy rule should reopen only the category without a scoped rule: %+v", items)
+	}
+}
+
+func TestVODSourceReviewDecisionSurvivesAddedReleaseYear(t *testing.T) {
+	var dated atomic.Bool
+	app, state, _ := vodPlaybackFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("action") {
+		case "get_vod_categories":
+			_, _ = io.WriteString(w, `[{"category_id":1,"category_name":"Action"}]`)
+		case "get_vod_streams":
+			if dated.Load() {
+				_, _ = io.WriteString(w, `[{"stream_id":1,"category_id":1,"name":"Viral Prapancham (2024)"}]`)
+			} else {
+				_, _ = io.WriteString(w, `[{"stream_id":1,"category_id":1,"name":"Viral Prapancham"}]`)
+			}
+		case "get_series_categories", "get_series":
+			_, _ = io.WriteString(w, "[]")
+		default:
+			t.Errorf("unexpected request: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+	now := time.Now()
+	p := state.Providers["p"]
+	read := func() vodCandidate {
+		t.Helper()
+		items := fetchVODCatalog(context.Background(), newFetcher(), p, now, nil)
+		if len(items) != 1 || items[0].review == "" {
+			t.Fatalf("expected one title in language review: %+v", items)
+		}
+		return items[0]
+	}
+	original := read()
+	legacy := "vod-source:" + providerGroupID("p", "1\x00"+original.titleKey)
+	dated.Store(true)
+	updated := read()
+	if updated.year != 2024 || updated.titleKey == original.titleKey {
+		t.Fatal("fixture did not add release-year metadata to the catalog identity")
+	}
+	v := app.vod
+	v.providers["p"] = vodProvider{items: []vodCandidate{updated}, account: vodAccount(p)}
+	legacyDated := "vod-source:" + providerGroupID("p", "1\x00"+updated.titleKey)
+	for _, key := range []string{original.reviewSourceRule(), legacy, legacyDated} {
+		for _, decision := range []string{"keep", "drop"} {
+			state.Rules = map[string]string{key: decision}
+			v.rebuild(state.Rules)
+			if len(v.pendingReviews(state)) != 0 || (len(v.entries) != 0) != (decision == "keep") {
+				t.Errorf("the saved %s was not applied after release-year metadata was added (rule %s)", decision, key)
+			}
+		}
 	}
 }
 

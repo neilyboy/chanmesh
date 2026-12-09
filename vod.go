@@ -63,6 +63,7 @@ type vodCandidate struct {
 	legacyKey      string
 	source         vodSource
 	review         string
+	reviewTitle    string
 	reviewCategory string
 }
 
@@ -275,7 +276,8 @@ func fetchVODCatalog(ctx context.Context, f *Fetcher, p *Provider, now time.Time
 			}
 			result = append(result, vodCandidate{
 				vodEntry: vodEntry{name: name, genre: genre, poster: poster, series: series, year: year, added: max(row.Added.number(), row.Modified.number())},
-				titleKey: base, tmdb: tmdbKey, legacyKey: legacy, source: vodSource{p.ID, string(id), vodExt(row.Extension), account}, review: review, reviewCategory: string(row.Category),
+				titleKey: base, tmdb: tmdbKey, legacyKey: legacy, source: vodSource{p.ID, string(id), vodExt(row.Extension), account},
+				review: review, reviewTitle: normal(fold(identityName)), reviewCategory: string(row.Category),
 			})
 		}
 	}
@@ -302,7 +304,7 @@ func (v *vodLibrary) rebuild(rules map[string]string) {
 		items := v.providers[key].items
 		for i := range items {
 			item := &items[i]
-			decision := rules[item.reviewSourceRule()]
+			decision := item.reviewSourceDecision(rules)
 			if item.review != "" {
 				id := item.reviewID()
 				review := reviews[id]

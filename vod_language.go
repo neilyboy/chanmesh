@@ -76,7 +76,32 @@ func (c *vodCandidate) reviewID() string {
 }
 
 func (c *vodCandidate) reviewSourceRule() string {
-	return "vod-source:" + providerGroupID(c.source.provider, c.source.id+"\x00"+c.titleKey)
+	return c.reviewSourceRuleKey("stable:" + c.reviewKind() + c.reviewTitle)
+}
+
+func (c *vodCandidate) reviewSourceRuleKey(title string) string {
+	return "vod-source:" + providerGroupID(c.source.provider, c.source.id+"\x00"+title)
+}
+
+func (c *vodCandidate) reviewKind() string {
+	if c.series {
+		return "series:"
+	}
+	return "movie:"
+}
+
+func (c *vodCandidate) reviewSourceDecision(rules map[string]string) string {
+	if decision := rules[c.reviewSourceRule()]; decision != "" {
+		return decision
+	}
+	if decision := rules[c.reviewSourceRuleKey(c.titleKey)]; decision != "" {
+		return decision
+	}
+	undatedTitleKey := c.reviewKind() + "provider:" + c.source.provider + ":" + c.source.id
+	if undatedTitleKey != c.titleKey {
+		return rules[c.reviewSourceRuleKey(undatedTitleKey)]
+	}
+	return ""
 }
 
 func (v *vodLibrary) reviewCandidates(s *State, id string, visit func(Review, *vodCandidate)) {
@@ -85,7 +110,7 @@ func (v *vodLibrary) reviewCandidates(s *State, id string, visit func(Review, *v
 		return
 	}
 	for _, item := range v.providers[group.Provider].items {
-		if item.review != "" && item.reviewID() == id && s.Rules[item.reviewSourceRule()] == "" {
+		if item.review != "" && item.reviewID() == id && item.reviewSourceDecision(s.Rules) == "" {
 			visit(group, &item)
 		}
 	}
