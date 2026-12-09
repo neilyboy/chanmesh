@@ -30,6 +30,11 @@ var monthDayEvent = regexp.MustCompile(`(?i)\b(` + eventMonth + `)\s+(\d{1,2})(?
 var slotTitle = regexp.MustCompile(`(?i)^(?:(?:ppv|(?:live )?event|slot|feed|channel|stream)\s*[-#:]?\s*)?\d{1,5}$`)
 var slotPrefix = regexp.MustCompile(`(?i)^(?:ppv|pay[ -]+per[ -]+view|(?:live )?event|slot|feed|channel|stream)$`)
 var matchup = regexp.MustCompile(`(?i)\s+(?:vs\.?|versus|v\.|@)\s+`)
+var matchupClockSuffix = regexp.MustCompile(`\s+@\s+[^@]*\b\d{1,2}:\d{2}\b.*$`)
+var schoolEventPrefix = regexp.MustCompile(`(?i)^(?:nfhs|high[ -]+school)\b`)
+var nfhsLabel = regexp.MustCompile(`(?i)\bnfhs\b`)
+var schoolEventLabel = regexp.MustCompile(`(?i)\bhigh[ -]+school\b`)
+var unknownTeam = regexp.MustCompile(`^(?:tba|tbd|unknown|to be announced|to be determined)$`)
 var eventPrefix = regexp.MustCompile(`(?i)^(?:(?:[\p{L}\p{N} .+&'’\-]{2,45})\s*[:|]\s*|(?:[^-]{2,30}\b(?:live|\d{1,2}:\d{2}))\s*-\s*)`)
 var regionalStation = regexp.MustCompile(`^([A-Z]{2})\s*\|\s*[^|]+\|`)
 
@@ -113,6 +118,28 @@ func eventTitleKey(title string) string {
 
 func eventKey(p Programme) string {
 	return "event:" + p.Start.UTC().Format("2006-01-02T15:04") + ":" + eventTitleKey(p.Title)
+}
+
+func untimedMatchup(name string) (title, key string) {
+	name = regionPrefix.ReplaceAllString(name, "")
+	if prefix, rest, ok := strings.Cut(name, " - "); ok && schoolEventPrefix.MatchString(prefix) &&
+		!strings.Contains(prefix, "|") && !strings.Contains(prefix, ": ") && !matchup.MatchString(prefix) {
+		name = rest
+	}
+	sides := matchup.Split(eventTitle(matchupClockSuffix.ReplaceAllString(name, "")), 2)
+	if len(sides) != 2 {
+		return "", ""
+	}
+	for i, side := range sides {
+		side = strings.TrimSpace(side)
+		normalized := normalizedName(side)
+		if normalized == "" || slotTitle.MatchString(normalized) || unknownTeam.MatchString(normalized) {
+			return "", ""
+		}
+		sides[i] = side
+	}
+	title = strings.Join(sides, " vs ")
+	return title, "event:untimed:" + eventTitleKey(title)
 }
 
 func eventTime(date string, clock []string) (time.Time, error) {

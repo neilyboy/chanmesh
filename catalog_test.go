@@ -101,6 +101,56 @@ func TestLocalNetworkDoesNotMergeSubservice(t *testing.T) {
 	}
 }
 
+func TestUntimedMatchupsInEvents(t *testing.T) {
+	now := time.Date(2026, 6, 2, 15, 0, 0, 0, time.UTC)
+	s := newState()
+	s.Providers["a"] = &Provider{ID: "a", Enabled: true, Priority: 10, Streams: []Source{
+		{ID: "a1", Provider: "a", Name: "US|NFHS Live 19:30 - Rivér Hawks vs. West High FHD", Group: "US NFHS"},
+		{ID: "a2", Provider: "a", Name: "NFHS 2: No event scheduled", Group: "US Events"},
+		{ID: "a3", Provider: "a", Name: "NFHS 3", Group: "US Events"},
+		{ID: "a4", Provider: "a", Name: "NFHS 4: TBA vs. TBD", Group: "US Events"},
+		{ID: "a5", Provider: "a", Name: "NFHS 5: Eagles vs. Owls 2026-06-02 10:00 UTC", Group: "US Events"},
+		{ID: "a6", Provider: "a", Name: "NFHS 6: Varsity Basketball @ 19:30 ET", Group: "US Events"},
+	}}
+	s.Providers["b"] = &Provider{ID: "b", Enabled: true, Streams: []Source{
+		{ID: "b1", Provider: "b", Name: "PPV 123: West High versus River Hawks", Group: "US PPV"},
+	}}
+	rebuild(s, now)
+	l := newLineup(s, nil, now)
+	got := l.channels()
+	if len(got) != 1 {
+		t.Fatalf("expected only the named matchup, got %+v", got)
+	}
+	c := got[0]
+	if c.Name != "NFHS: Rivér Hawks vs West High" || c.Event != nil || len(c.Sources) != 2 || !l.playable(c) || l.category(c).Key != "events" {
+		t.Fatalf("unexpected matchup or missing backup: %+v", c)
+	}
+	if len(newLineup(s, []string{}, now).channels()) != 0 {
+		t.Fatal("matchup bypassed device category selection")
+	}
+	m3u := string(playlistPayload(l, "http://chanmesh.test", "fixture", "fixture-only", ".ts"))
+	if strings.Count(m3u, "#EXTINF:") != 1 || !strings.Contains(m3u, c.Name) || !strings.Contains(m3u, `group-title="PPV / Events"`) {
+		t.Fatalf("unexpected matchup playlist: %s", m3u)
+	}
+	var cache GuideCache
+	for _, date := range []string{"20260602", "20260603"} {
+		raw, _ := cache.get(s, now, nil)
+		next := now.AddDate(0, 0, 1).Format("20060102")
+		want := fmt.Sprintf(`<programme start="%s000000 +0000" stop="%s000000 +0000" channel="%s"><title>Rivér Hawks vs West High</title></programme>`, date, next, tvgID(c.ID))
+		if !strings.Contains(string(raw), want) {
+			t.Fatalf("missing all-day team placeholder: %s", raw)
+		}
+		now = now.AddDate(0, 0, 1)
+	}
+	s.Providers["a"].Streams[0].Name = "NFHS 81: Rivér Hawks vs. West High 2026-06-04 19:30 UTC"
+	s.Providers["b"].Streams = nil
+	rebuild(s, now)
+	got = newLineup(s, nil, now).channels()
+	if len(got) != 1 || got[0].ID != c.ID || got[0].Event == nil || got[0].UntimedMatchup != "" || got[0].Name != "NFHS: Rivér Hawks vs. West High" {
+		t.Fatalf("provider rename did not replace the placeholder with the scheduled event: %+v", got)
+	}
+}
+
 func TestPrivateCatalog(t *testing.T) {
 	dir := os.Getenv("CHANMESH_PRIVATE_SAMPLE")
 	if dir == "" {
@@ -167,6 +217,7 @@ func TestPrivateCatalog(t *testing.T) {
 	count := map[string]int{}
 	groupCount := map[string]int{}
 	idle, unnamedEvent := 0, 0
+	untimedCandidates, untimedWithoutTeams := 0, 0
 	lines := 0
 	read("streams.csv", func(row []string) {
 		lines++
@@ -201,6 +252,12 @@ func TestPrivateCatalog(t *testing.T) {
 				} else if numberedEvent.MatchString(src.Name) && namedEvent(src.Name, now).Start.IsZero() {
 					unnamedEvent++
 				}
+				if !alwaysOn(src) && !emptyEvent.MatchString(src.Name) && matchup.MatchString(src.Name) && namedEvent(src.Name, now).Start.IsZero() {
+					untimedCandidates++
+					if _, key := untimedMatchup(src.Name); key == "" {
+						untimedWithoutTeams++
+					}
+				}
 			}
 		}
 	}
@@ -229,10 +286,12 @@ func TestPrivateCatalog(t *testing.T) {
 	t.Log(fmt.Sprintf("rows=%d keep=%d drop=%d review=%d canonical=%d cross-provider=%d", lines, count["keep"], count["drop"], count["review"], len(s.Channels), merges))
 	t.Logf("groups keep=%d drop=%d review=%d", groupCount["keep"], groupCount["drop"], groupCount["review"])
 	t.Logf("event inputs: explicit_idle=%d unidentified_numbered_slots=%d", idle, unnamedEvent)
+	t.Logf("untimed matchup inputs: candidates=%d without_two_named_teams=%d", untimedCandidates, untimedWithoutTeams)
 	type bucket struct{ Channels, Singleton, NoGuide int }
 	totals := map[string]bucket{}
 	exported := newLineup(s, nil, now)
 	exportedTotals := map[string]int{}
+	untimedChannels, untimedSources := 0, 0
 	otherGroups := map[string]bool{}
 	for _, c := range s.Channels {
 		primary := primaryCategory(s, c)
@@ -259,6 +318,10 @@ func TestPrivateCatalog(t *testing.T) {
 		}
 		totals[key] = v
 		if cat := exported.category(c); cat != nil {
+			if c.UntimedMatchup != "" {
+				untimedChannels++
+				untimedSources += len(c.Sources)
+			}
 			k := cat.Key
 			switch {
 			case localCategory(k):
@@ -271,6 +334,7 @@ func TestPrivateCatalog(t *testing.T) {
 			exportedTotals[k]++
 		}
 	}
+	t.Logf("default untimed matchups: channels=%d sources=%d", untimedChannels, untimedSources)
 	keys := make([]string, 0, len(totals))
 	for key := range totals {
 		keys = append(keys, key)

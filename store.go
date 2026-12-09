@@ -91,6 +91,7 @@ type Channel struct {
 	EventFromGuide bool
 	EventWindows   map[string]EventWindow
 	NumberedSlot   bool
+	UntimedMatchup string
 }
 
 type Category struct {

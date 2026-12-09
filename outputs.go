@@ -70,7 +70,7 @@ func (g *GuideCache) getLineup(l lineup, profile []string) ([]byte, []byte) {
 	from, to := bucket.Add(-2*time.Hour), bucket.Add(time.Duration(s.Settings.GuideDays)*24*time.Hour)
 	for _, c := range channels {
 		seen := map[time.Time]bool{}
-		for _, p := range c.Guide {
+		for _, p := range l.programmes(c) {
 			if c.Event == nil && (!p.Stop.After(from) || !p.Start.Before(to)) || seen[p.Start] {
 				continue
 			}
@@ -138,7 +138,7 @@ func (l lineup) category(c Channel) *Category {
 		if !l.inWindow(*c.Event) {
 			return nil
 		}
-	} else if slices.Contains(c.Categories, "events") && (!(c.NumberedSlot && l.state.Settings.IncludeNumberedEvents) || idleEventNow(c.Guide, l.now)) {
+	} else if c.UntimedMatchup == "" && slices.Contains(c.Categories, "events") && (!(c.NumberedSlot && l.state.Settings.IncludeNumberedEvents) || idleEventNow(c.Guide, l.now)) {
 		return nil
 	}
 	var best *Category
@@ -173,6 +173,14 @@ func (l lineup) inWindow(event Programme) bool {
 
 func (l lineup) playable(c Channel) bool {
 	return l.category(c) != nil && (c.Event == nil || !c.Event.Start.After(l.now))
+}
+
+func (l lineup) programmes(c Channel) []Programme {
+	if c.UntimedMatchup != "" {
+		start := l.now.UTC().Truncate(24 * time.Hour)
+		return []Programme{{Start: start, Stop: start.Add(24 * time.Hour), Title: c.UntimedMatchup}}
+	}
+	return c.Guide
 }
 
 func (l lineup) channels() []Channel {
@@ -420,7 +428,7 @@ func (a *App) xtream(w http.ResponseWriter, r *http.Request) {
 		lim = min(lim, 500)
 		if c := findChannel(s, id); c != nil && lineup.category(*c) != nil {
 			now := lineup.now
-			for _, p := range c.Guide {
+			for _, p := range lineup.programmes(*c) {
 				if !p.Stop.After(now) || p.Start.After(now.Add(time.Duration(s.Settings.GuideDays)*24*time.Hour)) {
 					continue
 				}

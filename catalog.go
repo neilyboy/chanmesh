@@ -232,6 +232,7 @@ type candidate struct {
 	eventFromGuide         bool
 	eventLocalCutoff       bool
 	event                  Programme
+	untimedMatchup         string
 	numbered               bool
 	source                 Source
 	guide                  []Programme
@@ -390,6 +391,11 @@ func rebuild(s *State, now time.Time) {
 							event = previous
 						}
 						eventsByAssignment[c.forced] = append(eventsByAssignment[c.forced], event)
+					}
+				} else if len(guide) == 0 {
+					if title, key := untimedMatchup(source.Name); key != "" {
+						c.untimedMatchup = title
+						c.aliases = append(c.aliases, key)
 					}
 				}
 			} else {
@@ -573,6 +579,7 @@ func rebuild(s *State, now time.Time) {
 			}
 		}
 		categories := map[string]bool{}
+		schoolLabel := ""
 		future := 0
 		for _, c := range members {
 			s.Identities["source:"+c.source.ID] = id
@@ -583,6 +590,16 @@ func rebuild(s *State, now time.Time) {
 			}
 			channel.Sources = append(channel.Sources, c.source)
 			channel.NumberedSlot = channel.NumberedSlot || c.numbered
+			if channel.UntimedMatchup == "" {
+				channel.UntimedMatchup = c.untimedMatchup
+			}
+			if !c.event.Start.IsZero() || c.untimedMatchup != "" {
+				if nfhsLabel.MatchString(c.source.Group) || nfhsLabel.MatchString(c.source.Name) {
+					schoolLabel = "NFHS"
+				} else if schoolLabel == "" && schoolEventLabel.MatchString(c.source.Group) {
+					schoolLabel = "High School"
+				}
+			}
 			if !c.event.Start.IsZero() {
 				key := eventKey(c.event)
 				window := EventWindow{Programme: c.event, FromGuide: c.eventFromGuide, LocalCutoff: c.eventLocalCutoff}
@@ -644,6 +661,12 @@ func rebuild(s *State, now time.Time) {
 			channel.Event.Stop = latestStop
 			channel.Name = channel.Event.Title
 			channel.Guide = []Programme{*channel.Event}
+			channel.UntimedMatchup = ""
+		} else if channel.UntimedMatchup != "" {
+			channel.Name = channel.UntimedMatchup
+		}
+		if schoolLabel != "" && !schoolEventPrefix.MatchString(channel.Name) {
+			channel.Name = schoolLabel + ": " + channel.Name
 		}
 		if categories["adult"] {
 			channel.Categories = []string{"adult"}
