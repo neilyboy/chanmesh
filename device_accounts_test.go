@@ -214,6 +214,20 @@ func TestDeviceLimitAcrossLiveVODAndReconnect(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("initial live stream: HTTP %d", resp.StatusCode)
 	}
+	second, stopSecond := start(raw)
+	defer stopSecond()
+	defer second.Body.Close()
+	if second.StatusCode != 200 || e.deviceCount("one") != 2 {
+		t.Fatalf("matching live viewers must coexist while a slot is free: HTTP %d, active=%d", second.StatusCode, e.deviceCount("one"))
+	}
+	stopSecond()
+	for e.deviceCount("one") != 1 {
+		select {
+		case <-ctx.Done():
+			t.Fatal("closing the second viewer did not leave only the first viewer")
+		case <-time.After(time.Millisecond):
+		}
+	}
 	watchCtx, stopVOD := context.WithCancel(ctx)
 	defer stopVOD()
 	vodDone := make(chan struct{})

@@ -72,7 +72,27 @@ func deviceReconnectKey(r *http.Request, stream, variant string) string {
 func (a *App) beginDeviceRequest(w http.ResponseWriter, r *http.Request, user, title, reconnect string) (*http.Request, *deviceRequest, func()) {
 	d := &a.deviceActivity
 	d.mu.Lock()
-	for reconnect != "" {
+	defer d.mu.Unlock()
+	var sub deviceSubscription
+	for {
+		if r.Context().Err() != nil {
+			return nil, nil, nil
+		}
+		s, _ := a.store.snapshot()
+		if _, _, valid := deviceAuth(s, r); !valid {
+			rejectDevice(w, "")
+			return nil, nil, nil
+		}
+		sub = s.DeviceSubscriptions[user]
+		if status := sub.status(time.Now()); status != "Active" {
+			rejectDevice(w, status)
+			return nil, nil, nil
+		}
+		limit := s.DevicePlayback[user].MaxStreams
+		engine, ok := a.tuner.(*StreamEngine)
+		if reconnect == "" || limit == 0 || !ok || engine.deviceCount(user) < limit {
+			break
+		}
 		var prior *deviceRequest
 		for request := range d.requests[user] {
 			if request.reconnect == reconnect {
@@ -88,21 +108,8 @@ func (a *App) beginDeviceRequest(w http.ResponseWriter, r *http.Request, user, t
 		select {
 		case <-prior.done:
 		case <-r.Context().Done():
-			return nil, nil, nil
 		}
 		d.mu.Lock()
-	}
-	defer d.mu.Unlock()
-	s, _ := a.store.snapshot()
-	_, _, valid := deviceAuth(s, r)
-	sub := s.DeviceSubscriptions[user]
-	if !valid {
-		rejectDevice(w, "")
-		return nil, nil, nil
-	}
-	if status := sub.status(time.Now()); status != "Active" {
-		rejectDevice(w, status)
-		return nil, nil, nil
 	}
 	ctx, cancel := context.WithCancel(r.Context())
 	request := &deviceRequest{cancel: cancel, done: make(chan struct{}), vod: title, reconnect: reconnect}
