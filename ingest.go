@@ -67,21 +67,17 @@ func webURL(raw string) (*url.URL, error) {
 	return u, nil
 }
 
-func (f *Fetcher) get(ctx context.Context, raw string) ([]byte, error) {
-	key := sha256.Sum256([]byte(raw))
-	prev, ok := f.cache[key]
+func (f *Fetcher) requestMetadata(ctx context.Context, raw string, prev cachedMetadata) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 	if err != nil {
 		return nil, errors.New("invalid metadata URL")
 	}
 	req.Header.Set("User-Agent", "ChanMesh/0.1")
-	if ok {
-		if prev.etag != "" {
-			req.Header.Set("If-None-Match", prev.etag)
-		}
-		if prev.modified != "" {
-			req.Header.Set("If-Modified-Since", prev.modified)
-		}
+	if prev.etag != "" {
+		req.Header.Set("If-None-Match", prev.etag)
+	}
+	if prev.modified != "" {
+		req.Header.Set("If-Modified-Since", prev.modified)
 	}
 	resp, err := f.client.Do(req)
 	if err != nil {
@@ -90,6 +86,28 @@ func (f *Fetcher) get(ctx context.Context, raw string) ([]byte, error) {
 		}
 		return nil, errors.New("metadata connection failed or timed out")
 	}
+	return resp, nil
+}
+
+func metadataReader(body io.Reader) (io.Reader, func(), error) {
+	buffered := bufio.NewReader(body)
+	if magic, _ := buffered.Peek(2); bytes.Equal(magic, []byte{0x1f, 0x8b}) {
+		zr, err := gzip.NewReader(buffered)
+		if err != nil {
+			return nil, nil, errors.New("invalid gzip metadata")
+		}
+		return zr, func() { _ = zr.Close() }, nil
+	}
+	return buffered, func() {}, nil
+}
+
+func (f *Fetcher) get(ctx context.Context, raw string) ([]byte, error) {
+	key := sha256.Sum256([]byte(raw))
+	prev, ok := f.cache[key]
+	resp, err := f.requestMetadata(ctx, raw, prev)
+	if err != nil {
+		return nil, err
+	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotModified && ok {
 		return prev.body, nil
@@ -97,16 +115,11 @@ func (f *Fetcher) get(ctx context.Context, raw string) ([]byte, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("metadata HTTP %d", resp.StatusCode)
 	}
-	buffered := bufio.NewReader(resp.Body)
-	var r io.Reader = buffered
-	if magic, _ := buffered.Peek(2); bytes.Equal(magic, []byte{0x1f, 0x8b}) {
-		zr, err := gzip.NewReader(buffered)
-		if err != nil {
-			return nil, errors.New("invalid gzip metadata")
-		}
-		defer zr.Close()
-		r = zr
+	r, closeReader, err := metadataReader(resp.Body)
+	if err != nil {
+		return nil, err
 	}
+	defer closeReader()
 	body, err := io.ReadAll(io.LimitReader(r, maxMetadata+1))
 	if err != nil {
 		return nil, errors.New("metadata read failed")

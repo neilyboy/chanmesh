@@ -13,6 +13,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/http/pprof"
 	"os"
 	"os/signal"
 	"strings"
@@ -101,6 +102,11 @@ func (a *App) handler() http.Handler {
 	m.Handle("GET /hls/{user}/{pass}/{channel}/{profile}/{file}", http.HandlerFunc(a.hlsOutput))
 	m.Handle("GET /api/events", a.authorize(http.HandlerFunc(a.events)))
 	m.Handle("/api/", a.authorize(http.HandlerFunc(a.api)))
+	m.Handle("GET /debug/pprof/", a.authorize(http.HandlerFunc(pprof.Index)))
+	m.Handle("GET /debug/pprof/cmdline", a.authorize(http.HandlerFunc(pprof.Cmdline)))
+	m.Handle("GET /debug/pprof/profile", a.authorize(http.HandlerFunc(pprof.Profile)))
+	m.Handle("GET /debug/pprof/symbol", a.authorize(http.HandlerFunc(pprof.Symbol)))
+	m.Handle("GET /debug/pprof/trace", a.authorize(http.HandlerFunc(pprof.Trace)))
 	web, _ := fs.Sub(assets, "web/dist")
 	files := http.FileServer(http.FS(web))
 	m.Handle("/", a.authorize(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -197,13 +203,10 @@ func (a *App) events(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) watch(ctx context.Context) {
-	ticker := time.NewTicker(15 * time.Minute)
-	defer ticker.Stop()
 	var lastAlert time.Time
 	first := true
 	for {
 		state, changed := a.store.snapshot()
-		a.exports.get(state, time.Now(), nil)
 		threshold := lastAlert
 		for _, alert := range state.Alerts {
 			if alert.Time.After(lastAlert) {
@@ -225,7 +228,6 @@ func (a *App) watch(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-changed:
-		case <-ticker.C:
 		}
 	}
 }

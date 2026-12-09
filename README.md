@@ -51,6 +51,19 @@ ChanMesh probes quality from the live TS buffer when `ffprobe` is available. If 
 
 With `ffmpeg` installed (included in the container), add `output=m3u8` to the M3U download URL for HLS remuxing, or use the `.m3u8` extension instead of `.ts` on an individual stream. HLS and TS share the same channel upstream. HLS remux requires a codec supported by the player. For an optional 720p H.264 NVENC profile, pass `?profile=nvenc` on an individual `.m3u8` URL, set `CHANMESH_ENABLE_NVENC=1`, and expose a compatible NVIDIA GPU and its video driver libraries to ChanMesh (with NVIDIA Container Toolkit for Docker). ChanMesh checks the encoder at startup and uses remuxing if it is unavailable. The standard Compose configuration does not require or reserve a GPU.
 
+## Memory diagnostics
+
+Compose defaults to `GOMEMLIMIT=1536MiB`. This is a soft limit on Go-managed memory, not a container RSS cap; override it in the Compose environment if needed.
+
+To download a heap profile from the host (curl prompts for the admin password):
+
+```sh
+curl -fsS -u admin 'http://127.0.0.1:8080/debug/pprof/heap?gc=1' -o chanmesh.heap
+go tool pprof -top -inuse_space chanmesh.heap
+```
+
+`/debug/pprof/` requires admin Basic authentication. Keep it off public reverse-proxy routes and treat downloaded profiles as private.
+
 ## Verify locally
 
 ```sh

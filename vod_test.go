@@ -1,6 +1,7 @@
 package main
 
 import (
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -12,6 +13,41 @@ import (
 	"testing"
 	"time"
 )
+
+func TestVODCatalogStreamsGzipAndKeepsLastGoodList(t *testing.T) {
+	var malformed atomic.Bool
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("action") {
+		case "get_vod_categories", "get_series_categories":
+			fmt.Fprint(w, `[{"category_id":5,"category_name":"UK | Action"}]`)
+		case "get_series":
+			fmt.Fprint(w, `[]`)
+		case "get_vod_streams":
+			if r.Header.Get("If-None-Match") != "" {
+				t.Error("bulk catalog should not depend on retained HTTP bodies")
+			}
+			w.Header().Set("ETag", `"catalog"`)
+			z := gzip.NewWriter(w)
+			defer z.Close()
+			if malformed.Load() {
+				fmt.Fprint(z, `[{"stream_id":2,"name":"Incomplete title","category_id":5}`)
+			} else {
+				fmt.Fprint(z, `[{"stream_id":1,"name":"Saved title","category_id":5}]`)
+			}
+		}
+	}))
+	defer upstream.Close()
+	provider := &Provider{ID: "fixture", URL: upstream.URL}
+	fetcher := newFetcher()
+	var items []vodCandidate
+	for _, truncate := range []bool{false, true} {
+		malformed.Store(truncate)
+		items = fetchVODCatalog(context.Background(), fetcher, provider, time.Now(), items)
+		if len(items) != 1 || items[0].name != "Saved title" || fetcher.size != 0 {
+			t.Fatalf("malformed=%t: got %d items, retained %d raw bytes", truncate, len(items), fetcher.size)
+		}
+	}
+}
 
 func TestVODCatalogRefreshAndDeduplication(t *testing.T) {
 	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)

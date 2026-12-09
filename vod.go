@@ -7,7 +7,10 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"math/rand/v2"
+	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
@@ -115,6 +118,45 @@ func vodRead(ctx context.Context, f *Fetcher, p *Provider, action, param, id str
 	return nil
 }
 
+func readVODRows(ctx context.Context, f *Fetcher, p *Provider, action string, consume func(vodRecord)) error {
+	if _, err := webURL(p.URL); err != nil {
+		return err
+	}
+	resp, err := f.requestMetadata(ctx, xtURL(*p, "player_api.php", action), cachedMetadata{})
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("metadata HTTP %d", resp.StatusCode)
+	}
+	r, closeReader, err := metadataReader(resp.Body)
+	if err != nil {
+		return err
+	}
+	defer closeReader()
+	limited := &io.LimitedReader{R: r, N: maxMetadata + 1}
+	dec := json.NewDecoder(limited)
+	invalid := errors.New("invalid Xtream VOD metadata")
+	if token, err := dec.Token(); err != nil || token != json.Delim('[') {
+		return invalid
+	}
+	for dec.More() {
+		var row vodRecord
+		if err := dec.Decode(&row); err != nil {
+			return invalid
+		}
+		consume(row)
+	}
+	if _, err := dec.Token(); err != nil {
+		return invalid
+	}
+	if _, err := dec.Token(); err != io.EOF || limited.N == 0 {
+		return invalid
+	}
+	return nil
+}
+
 var vodYearSuffix = regexp.MustCompile(`\s*[\[(]\s*((?:19|20)\d{2})\s*[\])]\s*$`)
 var vodQualitySuffix = regexp.MustCompile(`(?i)(?:\s*[\[(]\s*(?:4k|uhd|fhd|1080p|720p|2160p|multi[ -]?sub)\s*[\])]|\s+(?:4k|uhd|fhd|1080p|720p|2160p|multi[ -]?sub))\s*$`)
 
@@ -201,21 +243,13 @@ func fetchVODCatalog(ctx context.Context, f *Fetcher, p *Provider, now time.Time
 		for _, c := range categories {
 			names[c.ID] = c
 		}
-		var rows []vodRecord
-		if err := vodRead(ctx, f, p, listAction, "", "", &rows); err != nil {
-			for _, item := range old {
-				if item.series == series {
-					result = append(result, item)
-				}
-			}
-			continue
-		}
-		for _, row := range rows {
+		start := len(result)
+		err := readVODRows(ctx, f, p, listAction, func(row vodRecord) {
 			category := names[row.Category]
 			group := category.Name
 			decision := vodLanguageDecision(row, group, string(category.Language))
 			if row.Adult == "1" || row.Adult == "true" || adultSource(Source{Name: row.Name, Group: group}) || decision == "drop" {
-				continue
+				return
 			}
 			id := row.ID
 			if series {
@@ -225,13 +259,13 @@ func fetchVODCatalog(ctx context.Context, f *Fetcher, p *Provider, now time.Time
 			if prefix := vodLanguagePrefix.FindStringSubmatch(name); prefix != nil {
 				switch knownCountries[strings.ToLower(prefix[1])] {
 				case "drop":
-					continue
+					return
 				case "keep":
 					name = strings.TrimSpace(strings.TrimPrefix(name, prefix[0]))
 				}
 			}
 			if id.number() <= 0 || name == "" {
-				continue
+				return
 			}
 			year := int(row.Year.number())
 			for _, release := range []string{row.Release, row.ReleaseAlt} {
@@ -249,7 +283,7 @@ func fetchVODCatalog(ctx context.Context, f *Fetcher, p *Provider, now time.Time
 				name = identityName
 			}
 			if name == "" {
-				continue
+				return
 			}
 			if year < 1888 || year > now.Year()+2 {
 				year = 0
@@ -279,6 +313,15 @@ func fetchVODCatalog(ctx context.Context, f *Fetcher, p *Provider, now time.Time
 				titleKey: base, tmdb: tmdbKey, legacyKey: legacy, source: vodSource{p.ID, string(id), vodExt(row.Extension), account},
 				review: review, reviewTitle: normal(fold(identityName)), reviewCategory: string(row.Category),
 			})
+		})
+		if err != nil {
+			clear(result[start:])
+			result = result[:start]
+			for _, item := range old {
+				if item.series == series {
+					result = append(result, item)
+				}
+			}
 		}
 	}
 	return result

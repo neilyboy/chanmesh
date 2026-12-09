@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
@@ -8,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/xml"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -23,20 +25,33 @@ type GuideCache struct {
 	revision uint64
 	bucket   time.Time
 	payloads map[string]guidePayload
+	bytes    int
 }
 
 type guidePayload struct {
-	raw, zipped []byte
-	until       time.Time
+	zipped     []byte
+	rawSize    int
+	rawETag    string
+	zippedETag string
+	until      time.Time
 }
+
+const maxGuideCacheBytes = 32 << 20
 
 func tvgID(id int) string { return fmt.Sprintf("chanmesh.%d", id) }
 
-func (g *GuideCache) get(s *State, now time.Time, profile []string) ([]byte, []byte) {
-	return g.getLineup(newLineup(s, profile, now), profile)
+type guideWriter struct {
+	io.Writer
+	size int
 }
 
-func (g *GuideCache) getLineup(l lineup, profile []string) ([]byte, []byte) {
+func (w *guideWriter) Write(p []byte) (int, error) {
+	n, err := w.Writer.Write(p)
+	w.size += n
+	return n, err
+}
+
+func (g *GuideCache) guideFor(l lineup, profile []string) guidePayload {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	s, now := l.state, l.now
@@ -54,19 +69,24 @@ func (g *GuideCache) getLineup(l lineup, profile []string) ([]byte, []byte) {
 	current := g.payloads == nil || s.Revision >= g.revision
 	if current && (g.payloads == nil || g.revision != s.Revision || !g.bucket.Equal(bucket)) {
 		g.payloads, g.revision, g.bucket = make(map[string]guidePayload), s.Revision, bucket
+		g.bytes = 0
 	}
 	if current {
 		if cached, ok := g.payloads[key]; ok && now.Before(cached.until) {
-			return cached.raw, cached.zipped
+			return cached
 		}
 	}
-	var b, z bytes.Buffer
+	var z bytes.Buffer
+	zw := gzip.NewWriter(&z)
+	hash := sha256.New()
+	out := &guideWriter{Writer: io.MultiWriter(zw, hash)}
+	b := bufio.NewWriterSize(out, 32<<10)
 	b.WriteString(xml.Header)
 	b.WriteString("<tv generator-info-name=\"ChanMesh\">")
-	safe := func(text string) { _ = xml.EscapeText(&b, []byte(text)) }
+	safe := func(text string) { _ = xml.EscapeText(b, []byte(text)) }
 	channels := l.channels()
 	for _, c := range channels {
-		fmt.Fprintf(&b, "<channel id=\"%s\"><display-name>", tvgID(c.ID))
+		fmt.Fprintf(b, "<channel id=\"%s\"><display-name>", tvgID(c.ID))
 		safe(c.Name)
 		b.WriteString("</display-name></channel>")
 	}
@@ -78,7 +98,7 @@ func (g *GuideCache) getLineup(l lineup, profile []string) ([]byte, []byte) {
 				continue
 			}
 			seen[p.Start] = true
-			fmt.Fprintf(&b, "<programme start=\"%s\" stop=\"%s\" channel=\"%s\"><title", p.Start.UTC().Format("20060102150405 -0700"), p.Stop.UTC().Format("20060102150405 -0700"), tvgID(c.ID))
+			fmt.Fprintf(b, "<programme start=\"%s\" stop=\"%s\" channel=\"%s\"><title", p.Start.UTC().Format("20060102150405 -0700"), p.Stop.UTC().Format("20060102150405 -0700"), tvgID(c.ID))
 			if p.Language != "" {
 				b.WriteString(" lang=\"")
 				safe(p.Language)
@@ -90,10 +110,11 @@ func (g *GuideCache) getLineup(l lineup, profile []string) ([]byte, []byte) {
 		}
 	}
 	b.WriteString("</tv>")
-	zw := gzip.NewWriter(&z)
-	_, _ = zw.Write(b.Bytes())
+	_ = b.Flush()
 	_ = zw.Close()
-	if current {
+	gzipHash := sha256.Sum256(z.Bytes())
+	payload := guidePayload{zipped: z.Bytes(), rawSize: out.size, rawETag: payloadETag(hash.Sum(nil)), zippedETag: payloadETag(gzipHash[:])}
+	if current && cap(payload.zipped) <= maxGuideCacheBytes {
 		until := bucket.Add(15 * time.Minute)
 		consider := func(p Programme) {
 			for _, change := range []time.Time{p.Start.Add(-24 * time.Hour), p.Stop} {
@@ -107,9 +128,20 @@ func (g *GuideCache) getLineup(l lineup, profile []string) ([]byte, []byte) {
 				consider(*c.Event)
 			}
 		}
-		g.payloads[key] = guidePayload{b.Bytes(), z.Bytes(), until}
+		payload.until = until
+		g.bytes -= cap(g.payloads[key].zipped)
+		delete(g.payloads, key)
+		for oldKey, old := range g.payloads {
+			if g.bytes+cap(payload.zipped) <= maxGuideCacheBytes {
+				break
+			}
+			g.bytes -= cap(old.zipped)
+			delete(g.payloads, oldKey)
+		}
+		g.payloads[key] = payload
+		g.bytes += cap(payload.zipped)
 	}
-	return b.Bytes(), z.Bytes()
+	return payload
 }
 
 type lineup struct {
@@ -362,7 +394,14 @@ func tag(s string) string {
 
 func servePayload(w http.ResponseWriter, r *http.Request, contentType, encoding string, data []byte) {
 	sum := sha256.Sum256(data)
-	etag := fmt.Sprintf("\"%x\"", sum[:16])
+	if preparePayload(w, r, contentType, encoding, payloadETag(sum[:]), len(data)) {
+		_, _ = w.Write(data)
+	}
+}
+
+func payloadETag(sum []byte) string { return fmt.Sprintf("\"%x\"", sum[:16]) }
+
+func preparePayload(w http.ResponseWriter, r *http.Request, contentType, encoding, etag string, length int) bool {
 	w.Header().Set("ETag", etag)
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", "private, max-age=0, must-revalidate")
@@ -373,13 +412,11 @@ func servePayload(w http.ResponseWriter, r *http.Request, contentType, encoding 
 		v := strings.TrimSpace(value)
 		if v == "*" || strings.TrimPrefix(v, "W/") == etag {
 			w.WriteHeader(304)
-			return
+			return false
 		}
 	}
-	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
-	if r.Method != "HEAD" {
-		_, _ = w.Write(data)
-	}
+	w.Header().Set("Content-Length", strconv.Itoa(length))
+	return r.Method != http.MethodHead
 }
 
 func (a *App) playlist(w http.ResponseWriter, r *http.Request) {
@@ -439,12 +476,21 @@ func (a *App) epg(w http.ResponseWriter, r *http.Request) {
 		rejectDevice(w, status)
 		return
 	}
-	raw, gz := a.exports.getLineup(deviceLineup(s, user, time.Now()), s.DeviceProfiles[user])
+	payload := a.exports.guideFor(deviceLineup(s, user, time.Now()), s.DeviceProfiles[user])
 	w.Header().Set("Vary", "Accept-Encoding")
+	const contentType = "application/xml; charset=utf-8"
 	if acceptsGzip(r.Header.Get("Accept-Encoding")) {
-		servePayload(w, r, "application/xml; charset=utf-8", "gzip", gz)
-	} else {
-		servePayload(w, r, "application/xml; charset=utf-8", "", raw)
+		if preparePayload(w, r, contentType, "gzip", payload.zippedETag, len(payload.zipped)) {
+			_, _ = w.Write(payload.zipped)
+		}
+		return
+	}
+	if preparePayload(w, r, contentType, "", payload.rawETag, payload.rawSize) {
+		zr, err := gzip.NewReader(bytes.NewReader(payload.zipped))
+		if err == nil {
+			defer zr.Close()
+			_, _ = io.Copy(w, zr)
+		}
 	}
 }
 

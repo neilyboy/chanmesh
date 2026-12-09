@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -14,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -303,6 +305,15 @@ func TestProviderToDevice(t *testing.T) {
 	}
 	if w := request("GET", "/xmltv.php?"+q, "", "gzip;q=0", "", false); w.Code != 200 || w.Header().Get("Content-Encoding") != "" {
 		t.Fatal("gzip refusal not respected")
+	} else {
+		sum := sha256.Sum256(guide)
+		if !bytes.Equal(w.Body.Bytes(), guide) || w.Header().Get("ETag") != fmt.Sprintf("\"%x\"", sum[:16]) ||
+			w.Header().Get("Content-Length") != strconv.Itoa(len(guide)) {
+			t.Fatal("uncompressed guide bytes, ETag or content length do not match")
+		}
+		if cached := request("HEAD", "/xmltv.php?"+q, "", "", w.Header().Get("ETag"), false); cached.Code != 304 || cached.Body.Len() != 0 {
+			t.Fatalf("uncompressed guide HEAD was not conditional: %d", cached.Code)
+		}
 	}
 	if w := request("GET", "/player_api.php?"+q+"&action=get_live_streams", "", "", "", false); w.Code != 200 || !strings.Contains(w.Body.String(), `"epg_channel_id":"chanmesh.1"`) {
 		t.Fatal("Xtream stream export failed")
