@@ -31,7 +31,7 @@ func TestIdleSlotsExportAndDeviceOptOut(t *testing.T) {
 			{ID: "a2", Provider: "a", Group: "US NFHS", Name: "NFHS 2"},
 			{ID: "a3", Provider: "a", Group: "US ESPN+ Events", Name: "ESPN+ 3: Event has ended"},
 			{ID: "a4", Provider: "a", Group: "US Peacock Events", Name: "Feed 4"},
-			{ID: "a5", Provider: "a", Group: "US Paramount+ Events", Name: "TBA"},
+			{ID: "a5", Provider: "a", Group: "US Paramount+", Name: "TBA"},
 			{ID: "a6", Provider: "a", Group: "US PPV Events", Name: "PPV 12"},
 			{ID: "a7", Provider: "a", Group: "US Events", Name: "No event"},
 			{ID: "a8", Provider: "a", Group: "France Events", Name: "No game scheduled", Language: "fra"},

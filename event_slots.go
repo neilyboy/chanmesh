@@ -49,8 +49,9 @@ func eventSlotSource(source Source, service *eventService) bool {
 		return false
 	}
 	name := regionPrefix.ReplaceAllString(source.Name, "")
+	normalized := normal(name)
 	return service.slot.MatchString(name) || service.family.key == "event-slots:nfhs" ||
-		service.label.MatchString(source.Group) && (genericSlotNumber.MatchString(name) || normal(name) == "")
+		service.label.MatchString(source.Group) && (genericSlotNumber.MatchString(name) || normalized == "" || unknownTeam.MatchString(normalized))
 }
 
 func idleSlotInfo(source Source, service *eventService) (family, int, string) {
