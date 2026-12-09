@@ -38,7 +38,7 @@ func publicProvider(p *Provider) providerView {
 	return providerView{p.AccountStatus, p.AccountTrial, p.ID, p.Name, p.Kind, origin, p.Error, p.GuideError, p.Enabled, p.EPG != "", p.MaxConnections, p.Priority, p.RefreshMinutes, p.Active, p.AccountMax, len(p.Streams), len(p.Guide), p.Expiry, p.LastAttempt, p.LastSuccess, p.Next}
 }
 
-type sourceView struct{ ID, Provider, Name, Group, TVG string }
+type sourceView struct{ ID, Provider, Name, Group, TVG, Match, Placement string }
 type channelView struct {
 	ID         int
 	Name       string
@@ -167,7 +167,10 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 			return nil
 		})
 	case r.Method == "POST" && r.URL.Path == "/api/rules":
-		var f struct{ ID, Decision string }
+		var f struct {
+			ID, Decision string
+			Portable     bool
+		}
 		if err = decode(w, r, &f); err != nil {
 			break
 		}
@@ -183,6 +186,12 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 			for _, item := range s.Reviews {
 				if item.ID != f.ID {
 					continue
+				}
+				if f.Portable && strings.HasPrefix(item.ID, "provider-group:") {
+					label := regionPrefix.ReplaceAllString(item.Group, "")
+					if normal(label) != "" {
+						return saveLineupRule(s, lineupRule{Kind: "group", Pattern: item.Group, Decision: f.Decision})
+					}
 				}
 				s.Rules[item.ID] = f.Decision
 				s.RuleLabels[item.ID] = s.Providers[item.Provider].Name + " · " + item.Group
@@ -201,6 +210,26 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 			delete(s.RuleLabels, key)
 			return nil
 		})
+	case r.Method == "POST" && r.URL.Path == "/api/lineup-rules":
+		var rule lineupRule
+		if err = decode(w, r, &rule); err == nil {
+			err = refresh(func(s *State) error { return saveLineupRule(s, rule) })
+		}
+	case r.Method == "DELETE" && r.URL.Path == "/api/lineup-rules":
+		err = refresh(func(s *State) error {
+			s.LineupRules = slices.DeleteFunc(s.LineupRules, func(rule lineupRule) bool {
+				return rule.Kind == r.URL.Query().Get("kind") && rule.Pattern == r.URL.Query().Get("pattern")
+			})
+			return nil
+		})
+	case r.Method == "POST" && r.URL.Path == "/api/hidden":
+		var f struct {
+			Source, Action, Category string
+			Target                   int
+		}
+		if err = decode(w, r, &f); err == nil {
+			err = refresh(func(s *State) error { return applyHiddenSourceAction(s, f.Source, f.Action, f.Category, f.Target) })
+		}
 	case r.Method == "PUT" && p[1] == "categories" && id != "":
 		var f struct {
 			Name   string
@@ -535,7 +564,15 @@ func (a *App) readAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		textJSON(w, 200, map[string]any{"providers": providers, "channels": len(s.Channels), "sources": totalSources, "review": len(s.Reviews) + len(a.vod.pendingReviews(s)),
 			"epg": epg, "categories": sortedCategories(s), "categoryCounts": counts, "settings": settings, "devices": devices,
-			"alerts": s.Alerts, "rules": s.Rules, "ruleLabels": s.RuleLabels, "market": homeMarket(settings), "markets": availableMarkets(), "ntfy": s.Settings.NtfyURL != "", "base": baseURL(s, r), "vodCategories": vodCategories()})
+			"alerts": s.Alerts, "rules": s.Rules, "ruleLabels": s.RuleLabels, "lineupRules": s.LineupRules, "market": homeMarket(settings), "markets": availableMarkets(), "ntfy": s.Settings.NtfyURL != "", "base": baseURL(s, r), "vodCategories": vodCategories()})
+	case "/api/hidden":
+		items, err := hiddenSources(s, r, time.Now())
+		if err != nil {
+			textJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		start, end := page(r, len(items))
+		textJSON(w, 200, map[string]any{"total": len(items), "items": items[start:end]})
 	case "/api/channels":
 		q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
 		var found []Channel
@@ -562,7 +599,7 @@ func (a *App) readAPI(w http.ResponseWriter, r *http.Request) {
 		for _, c := range found[start:end] {
 			src := make([]sourceView, 0, len(c.Sources))
 			for _, s := range c.Sources {
-				src = append(src, sourceView{s.ID, s.Provider, s.Name, s.Group, s.TVG})
+				src = append(src, sourceView{s.ID, s.Provider, s.Name, s.Group, s.TVG, c.Matches[s.ID], c.Placements[s.ID]})
 			}
 			rows = append(rows, channelView{c.ID, c.Name, c.Categories, src, len(c.Guide)})
 		}

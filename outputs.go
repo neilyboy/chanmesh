@@ -139,13 +139,26 @@ func newLineup(s *State, profile []string, now time.Time) lineup {
 }
 
 func (l lineup) category(c Channel) *Category {
+	category, _ := l.visibility(c)
+	return category
+}
+
+func (l lineup) visibility(c Channel) (*Category, string) {
 	if c.Event != nil {
+		if !c.Event.Stop.After(l.now) {
+			return nil, "expired"
+		}
 		if !l.inWindow(*c.Event) {
-			return nil
+			return nil, "scheduled"
 		}
 	}
-	if c.IdleSlot != nil && (l.hideIdleSlots || slices.ContainsFunc(c.IdleSlot.Events, l.inWindow)) {
-		return nil
+	if c.IdleSlot != nil {
+		if l.hideIdleSlots {
+			return nil, "idle-toggle"
+		}
+		if slices.ContainsFunc(c.IdleSlot.Events, l.inWindow) {
+			return nil, "active-slot"
+		}
 	}
 	var best *Category
 	for _, key := range c.Categories {
@@ -155,7 +168,7 @@ func (l lineup) category(c Channel) *Category {
 		cat := l.state.Categories[key]
 		if key == "adult" {
 			if l.includeAdult {
-				return cat
+				return cat, ""
 			}
 			continue
 		}
@@ -166,14 +179,17 @@ func (l lineup) category(c Channel) *Category {
 			if !l.allowed[key] {
 				continue
 			}
-		} else if key == "247" && !l.state.Settings.Include247 || cat.Dynamic && strings.HasPrefix(key, "provider:") && !seasonal.MatchString(strings.TrimPrefix(key, "provider:")) {
+		} else if key == "247" && !l.state.Settings.Include247 {
 			continue
 		}
 		if best == nil || cat.Order < best.Order || cat.Order == best.Order && cat.Number < best.Number {
 			best = cat
 		}
 	}
-	return best
+	if best == nil {
+		return nil, "category"
+	}
+	return best, ""
 }
 
 func (l lineup) inWindow(event Programme) bool {

@@ -6,19 +6,22 @@ import './style.css'
 
 type Provider = {ID:string;Name:string;Kind:string;Origin:string;Enabled:boolean;HasEPG:boolean;Error:string;GuideError:string;Priority:number;RefreshMinutes:number;MaxConnections:number;Streams:number;GuideChannels:number;Active:number;AccountMax:number;AccountStatus:string;AccountTrial:boolean;Expiry:number;LastSuccess:string;Next:string}
 type Category = {Key:string;Name:string;Override:string;Number:number;Order:number;Hidden:boolean;Dynamic:boolean;FirstSeen:string;LastSeen:string}
-type Source = {ID:string;Provider:string;Name:string;Group:string;TVG:string}
+type Source = {ID:string;Provider:string;Name:string;Group:string;TVG:string;Match:string;Placement:string}
+type HiddenSource = {ID:string;Provider:string;Name:string;Group:string;Reason:string;Detail:string;Canonical:string;Channel:number}
+type LineupRule = {Kind:string;Pattern:string;Decision:string;Category:string}
 type Channel = {ID:number;Name:string;Sources:Source[];Categories:string[];Programmes:number}
 type Review = {ID:string;Provider:string;Group:string;Reason:string;Count:number;English:number;NonEnglish:number}
 type Config = {PublicURL:string;NtfyURL:string;ZIP:string;Market:string;GuideDays:number;IncludeSpanish:boolean;SportsSubgroups:boolean;Include247:boolean}
 type Device = {Name:string;Username:string;Categories:string[]|null;IncludeAdult:boolean;IncludeIdleEventSlots:boolean;VOD:{Hidden:string[]|null};Playback:{MaxStreams:number;Quality:string;NormalizeTimestamps:boolean};ActiveStreams:number}
 type VODCategory = {Key:string;Name:string;Series:boolean}
 type Secret = {username:string;password:string}
-type State = {providers:Provider[];channels:number;sources:number;review:number;epg:number;categories:Category[];categoryCounts:Record<string,number>;settings:Config;devices:Device[];alerts:{Time:string;Text:string}[]|null;rules:Record<string,string>;ruleLabels:Record<string,string>;market:string;markets:string[];ntfy:boolean;base:string;vodCategories:VODCategory[]}
+type State = {providers:Provider[];channels:number;sources:number;review:number;epg:number;categories:Category[];categoryCounts:Record<string,number>;settings:Config;devices:Device[];alerts:{Time:string;Text:string}[]|null;rules:Record<string,string>;ruleLabels:Record<string,string>;lineupRules:LineupRule[]|null;market:string;markets:string[];ntfy:boolean;base:string;vodCategories:VODCategory[]}
 type Page<T> = {items:T[];total:number}
 
 const nav = [
   {id:'dashboard', name:'Overview',icon:Activity}, {id:'providers',name:'Providers',icon:Server},
   {id:'channels',name:'Channels',icon:Tv}, {id:'review',name:'Review queue',icon:ListFilter},
+  {id:'hidden',name:'Hidden',icon:Search},
   {id:'categories',name:'Categories',icon:Layers}, {id:'locals',name:'Locals',icon:Globe2},
   {id:'devices',name:'Devices',icon:Monitor}, {id:'settings',name:'Settings',icon:Settings2},
   {id:'alerts',name:'Alerts',icon:Bell},
@@ -91,7 +94,7 @@ function App() {
     <aside className="rail">
       <a href="#dashboard" className="brand"><img src="/mesh.svg" width="42" height="42" alt=""/><span>Chan<span className="brand-accent">Mesh</span><small>CONTROL PLANE</small></span></a>
       <div className="nav-group">WORKSPACE</div>
-      <nav>{nav.map(({id,name,icon:Icon},i)=><div key={id}>{i===6&&<div className="nav-group secondary">SYSTEM</div>}<a className={section===id?'active':''} href={'#'+id} aria-current={section===id?'page':undefined}><Icon size={17}/><span>{name}</span>{id==='review'&&!!data?.review&&<small>{fmt.format(data.review)}</small>}</a></div>)}</nav>
+      <nav>{nav.map(({id,name,icon:Icon})=><div key={id}>{id==='devices'&&<div className="nav-group secondary">SYSTEM</div>}<a className={section===id?'active':''} href={'#'+id} aria-current={section===id?'page':undefined}><Icon size={17}/><span>{name}</span>{id==='review'&&!!data?.review&&<small>{fmt.format(data.review)}</small>}</a></div>)}</nav>
       <div className="rail-bottom"><span className={'dot '+(live?'':'offline')}/><div>{live?'Live connection':'Connecting'}<small>Self-hosted workspace</small></div></div>
     </aside>
     <main className="workspace">
@@ -102,6 +105,7 @@ function App() {
           {section==='dashboard'&&<Dashboard data={data} go={go}/>}
           {section==='providers'&&<Providers data={data} run={run}/>}
           {section==='channels'&&<Channels key="channels" data={data} run={run} fail={setProblem}/>}
+          {section==='hidden'&&<Hidden data={data} run={run} fail={setProblem}/>}
           {section==='review'&&<Reviews data={data} run={run} fail={setProblem} refresh={saved=>{
             if(saved)setNotice('Changes saved')
             return reload()
@@ -211,6 +215,8 @@ function Pager({page,setPage,total}:{page:number;setPage:(p:number)=>void;total:
   return <div className="pager"><span>{total?fmt.format(page*50+1)+'–'+fmt.format(Math.min(total,page*50+50)):'0'} of {fmt.format(total)}</span><button className="icon" aria-label="Previous page" disabled={page<1} onClick={()=>setPage(page-1)}><ChevronLeft size={17}/></button><button className="icon" aria-label="Next page" disabled={(page+1)*50>=total} onClick={()=>setPage(page+1)}><ChevronRight size={17}/></button></div>
 }
 
+const matchReasons:Record<string,string> = {forced:'Manual assignment',epg:'Matching guide',tvg:'Matching guide ID',station:'Call sign',local:'Station and market','home-network':'Home network',event:'Matching event',slot:'Matching slot identity',name:'Matching normalized name'}
+
 function Channels({data,run,fail,locals}:{data:State;run:Run;fail:(s:string)=>void;locals?:boolean}) {
   const [q,query]=useState('')
   const [category,filter]=useState(locals?'locals:*':'')
@@ -230,10 +236,69 @@ function Channels({data,run,fail,locals}:{data:State;run:Run;fail:(s:string)=>vo
       <div className="toolbar"><label className="search"><Search size={16}/><input value={q} placeholder="Search channel name or ID" onChange={e=>{query(e.target.value);setPage(0)}}/></label>
         <select aria-label="Category filter" value={category} onChange={e=>{filter(e.target.value);setPage(0)}}><option value={locals?'locals:*':''}>{locals?'All local stations':'All categories'}</option>{categories.map(c=><option key={c.Key} value={c.Key}>{nameOf(c)}</option>)}</select></div>
       {results.items.length?results.items.map(c=><div key={c.ID}><button className="line channel-line" aria-expanded={opened===c.ID} onClick={()=>{open(opened===c.ID?undefined:c.ID);setMerge('')}}><span className="num">#{c.ID}</span><span className="grow"><b>{c.Name}</b><small>{c.Categories.map(k=>{const category=data.categories.find(x=>x.Key===k);return category?nameOf(category):''}).filter(Boolean).join(' · ')}</small></span><Pill>{c.Sources.length} {c.Sources.length===1?'source':'sources'}</Pill>{c.Programmes>0&&<Pill tone="green">Guide</Pill>}<ChevronRight size={17}/></button>
-        {opened===c.ID&&<div className="details">{c.Sources.map(s=><div className="line" key={s.ID}><span className="tile-icon"><Server size={16}/></span><div className="grow"><b>{s.Name}</b><small>{data.providers.find(p=>p.ID===s.Provider)?.Name} · {s.Group}{s.TVG&&' · '+s.TVG}</small></div>{c.Sources.length>1&&<button className="ghost" onClick={()=>void run('split','POST',{Channel:c.ID,Source:s.ID},'Source split into a new channel')}><Split size={15}/> Split source</button>}</div>)}
+        {opened===c.ID&&<div className="details">{c.Sources.map((s,i)=><div className="line" key={s.ID}><span className="tile-icon"><Server size={16}/></span><div className="grow"><b>{s.Name}</b><small>{data.providers.find(p=>p.ID===s.Provider)?.Name} · {s.Group}{s.TVG&&' · '+s.TVG}</small><small>{i>0?'Backup · ':''}{matchReasons[s.Match] || 'Catalog source'} · {s.Placement?'Rule: '+s.Placement:'Automatic category'}</small></div>{c.Sources.length>1&&<button className="ghost" onClick={()=>void run('split','POST',{Channel:c.ID,Source:s.ID},'Source split into a new channel')}><Split size={15}/> Split source</button>}</div>)}
           <form className="toolbar" onSubmit={async e=>{e.preventDefault();if(await run('merge','POST',{Target:c.ID,Other:Number(merge)},'Channels merged'))setMerge('')}}><input aria-label="Other channel number" min="1" type="number" required placeholder="Other channel number" value={merge} onChange={e=>setMerge(e.target.value)}/><button className="ghost">Merge into #{c.ID}</button></form>
         </div>}</div>):<Empty icon={Tv} title="No channels found">Try another filter, or connect a provider to start building your catalog.</Empty>}
       <Pager page={page} setPage={setPage} total={results.total}/>
+    </Card>
+  </>
+}
+
+const hiddenReasons:Record<string,string> = {language:'Language filter',review:'Pending review',rule:'Saved rule',expired:'Expired event',scheduled:'Outside event window','idle-toggle':'Idle slots disabled','active-slot':'Active copy available',category:'Category not enabled',backup:'Merged as a backup','disabled-provider':'Provider disabled','not-cataloged':'Not in catalog'}
+const nonEditableReasons = ['disabled-provider','idle-toggle','expired','scheduled','active-slot']
+
+function Hidden({data,run,fail}:{data:State;run:Run;fail:(s:string)=>void}) {
+  const [q,search]=useState('')
+  const [provider,setProvider]=useState('')
+  const [device,setDevice]=useState('')
+  const [reason,setReason]=useState('')
+  const [page,setPage]=useState(0)
+  const [results,setResults]=useState(arrayPage<HiddenSource>)
+  const [selected,select]=useState('')
+  useEffect(()=>{
+    let current=true
+    const timer=setTimeout(()=>request<Page<HiddenSource>>('hidden?'+new URLSearchParams({q,provider,device,reason,offset:String(page*50)})).then(res=>{
+      if(!current)return
+      const last=Math.max(0,Math.ceil(res.total/50)-1)
+      if(page>last)setPage(last)
+      else setResults(res)
+    }).catch(e=>{if(current)fail(e.message)}),120)
+    return()=>{current=false;clearTimeout(timer)}
+  },[q,provider,device,reason,page,data])
+  const categories=data.categories.filter(c=>!c.Hidden&&c.Key!=='adult'&&!c.Key.startsWith('event-slots:'))
+  const choices=categories.map(c=><option key={c.Key} value={c.Key}>{nameOf(c)}</option>)
+  return <>
+    <Heading title="Hidden sources" detail="See what is not exported separately for the selected lineup."/>
+    <Card title="Source explorer" caption="A merged backup is still available through its canonical channel. Schedule and visibility settings still apply to restored sources.">
+      <div className="toolbar">
+        <label className="search"><Search size={16}/><input value={q} placeholder="Search channels, providers or groups" onChange={e=>{search(e.target.value);setPage(0)}}/></label>
+        <select aria-label="Provider" value={provider} onChange={e=>{setProvider(e.target.value);setPage(0)}}><option value="">All providers</option>{data.providers.map(p=><option key={p.ID} value={p.ID}>{p.Name}</option>)}</select>
+        <select aria-label="Lineup" value={device} onChange={e=>{setDevice(e.target.value);setPage(0)}}><option value="">Default lineup</option>{data.devices.map(d=><option key={d.Username} value={d.Username}>{d.Name || d.Username}</option>)}</select>
+        <select aria-label="Reason" value={reason} onChange={e=>{setReason(e.target.value);setPage(0)}}><option value="">All reasons</option>{Object.entries(hiddenReasons).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select>
+      </div>
+      {results.items.map(s=><div key={s.ID}>
+        <div className="line"><div className="grow"><b>{s.Name || 'Unnamed source'}</b><small>{data.providers.find(p=>p.ID===s.Provider)?.Name} · {s.Group || 'Ungrouped'}{s.Canonical&&' · #'+s.Channel+' '+s.Canonical}</small><small>{s.Detail}</small></div><Pill>{hiddenReasons[s.Reason] || s.Reason}</Pill>{!nonEditableReasons.includes(s.Reason)&&<button className="ghost" onClick={()=>select(selected===s.ID?'':s.ID)}>Actions</button>}</div>
+        {selected===s.ID&&!nonEditableReasons.includes(s.Reason)&&<div className="details">
+          {['language','review','rule','not-cataloged'].includes(s.Reason)&&<button className="ghost" onClick={()=>void run('hidden','POST',{Source:s.ID,Action:'keep'},'Keep rule saved')}>Keep source</button>}
+          <form className="toolbar" onSubmit={e=>{e.preventDefault();void run('hidden','POST',{Source:s.ID,Action:'category',Category:new FormData(e.currentTarget).get('category')},'Category rule saved')}}><select required aria-label="Assign category" name="category"><option value="">Choose a category</option>{choices}</select><button className="ghost">Assign</button></form>
+          <form className="toolbar" onSubmit={e=>{e.preventDefault();void run('hidden','POST',{Source:s.ID,Action:'merge',Target:Number(new FormData(e.currentTarget).get('target'))},'Source merged')}}><input name="target" type="number" min="1" aria-label="Canonical channel number" placeholder="Canonical channel ID" required/><button className="ghost">Merge as backup</button></form>
+        </div>}
+      </div>)}
+      {!results.items.length&&<Empty icon={Search} title="No matching hidden sources">Try another filter.</Empty>}
+      <Pager page={page} setPage={setPage} total={results.total}/>
+    </Card>
+    <Card title="Reusable lineup rules" caption="These apply to matching sources from any provider. The most recently saved matching rule wins.">
+      <form className="toolbar" onSubmit={e=>{
+        e.preventDefault();const fd=new FormData(e.currentTarget)
+        void run('lineup-rules','POST',{Kind:fd.get('kind'),Pattern:fd.get('pattern'),Decision:fd.get('decision'),Category:fd.get('category')},'Rule saved')
+      }}>
+        <select name="kind" aria-label="Rule match type"><option value="group">Normalized provider category</option><option value="name">Exact channel name</option><option value="regex">Channel name regex</option><option value="network">Network</option></select>
+        <input name="pattern" aria-label="Rule pattern" placeholder="Rule pattern" maxLength={300} required/>
+        <select name="decision" aria-label="Rule decision"><option value="keep">Keep</option><option value="drop">Hide</option></select>
+        <select name="category" aria-label="Rule category"><option value="">Automatic category</option>{choices}</select>
+        <button className="primary">Save rule</button>
+      </form>
+      {data.lineupRules?.map(r=><div className="line" key={r.Kind+':'+r.Pattern}><div className="grow"><b>{r.Kind}: {r.Pattern}</b><small>{r.Decision==='keep'?'Keep':'Hide'}{r.Category&&' · '+(data.categories.find(c=>c.Key===r.Category)?.Name || r.Category)}</small></div><button className="ghost danger" onClick={()=>void run('lineup-rules?'+new URLSearchParams({kind:r.Kind,pattern:r.Pattern}),'DELETE',undefined,'Rule removed')}>Remove</button></div>)}
     </Card>
   </>
 }
@@ -243,6 +308,7 @@ function Reviews({data,run,fail,refresh}:{data:State;run:Run;fail:(s:string)=>vo
   const [page,setPage]=useState(0)
   const [results,setResults]=useState(arrayPage<Review>)
   const [pending,setPending]=useState(false)
+  const [portable,setPortable]=useState(true)
   const [revision,invalidate]=useState(0)
   useEffect(()=>{
     let current=true
@@ -259,7 +325,7 @@ function Reviews({data,run,fail,refresh}:{data:State;run:Run;fail:(s:string)=>vo
     setPending(true)
     try {
       let saved=true
-      try {await request('rules','POST',{ID:id,Decision:decision})}
+      try {await request('rules','POST',{ID:id,Decision:decision,Portable:portable})}
       catch(e) {
         if(!(e instanceof RequestError) || e.status!==404)throw e
         saved=false
@@ -273,7 +339,8 @@ function Reviews({data,run,fail,refresh}:{data:State;run:Run;fail:(s:string)=>vo
   }
   return <>
     <Heading title="Review queue" detail="Resolve ambiguous provider categories with one decision per group."/>
-    <Card title="Pending decisions" caption="Rules apply only to this group on this provider, including future additions.">
+    <Card title="Pending decisions" caption="Live provider-group decisions can be reused across providers. Guide-specific and VOD decisions stay scoped.">
+      <label className="check"><input type="checkbox" checked={portable} onChange={e=>setPortable(e.target.checked)}/> Reuse matching live group decisions across providers</label>
       <div className="toolbar"><label className="search"><Search size={16}/><input placeholder="Search providers or groups" value={q} onChange={e=>{query(e.target.value);setPage(0)}}/></label></div>
       {results.items.length?results.items.map(item=><div className="line" key={item.ID}><div className="grow"><b>{item.Group||'Ungrouped'}</b><small>{data.providers.find(p=>p.ID===item.Provider)?.Name} · {fmt.format(item.Count)} sources · {item.Reason}</small><small>{fmt.format(item.English)} English cues · {fmt.format(item.NonEnglish)} non-English cues</small></div><button className="ghost" disabled={pending} onClick={()=>void decide(item.ID,'keep')}>Keep group</button><button className="ghost danger" disabled={pending} onClick={()=>void decide(item.ID,'drop')}>Hide group</button></div>):<Empty icon={CircleCheck} title="Nothing to review">Groups with unclear language clues appear here.</Empty>}
       <Pager page={page} setPage={setPage} total={results.total}/>
@@ -430,7 +497,7 @@ function Devices({data,run}:View) {
             e.preventDefault();const fd=new FormData(e.currentTarget)
             void run('devices/'+d.Username,'PUT',{Categories:fd.getAll('category')},'Playlist profile saved')
           }}>
-            <div className="form-grid">{data.categories.filter(c=>!c.Hidden).map(c=><label className="check" key={c.Key}><input type="checkbox" name="category" value={c.Key} defaultChecked={d.Categories?.includes(c.Key)}/>{c.Override||c.Name}</label>)}</div>
+            <div className="form-grid">{data.categories.filter(c=>!c.Hidden).map(c=><label className="check" key={c.Key}><input type="checkbox" name="category" value={c.Key} defaultChecked={d.Categories?.includes(c.Key) ?? (c.Key!=='247'||data.settings.Include247)}/>{c.Override||c.Name}</label>)}</div>
             <div className="toolbar"><button className="primary">Save selected categories</button><button type="button" className="ghost" onClick={()=>void run('devices/'+d.Username,'PUT',{Categories:null},'Default lineup restored')}>Use default lineup</button></div>
           </form>
         </details>

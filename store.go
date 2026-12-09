@@ -92,6 +92,8 @@ type Channel struct {
 	EventWindows   map[string]EventWindow
 	UntimedMatchup string
 	IdleSlot       *IdleEventSlot
+	Matches        map[string]string `json:",omitempty"`
+	Placements     map[string]string `json:",omitempty"`
 }
 
 type IdleEventSlot struct {
@@ -136,6 +138,7 @@ type State struct {
 	Reviews                   []Review
 	Rules                     map[string]string
 	RuleLabels                map[string]string
+	LineupRules               []lineupRule
 	Forced                    map[string]int
 	Identities                map[string]int
 	Devices                   map[string][32]byte

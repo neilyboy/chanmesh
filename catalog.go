@@ -163,7 +163,7 @@ func taxonomy(s Source, settings Settings) []family {
 	case contains("au", "australia"):
 		return []family{{"australia", "Australia", 52, false}}
 	default:
-		return []family{{"entertainment", "Entertainment", 10, false}}
+		return []family{{"unsorted", "Unsorted", 90, false}}
 	}
 }
 
@@ -241,6 +241,8 @@ type candidate struct {
 	aliases                []string
 	geo, variant, callsign string
 	forced                 int
+	placement              string
+	categories             []family
 }
 type cluster struct {
 	parent, size, forced   int
@@ -303,7 +305,11 @@ func rebuild(s *State, now time.Time) {
 	previousGuideEvents := map[string]Programme{}
 	previousGuideWindows := map[string]EventWindow{}
 	previousIdle := map[int]bool{}
+	previousPrimary := map[int]string{}
 	for _, c := range s.Channels {
+		if len(c.Sources) != 0 {
+			previousPrimary[c.ID] = c.Sources[0].ID
+		}
 		if c.IdleSlot != nil {
 			previousIdle[c.ID] = true
 		}
@@ -347,15 +353,17 @@ func rebuild(s *State, now time.Time) {
 	legacyAssignments := map[int]int{}
 	eventsByAssignment := map[int][]Programme{}
 	s.Reviews = nil
+	rules := prepareLineupRules(s.LineupRules)
 	for _, p := range providers {
-		groups, decisions := providerLanguage(p, s.Rules, s.Settings.IncludeSpanish)
+		groups, decisions := liveSourceDecisions(s, p, rules)
 		for _, group := range groups {
 			if group.Decision == "review" {
 				s.Reviews = append(s.Reviews, Review{ID: group.ID, Provider: p.ID, Group: group.Label, Reason: group.Reason, Count: group.Count, English: group.English, NonEnglish: group.NonEnglish})
 			}
 		}
 		for _, source := range p.Streams {
-			if decisions[source.ID] != "keep" {
+			decision := decisions[source.ID]
+			if decision.action != "keep" {
 				continue
 			}
 			guide := p.Guide[strings.ToLower(strings.TrimSpace(source.TVG))]
@@ -364,6 +372,12 @@ func rebuild(s *State, now time.Time) {
 			explicitIdle := emptyEvent.MatchString(source.Name)
 			isEventSource := explicitIdle || !always && (isEvent(source) || eventSlotSource(source, service))
 			c := candidate{source: source, guide: guide, variant: strings.ReplaceAll(strings.ToLower(shift.FindString(source.Name)), " ", ""), callsign: station(source.Name), forced: s.Forced[source.ID], geo: region(source)}
+			if decision.category != "" && !adultSource(source) {
+				if cat := s.Categories[decision.category]; cat != nil && cat.Key != "adult" && !strings.HasPrefix(cat.Key, "event-slots:") {
+					c.categories = []family{{cat.Key, cat.Name, cat.Order, cat.Dynamic}}
+				}
+			}
+			c.placement = decision.rule
 			if always {
 				c.variant = "247:" + c.variant
 			}
@@ -550,6 +564,7 @@ func rebuild(s *State, now time.Time) {
 		return s.Reviews[i].ID < s.Reviews[j].ID
 	})
 	sets := make([]cluster, len(list))
+	matches := make(map[string]string)
 	for i, c := range list {
 		sets[i] = cluster{i, 1, c.forced, c.variant, c.callsign, c.geo}
 	}
@@ -562,6 +577,7 @@ func rebuild(s *State, now time.Time) {
 	}
 	compatible := func(x, y string) bool { return x == "" || y == "" || x == y }
 	join := func(i, j int, key string) bool {
+		left, right := list[i].source.ID, list[j].source.ID
 		i, j = root(i), root(j)
 		if i == j {
 			return true
@@ -578,6 +594,11 @@ func rebuild(s *State, now time.Time) {
 		if a.size < b.size {
 			i, j = j, i
 			a, b = b, a
+		}
+		for _, id := range []string{left, right} {
+			if matches[id] == "" {
+				matches[id] = strings.SplitN(key, ":", 2)[0]
+			}
 		}
 		a.size += b.size
 		if a.forced == 0 {
@@ -678,6 +699,17 @@ func rebuild(s *State, now time.Time) {
 			s.NextChannel++
 		}
 		used[id] = true
+		if sets[r].forced != 0 {
+			primary := previousPrimary[id]
+			for i := 1; i < len(members); i++ {
+				if members[i].source.ID == primary {
+					c := members[i]
+					copy(members[1:i+1], members[:i])
+					members[0] = c
+					break
+				}
+			}
+		}
 		name := streamName(members[0].source.Name)
 		if name == "" {
 			name = members[0].source.Name
@@ -697,6 +729,7 @@ func rebuild(s *State, now time.Time) {
 			}
 		}
 		categories := map[string]bool{}
+		var assignedCategory string
 		schoolLabel := ""
 		future := 0
 		for _, c := range members {
@@ -707,6 +740,18 @@ func rebuild(s *State, now time.Time) {
 				}
 			}
 			channel.Sources = append(channel.Sources, c.source)
+			if reason := matches[c.source.ID]; reason != "" {
+				if channel.Matches == nil {
+					channel.Matches = map[string]string{}
+				}
+				channel.Matches[c.source.ID] = reason
+			}
+			if c.placement != "" {
+				if channel.Placements == nil {
+					channel.Placements = map[string]string{}
+				}
+				channel.Placements[c.source.ID] = c.placement
+			}
 			if c.idleSource != "" {
 				idleSources[id] = append(idleSources[id], c.idleSource)
 				if channel.IdleSlot == nil || channel.IdleSlot.Number < 0 && c.idleNumber >= 0 {
@@ -761,12 +806,17 @@ func rebuild(s *State, now time.Time) {
 				future = coverage
 				channel.Guide = c.guide
 			}
-			families := taxonomy(c.source, s.Settings)
+			families := c.categories
+			if len(families) == 0 {
+				families = taxonomy(c.source, s.Settings)
+			}
 			if !adultSource(c.source) {
 				if c.idleFamily.key != "" {
 					families = []family{c.idleFamily}
 				} else if !c.event.Start.IsZero() || c.untimedMatchup != "" {
 					families = []family{{"events", "PPV / Events", 66, false}}
+				} else if len(c.categories) != 0 && assignedCategory == "" {
+					assignedCategory = families[0].key
 				}
 			}
 			for _, f := range families {
@@ -810,6 +860,8 @@ func rebuild(s *State, now time.Time) {
 		}
 		if categories["adult"] {
 			channel.Categories = []string{"adult"}
+		} else if channel.Event == nil && channel.UntimedMatchup == "" && channel.IdleSlot == nil && assignedCategory != "" {
+			channel.Categories = []string{assignedCategory}
 		}
 		out = append(out, channel)
 	}
@@ -820,8 +872,15 @@ func rebuild(s *State, now time.Time) {
 			}
 		}
 	}
+	assignable := make(map[string]bool)
+	for _, rule := range rules {
+		if rule.Category != "" {
+			assignable[rule.Category] = true
+		}
+	}
 	for k, c := range s.Categories {
-		if strings.HasPrefix(k, "us-local:") || k == "locals" && !seenCategories[k] || c.Dynamic && !seenCategories[k] && now.Sub(c.LastSeen) >= 24*time.Hour {
+		if strings.HasPrefix(k, "us-local:") || k == "locals" && !seenCategories[k] && !assignable[k] ||
+			c.Dynamic && !seenCategories[k] && !assignable[k] && now.Sub(c.LastSeen) >= 24*time.Hour {
 			delete(s.Categories, k)
 		}
 	}
