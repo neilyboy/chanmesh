@@ -493,8 +493,10 @@ func rebuild(s *State, now time.Time) {
 			clock := matchupClock(c.source.Name)
 			if old, ok := matchupKeys[base+c.variant]; !ok {
 				matchupKeys[base+c.variant] = matchupAlias{key, clock}
-			} else if old.key != key || !strings.EqualFold(old.clock[3], clock[3]) {
+			} else if old.key != key || old.clock[3] != "" && clock[3] != "" && !strings.EqualFold(old.clock[3], clock[3]) {
 				matchupKeys[base+c.variant] = matchupAlias{}
+			} else if old.clock[3] == "" && clock[3] != "" {
+				matchupKeys[base+c.variant] = matchupAlias{key, clock}
 			}
 		}
 	}
