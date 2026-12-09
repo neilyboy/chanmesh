@@ -143,6 +143,7 @@ type State struct {
 	ChannelCategories         map[int]string
 	ChannelOrder              map[int]int
 	HiddenChannels            map[int]bool
+	HiddenIdleSources         map[string]bool
 	Forced                    map[string]int
 	Identities                map[string]int
 	Devices                   map[string][32]byte
@@ -171,6 +172,7 @@ func newState() *State {
 		ChannelCategories:   map[int]string{},
 		ChannelOrder:        map[int]int{},
 		HiddenChannels:      map[int]bool{},
+		HiddenIdleSources:   map[string]bool{},
 		Settings:            Settings{GuideDays: 3}, NextChannel: 1, NextCategory: 1,
 	}
 }
@@ -253,7 +255,15 @@ func (s *Store) load() error {
 	if err != nil {
 		return err
 	}
-	return json.Unmarshal(value, s.state)
+	if err := json.Unmarshal(value, s.state); err != nil {
+		return err
+	}
+	for _, ch := range s.state.Channels {
+		if ch.IdleSlot != nil && s.state.HiddenChannels[ch.ID] {
+			s.state.setChannelHidden(ch, true)
+		}
+	}
+	return nil
 }
 
 func (s *Store) update(fn func(*State) error) error {

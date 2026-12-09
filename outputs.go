@@ -143,8 +143,38 @@ func (l lineup) category(c Channel) *Category {
 	return category
 }
 
+func (s *State) channelHidden(c Channel) bool {
+	if c.IdleSlot == nil {
+		return s.HiddenChannels[c.ID]
+	}
+	for _, source := range c.Sources {
+		if s.HiddenIdleSources[strings.TrimSuffix(source.ID, ":idle")] {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *State) setChannelHidden(c Channel, hidden bool) {
+	if c.IdleSlot == nil && hidden {
+		s.HiddenChannels[c.ID] = true
+		return
+	}
+	delete(s.HiddenChannels, c.ID)
+	if c.IdleSlot != nil {
+		for _, source := range c.Sources {
+			key := strings.TrimSuffix(source.ID, ":idle")
+			if hidden {
+				s.HiddenIdleSources[key] = true
+			} else {
+				delete(s.HiddenIdleSources, key)
+			}
+		}
+	}
+}
+
 func (l lineup) visibility(c Channel) (*Category, string) {
-	if l.state.HiddenChannels[c.ID] {
+	if l.state.channelHidden(c) {
 		return nil, "hidden-channel"
 	}
 	if c.Event != nil {

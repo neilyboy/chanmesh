@@ -3,9 +3,76 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestHiddenIdleSlotDoesNotHidePromotedEvent(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Minute)
+	store, err := openStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.db.Close()
+	update := func(fn func(*State)) {
+		t.Helper()
+		if err := store.update(func(s *State) error { fn(s); rebuild(s, now); return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	update(func(s *State) {
+		s.Providers["p"] = &Provider{ID: "p", Enabled: true, Streams: []Source{
+			{ID: "slot", Provider: "p", Group: "US NFHS", Name: "NFHS 4: Off Air", TVG: "slot"},
+		}}
+	})
+	a := &App{store: store}
+	s, _ := store.snapshot()
+	id := s.Channels[0].ID
+	setHidden := func(id int, hidden bool) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		a.api(w, httptest.NewRequest("PUT", fmt.Sprintf("/api/channels/%d", id),
+			strings.NewReader(fmt.Sprintf(`{"Hidden":%t}`, hidden))))
+		waitAdminJob(t, a, decodeAdminJob(t, w))
+	}
+	setHidden(id, true)
+	s, _ = store.snapshot()
+	if len(newLineup(s, nil, now).channels()) != 0 {
+		t.Fatal("idle channel was not hidden")
+	}
+	update(func(s *State) {
+		s.Providers["p"].Streams[0].Name = "NFHS 4"
+		s.Providers["p"].Guide = map[string][]Programme{"slot": {{Start: now, Stop: now.Add(time.Hour), Title: "Hawks vs Owls"}}}
+	})
+	s, _ = store.snapshot()
+	ch := findChannel(s, id)
+	if ch == nil || ch.Event == nil {
+		t.Fatal("fixture did not promote the idle channel ID")
+	}
+	if !newLineup(s, nil, now).playable(*ch) {
+		t.Fatal("scheduled event inherited the idle slot's manual hide")
+	}
+	var idleID int
+	for _, ch := range s.Channels {
+		if ch.IdleSlot != nil {
+			idleID = ch.ID
+			if _, why := newLineup(s, nil, now.Add(time.Hour)).visibility(ch); why != "hidden-channel" {
+				t.Fatalf("idle copy lost its manual hide: %q", why)
+			}
+		}
+	}
+	if idleID == 0 || idleID == id {
+		t.Fatal("fixture did not get a separate idle copy")
+	}
+	setHidden(idleID, false)
+	s, _ = store.snapshot()
+	if _, why := newLineup(s, nil, now.Add(time.Hour)).visibility(*findChannel(s, idleID)); why != "" {
+		t.Fatalf("idle copy was not restored: %q", why)
+	}
+}
 
 func TestPromotedEventDoesNotJoinIdleBroadcast(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Minute)

@@ -304,11 +304,7 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 				s.ChannelOrder[number] = *f.Order
 			}
 			if f.Hidden != nil {
-				if *f.Hidden {
-					s.HiddenChannels[number] = true
-				} else {
-					delete(s.HiddenChannels, number)
-				}
+				s.setChannelHidden(*c, *f.Hidden)
 			}
 			return nil
 		}})
@@ -708,7 +704,7 @@ func (a *App) readAPI(w http.ResponseWriter, r *http.Request) {
 			for _, s := range c.Sources {
 				src = append(src, sourceView{s.ID, s.Provider, s.Name, s.Group, s.TVG, c.Matches[s.ID], c.Placements[s.ID]})
 			}
-			rows = append(rows, channelView{c.ID, c.Name, c.Categories, src, len(c.Guide), s.HiddenChannels[c.ID], canMoveChannel(&c), channelOrder(s, c)})
+			rows = append(rows, channelView{c.ID, c.Name, c.Categories, src, len(c.Guide), s.channelHidden(c), canMoveChannel(&c), channelOrder(s, c)})
 		}
 		textJSON(w, 200, map[string]any{"total": len(found), "items": rows})
 	case "/api/review":
