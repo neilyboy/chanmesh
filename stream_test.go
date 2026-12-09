@@ -17,6 +17,10 @@ import (
 )
 
 func generatedTS(t *testing.T) []byte {
+	return generatedTSAt(t, "0")
+}
+
+func generatedTSAt(t *testing.T, offset string) []byte {
 	t.Helper()
 	binary, err := exec.LookPath("ffmpeg")
 	if err != nil {
@@ -24,7 +28,7 @@ func generatedTS(t *testing.T) []byte {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, binary, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=160x96:rate=15", "-t", "12", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-threads", "1", "-preset", "ultrafast", "-g", "15", "-f", "mpegts", "pipe:1")
+	cmd := exec.CommandContext(ctx, binary, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=160x96:rate=15", "-t", "12", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-threads", "1", "-preset", "ultrafast", "-g", "15", "-output_ts_offset", offset, "-f", "mpegts", "pipe:1")
 	raw, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("generate TS: %v", err)
@@ -394,7 +398,7 @@ func verifySharedFailover(t *testing.T, raw []byte, stall bool) {
 	t.Helper()
 	failure := make(chan struct{})
 	p, primaryHits, primaryActive := mediaFixture(t, raw, 0xf1, failure, stall)
-	q, backupHits, backupActive := mediaFixture(t, raw, 0xf2, nil, false)
+	q, backupHits, backupActive := mediaFixture(t, generatedTSAt(t, "27"), 0xf2, nil, false)
 	defer p.Close()
 	defer q.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -440,6 +444,7 @@ func verifySharedFailover(t *testing.T, raw []byte, stall bool) {
 	close(failure)
 	for _, viewer := range viewers {
 		packet := make([]byte, tsPacket)
+		discontinuity := false
 		for {
 			if _, err := io.ReadFull(viewer.Body, packet); err != nil {
 				t.Fatalf("client interrupted during failover: %v", err)
@@ -447,9 +452,15 @@ func verifySharedFailover(t *testing.T, raw []byte, stall bool) {
 			if packet[0] != 0x47 {
 				t.Fatal("lost packet alignment during failover")
 			}
+			if bytes.Equal(packet[1:3], []byte{0, 0}) && packet[3]&0x30 == 0x20 && packet[4] == 183 && packet[5]&0x80 != 0 {
+				discontinuity = true
+			}
 			if bytes.Equal(packet[1:5], []byte{0x1f, 0xff, 0x10, 0xf2}) {
 				break
 			}
+		}
+		if !discontinuity {
+			t.Fatal("backup TS did not signal a discontinuity before restarting its PAT")
 		}
 	}
 	if backupHits.Load() != 1 || backupActive.Load() != 1 {

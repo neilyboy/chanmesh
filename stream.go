@@ -201,6 +201,46 @@ func (b *broadcast) publish(data []byte, source string) {
 	b.wake = make(chan struct{})
 }
 
+type tsSplice struct {
+	waitPAT bool
+	seen    [8192]bool
+}
+
+func (s *tsSplice) packets(data []byte) []byte {
+	var out []byte
+	start := 0
+	for offset := 0; offset < len(data); offset += tsPacket {
+		p := data[offset : offset+tsPacket]
+		pid := int(p[1]&0x1f)<<8 | int(p[2])
+		if s.waitPAT {
+			if pid != 0 || p[1]&0x40 == 0 || p[3]&0x10 == 0 {
+				start = offset + tsPacket
+				continue
+			}
+			s.waitPAT = false
+		}
+		if pid != 0x1fff && !s.seen[pid] {
+			s.seen[pid] = true
+			var discontinuity [tsPacket]byte
+			for i := 6; i < tsPacket; i++ {
+				discontinuity[i] = 0xff
+			}
+			cc := p[3] & 0x0f
+			if p[3]&0x10 != 0 {
+				cc = (cc - 1) & 0x0f
+			}
+			copy(discontinuity[:], []byte{0x47, p[1] & 0x1f, p[2], 0x20 | cc, 183, 0x80})
+			out = append(out, data[start:offset]...)
+			out = append(out, discontinuity[:]...)
+			start = offset
+		}
+	}
+	if out == nil {
+		return data[start:]
+	}
+	return append(out, data[start:]...)
+}
+
 func (e *StreamEngine) run(b *broadcast) {
 	defer func() {
 		b.cancel()
@@ -359,6 +399,12 @@ func (e *StreamEngine) relay(b *broadcast, source Source) (stalled bool) {
 	lastRate := start
 	var recent int64
 	started := false
+	var splice *tsSplice
+	b.mu.Lock()
+	if b.seq > 0 {
+		splice = &tsSplice{waitPAT: true}
+	}
+	b.mu.Unlock()
 	for {
 		n, err := resp.Body.Read(buf)
 		if n > 0 {
@@ -382,6 +428,17 @@ func (e *StreamEngine) relay(b *broadcast, source Source) (stalled bool) {
 					}
 				}
 				if end > 0 {
+					data := pending[:end]
+					if splice != nil {
+						data = splice.packets(data)
+					}
+					if len(data) == 0 {
+						pending = append(pending[:0], pending[end:]...)
+						if err != nil {
+							return
+						}
+						continue
+					}
 					if !started {
 						e.mu.Lock()
 						h := e.health[source.ID]
@@ -391,7 +448,7 @@ func (e *StreamEngine) relay(b *broadcast, source Source) (stalled bool) {
 						started = true
 					}
 					timer.Reset(e.stall)
-					b.publish(pending[:end], source.ID)
+					b.publish(data, source.ID)
 					recent += int64(end)
 					if collect {
 						sample = append(sample, pending[:min(end, probeBytes-len(sample))]...)
