@@ -30,7 +30,8 @@ var monthDayEvent = regexp.MustCompile(`(?i)\b(` + eventMonth + `)\s+(\d{1,2})(?
 var slotTitle = regexp.MustCompile(`(?i)^(?:(?:ppv|(?:live )?event|slot|feed|channel|stream)\s*[-#:]?\s*)?\d{1,5}$`)
 var slotPrefix = regexp.MustCompile(`(?i)^(?:ppv|pay[ -]+per[ -]+view|(?:live )?event|slot|feed|channel|stream)$`)
 var matchup = regexp.MustCompile(`(?i)\s+(?:vs\.?|versus|v\.|@)\s+`)
-var matchupClockSuffix = regexp.MustCompile(`\s+@\s+[^@]*\b\d{1,2}:\d{2}\b.*$`)
+var matchupClockSuffix = regexp.MustCompile(`(?i)\s+@\s+(?:(?:\d{1,4}[./-]\d{1,2}(?:[./-]\d{1,4})?|\d{1,2}\s+(?:` + eventMonth + `)|(?:` + eventMonth + `)\s+\d{1,2})\s+)?\d{1,2}:\d{2}\b.*$`)
+var teamClockSuffix = regexp.MustCompile(`[\s|‧(]+\d{1,2}:\d{2}\b.*$`)
 var schoolEventPrefix = regexp.MustCompile(`(?i)^(?:nfhs|high[ -]+school)\b`)
 var nfhsLabel = regexp.MustCompile(`(?i)\bnfhs\b`)
 var schoolEventLabel = regexp.MustCompile(`(?i)\bhigh[ -]+school\b`)
@@ -131,7 +132,7 @@ func untimedMatchup(name string) (title, key string) {
 		return "", ""
 	}
 	for i, side := range sides {
-		side = strings.TrimSpace(side)
+		side = strings.TrimSpace(teamClockSuffix.ReplaceAllString(side, ""))
 		normalized := normalizedName(side)
 		if normalized == "" || slotTitle.MatchString(normalized) || unknownTeam.MatchString(normalized) {
 			return "", ""

@@ -114,6 +114,7 @@ func TestUntimedMatchupsInEvents(t *testing.T) {
 	}}
 	s.Providers["b"] = &Provider{ID: "b", Enabled: true, Streams: []Source{
 		{ID: "b1", Provider: "b", Name: "PPV 123: West High versus River Hawks", Group: "US PPV"},
+		{ID: "b2", Provider: "b", Name: "PPV 124: West High @ River Hawks | 19:30 ET", Group: "US PPV"},
 	}}
 	rebuild(s, now)
 	l := newLineup(s, nil, now)
@@ -122,7 +123,7 @@ func TestUntimedMatchupsInEvents(t *testing.T) {
 		t.Fatalf("expected only the named matchup, got %+v", got)
 	}
 	c := got[0]
-	if c.Name != "NFHS: Rivér Hawks vs West High" || c.Event != nil || len(c.Sources) != 2 || !l.playable(c) || l.category(c).Key != "events" {
+	if c.Name != "NFHS: Rivér Hawks vs West High" || c.Event != nil || len(c.Sources) != 3 || !l.playable(c) || l.category(c).Key != "events" {
 		t.Fatalf("unexpected matchup or missing backup: %+v", c)
 	}
 	if len(newLineup(s, []string{}, now).channels()) != 0 {
