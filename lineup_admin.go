@@ -76,6 +76,7 @@ func liveSourceDecisions(s *State, p *Provider, rules []compiledLineupRule) (map
 		id := providerGroupID(p.ID, source.Group)
 		group := groups[id]
 		d := sourceDecision{action: language[source.ID], reason: group.Reason}
+		sourceOverride := false
 		if d.action != group.Decision {
 			d.reason = "Channel language evidence or a channel override"
 		}
@@ -83,11 +84,13 @@ func liveSourceDecisions(s *State, p *Provider, rules []compiledLineupRule) (map
 			if rule.matches(source) {
 				label := rule.Kind + ": " + rule.Pattern
 				d = sourceDecision{rule.Decision, "Saved rule: " + label, rule.Category, label}
+				sourceOverride = rule.Kind == "name"
 				break
 			}
 		}
 		if override := s.Rules["source:"+source.ID]; override != "" {
 			d = sourceDecision{action: override, reason: "Saved source-specific decision"}
+			sourceOverride = true
 		}
 		if d.action == "review" {
 			if group.Decision == "keep" {
@@ -102,7 +105,9 @@ func liveSourceDecisions(s *State, p *Provider, rules []compiledLineupRule) (map
 				switch s.Rules[reviewID] {
 				case "keep":
 				case "drop":
-					d.action, d.reason = "drop", "Hidden from Unsorted by a saved review decision"
+					if !sourceOverride {
+						d.action, d.reason = "drop", "Hidden from Unsorted by a saved review decision"
+					}
 				default:
 					review := groups[reviewID]
 					if review == nil {
