@@ -160,8 +160,12 @@ func taxonomy(s Source, settings Settings) []family {
 		return []family{{"provider:" + label, regionPrefix.ReplaceAllString(group, ""), 80, true}}
 	}
 	switch {
-	case contains("adult", "xxx"):
+	case contains("adult", "xxx") || strings.HasPrefix(group, "18+"):
 		return []family{{"adult", "Adult", 95, false}}
+	case contains("24 7", "247"):
+		return []family{{"247", "24/7", 65, false}}
+	case isEvent(s):
+		return []family{{"events", "PPV / Events", 66, false}}
 	case contains("entertainment", "general", "variety"):
 		return []family{{"entertainment", "Entertainment", 10, false}}
 	case contains("news"):
@@ -188,10 +192,6 @@ func taxonomy(s Source, settings Settings) []family {
 		return []family{{"documentary", "Documentary", 34, false}}
 	case contains("music"):
 		return []family{{"music", "Music", 36, false}}
-	case contains("24 7", "247"):
-		return []family{{"247", "24/7", 65, false}}
-	case contains("ppv", "events"):
-		return []family{{"events", "PPV / Events", 66, false}}
 	case label != "" && !containsOnlyRegion(label):
 		return []family{{"provider:" + label, regionPrefix.ReplaceAllString(group, ""), 80, true}}
 	case contains("uk", "british", "united kingdom"):
@@ -220,25 +220,35 @@ func guideKeys(guide []Programme, now time.Time) []string {
 		return nil
 	}
 	var keys []string
-	for i := 0; i+4 <= len(guide); i++ {
-		if guide[i].Start.Before(now.Add(-2*time.Hour)) || guide[i+3].Start.After(now.Add(24*time.Hour)) {
+	type item struct {
+		when  time.Time
+		title string
+	}
+	programmes := make([]item, 0, len(guide))
+	for _, p := range guide {
+		if p.Start.Before(now.Add(-2*time.Hour)) || p.Start.After(now.Add(24*time.Hour)) || len(programmes) > 0 && p.Start.Equal(programmes[len(programmes)-1].when) {
 			continue
 		}
+		if title := normalProgramme(p.Title); title != "" {
+			programmes = append(programmes, item{p.Start, title})
+		}
+	}
+	for i := 0; i+4 <= len(programmes); i++ {
 		titles := map[string]bool{}
-		var key strings.Builder
-		for _, entry := range guide[i : i+4] {
-			title := normal(entry.Title)
-			if title == "" {
-				break
-			}
-			titles[title] = true
-			fmt.Fprintf(&key, "%d:%s\x00", entry.Start.UTC().Round(5*time.Minute).Unix(), title)
+		for _, entry := range programmes[i : i+4] {
+			titles[entry.title] = true
 		}
 		if len(titles) >= 3 {
-			h := sha256.Sum256([]byte(key.String()))
-			keys = append(keys, "epg:"+string(h[:16]))
+			for phase, offset := range []time.Duration{0, 150 * time.Second} {
+				var key strings.Builder
+				for _, entry := range programmes[i : i+4] {
+					fmt.Fprintf(&key, "%d:%s\x00", entry.when.Add(offset).Truncate(5*time.Minute).Unix(), entry.title)
+				}
+				h := sha256.Sum256([]byte(key.String()))
+				keys = append(keys, fmt.Sprintf("epg:%d:%s", phase, string(h[:16])))
+			}
 		}
-		if len(keys) >= 12 {
+		if len(keys) >= 40 {
 			break
 		}
 	}
@@ -260,6 +270,9 @@ type cluster struct {
 var geography = regexp.MustCompile(`(?i)^\s*[|\[( ]*(us|usa|uk|gb|ca|can|au|ie|nz)(?:[|\]) :_-]|$)`)
 
 func region(s Source) string {
+	if m := regionalStation.FindStringSubmatch(s.Name); len(m) > 0 && states[strings.ToLower(m[1])] != "" && localNetwork.MatchString(s.Name) {
+		return "us"
+	}
 	for _, x := range []string{s.Group, s.Name} {
 		m := geography.FindStringSubmatch(x)
 		if len(m) == 0 {
@@ -307,20 +320,30 @@ func rebuild(s *State, now time.Time) {
 				continue
 			}
 			guide := p.Guide[strings.ToLower(strings.TrimSpace(source.TVG))]
+			isEventSource := isEvent(source)
+			if isEventSource && len(guide) == 0 && emptyEvent.MatchString(source.Name) {
+				continue
+			}
 			c := candidate{source: source, guide: guide, variant: strings.ReplaceAll(strings.ToLower(shift.FindString(source.Name)), " ", ""), callsign: station(source.Name), forced: s.Forced[source.ID], geo: region(source)}
 			if c.forced != 0 {
 				c.aliases = append(c.aliases, fmt.Sprintf("forced:%d", c.forced))
 			}
-			if !event.MatchString(source.Group+" "+source.Name) || len(guide) > 0 {
+			if knownEvent := scheduledEventKey(source); isEventSource && knownEvent != "" {
+				c.aliases = append(c.aliases, knownEvent)
+			}
+			if !isEventSource || len(guide) > 0 {
 				c.aliases = append(c.aliases, guideKeys(guide, now)...)
-				tvg := strings.ToLower(strings.TrimSpace(source.TVG))
-				if tvg != "" && tvg != "0" && tvg != "none" && tvg != "null" && tvg != "undefined" && tvg != "n/a" && tvg != "-" {
+				tvg := normalizedTVG(source.TVG)
+				if tvg != "" {
 					c.aliases = append(c.aliases, "tvg:"+tvg)
 				}
 				if c.callsign != "" {
 					c.aliases = append(c.aliases, "station:"+c.callsign)
 				}
-				name := normal(streamName(source.Name))
+				if local := qualifiedLocal(source); local != "" {
+					c.aliases = append(c.aliases, "local:"+local)
+				}
+				name := normalizedName(source.Name)
 				if len(name) >= 3 && (c.callsign != "" || !strings.Contains(normal(source.Group), "local")) {
 					c.aliases = append(c.aliases, "name:"+name)
 				}
@@ -378,7 +401,7 @@ func rebuild(s *State, now time.Time) {
 		sets[j].parent = i
 		return true
 	}
-	for _, class := range []string{"forced:", "epg:", "tvg:", "station:", "name:"} {
+	for _, class := range []string{"forced:", "epg:", "tvg:", "station:", "local:", "event:", "name:"} {
 		index := map[string][]int{}
 		for i, c := range list {
 			for _, key := range c.aliases {
