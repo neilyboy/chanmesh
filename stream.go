@@ -84,6 +84,7 @@ func newStreamEngine(ctx context.Context, state func() *State) *StreamEngine {
 
 func (e *StreamEngine) attach(ctx context.Context, ch Channel, device string) (*broadcast, func(), error) {
 	for {
+		state := e.state()
 		e.mu.Lock()
 		b := e.sessions[ch.ID]
 		if b == nil {
@@ -94,7 +95,15 @@ func (e *StreamEngine) attach(ctx context.Context, ch Channel, device string) (*
 			var draining *broadcast
 			now := time.Now()
 			for _, running := range e.sessions {
-				if running.channel.Event != nil && !running.channel.Event.Stop.After(now) {
+				event := running.channel.Event
+				if event == nil {
+					continue
+				}
+				current := findChannel(state, running.channel.ID)
+				if current != nil && current.Event != nil && eventKey(*current.Event) == eventKey(*event) {
+					event = current.Event
+				}
+				if !event.Stop.After(now) {
 					draining = running
 					break
 				}
@@ -109,13 +118,7 @@ func (e *StreamEngine) attach(ctx context.Context, ch Channel, device string) (*
 					continue
 				}
 			}
-			var child context.Context
-			var cancel context.CancelFunc
-			if ch.Event == nil {
-				child, cancel = context.WithCancel(e.root)
-			} else {
-				child, cancel = context.WithDeadline(e.root, ch.Event.Stop)
-			}
+			child, cancel := context.WithCancel(e.root)
 			b = &broadcast{channel: ch, ctx: child, cancel: cancel, done: make(chan struct{}), wake: make(chan struct{})}
 			e.sessions[ch.ID] = b
 			go e.run(b)

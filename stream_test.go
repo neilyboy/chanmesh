@@ -137,6 +137,52 @@ func TestEventCutoverReleasesProviderBudgetWithOldViewerConnected(t *testing.T) 
 	}
 }
 
+func TestGuideExtensionKeepsActiveBroadcast(t *testing.T) {
+	raw := generatedTS(t)
+	p, hits, _ := mediaFixture(t, raw, 0xf1, nil, false)
+	defer p.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	app, engine := streamFixtureApp(ctx, p.URL, "")
+	initial, _ := app.store.snapshot()
+	cutover := time.Now().Add(700 * time.Millisecond)
+	initial.Channels[0].Event = &Programme{Title: "Fictional Awards", Start: cutover.Add(-time.Hour), Stop: cutover}
+	var current atomic.Pointer[State]
+	current.Store(initial)
+	engine.state = current.Load
+	b, release, err := engine.attach(ctx, initial.Channels[0], "one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if _, _, err = b.packet(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	extended := *initial
+	extended.Channels = append([]Channel(nil), initial.Channels...)
+	event := *extended.Channels[0].Event
+	event.Stop = cutover.Add(time.Hour)
+	extended.Channels[0].Event = &event
+	current.Store(&extended)
+	<-time.After(time.Until(cutover.Add(50 * time.Millisecond)))
+	unrelated, detach, err := engine.attach(ctx, extended.Channels[1], "two")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer detach()
+	if _, _, err = unrelated.packet(ctx, 0); err != errUnavailable {
+		t.Fatalf("unrelated tune should not displace the extended event: %v", err)
+	}
+	same, detachSame, err := engine.attach(ctx, extended.Channels[0], "three")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer detachSame()
+	if same != b || b.ctx.Err() != nil || hits.Load() != 1 {
+		t.Fatalf("guide extension did not keep the original upstream: hits=%d", hits.Load())
+	}
+}
+
 func TestSharedStreamBudgetAndFailover(t *testing.T) {
 	raw := generatedTS(t)
 	for _, scenario := range []struct {
