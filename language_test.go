@@ -36,3 +36,24 @@ func TestProviderGroupLanguage(t *testing.T) {
 		t.Fatalf("group rule crossed providers: %#v", state.Reviews)
 	}
 }
+
+func TestSpanishGuideFiltersChannelsWithoutDroppingTheirEnglishGroup(t *testing.T) {
+	p := &Provider{ID: "a", Enabled: true, Guide: map[string][]Programme{
+		"spanish": {{Title: "Fútbol Picante"}, {Title: "Sports Desk", Language: "es-MX"}, {Title: "Game feed"}},
+		"english": {{Title: "Fútbol Picante"}, {Title: "Nightly News", Language: "en"}, {Title: "Weather"}},
+		"mixed":   {{Title: "Fútbol Picante"}, {Title: "Nightly News", Language: "en"}},
+	}}
+	for _, id := range []string{"spanish", "english", "mixed"} {
+		p.Streams = append(p.Streams, Source{ID: id, Group: "US | ESPN", Name: "Feed " + id, TVG: id})
+	}
+	groups, decisions := providerLanguage(p, nil, false)
+	id := "guide-spanish:" + providerGroupID(p.ID, "US | ESPN")
+	if decisions["spanish"] != "drop" || decisions["english"] != "keep" || decisions["mixed"] != "review" ||
+		groups[id] == nil || groups[id].Count != 1 {
+		t.Fatalf("unexpected Spanish guide classification: %v %v", decisions, groups)
+	}
+	_, accepted := providerLanguage(p, map[string]string{id: "keep"}, false)
+	if accepted["mixed"] != "keep" || accepted["spanish"] != "drop" {
+		t.Fatalf("guide review override changed unrelated channels: %v", accepted)
+	}
+}
