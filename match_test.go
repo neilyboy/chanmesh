@@ -329,6 +329,19 @@ func TestUpcomingNamedEventAfterIdleGuideWindow(t *testing.T) {
 	}
 }
 
+func TestNamedEventDelayedPastOffAirAtKickoff(t *testing.T) {
+	start := time.Date(2026, 1, 1, 13, 0, 0, 0, time.UTC)
+	delayed := start.Add(37 * time.Minute)
+	got, _, fromGuide := scheduledEvent(Source{Name: "Fight Night 2026-01-01 13:00 UTC"}, []Programme{
+		{Start: start, Stop: delayed, Title: "Off Air"},
+		{Start: delayed, Stop: delayed.Add(time.Minute), Title: "Other Event"},
+		{Start: delayed.Add(time.Minute), Stop: delayed.Add(time.Hour), Title: "Fight Night"},
+	}, start)
+	if !fromGuide || !got.Start.Equal(delayed.Add(time.Minute)) {
+		t.Fatalf("delayed event not restored: %+v", got)
+	}
+}
+
 func TestNamedEventEndsAtFirstOffAirGuideMarker(t *testing.T) {
 	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	kickoff, ended := now.Add(time.Hour), now.Add(2*time.Hour)

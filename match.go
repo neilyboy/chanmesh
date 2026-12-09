@@ -100,16 +100,19 @@ func eventTitle(title string) string {
 	}
 }
 
-func eventKey(p Programme) string {
-	title := normalizedName(p.Title)
-	if sides := matchup.Split(p.Title, 2); len(sides) == 2 {
+func eventTitleKey(title string) string {
+	if sides := matchup.Split(title, 2); len(sides) == 2 {
 		a, b := normalizedName(sides[0]), normalizedName(sides[1])
 		if a > b {
 			a, b = b, a
 		}
-		title = a + ":" + b
+		return a + ":" + b
 	}
-	return "event:" + p.Start.UTC().Format("2006-01-02T15:04") + ":" + title
+	return normalizedName(title)
+}
+
+func eventKey(p Programme) string {
+	return "event:" + p.Start.UTC().Format("2006-01-02T15:04") + ":" + eventTitleKey(p.Title)
 }
 
 func eventTime(date string, clock []string) (time.Time, error) {
@@ -201,11 +204,14 @@ func namedEvent(name string, now time.Time) Programme {
 func scheduledEvent(source Source, guide []Programme, now time.Time) (Programme, []Programme, bool) {
 	named := namedEvent(source.Name, now)
 	var schedule []Programme
-	idleAtKickoff := false
+	var idleUntil time.Time
+	var matching []Programme
 	for _, p := range guide {
 		if !named.Start.IsZero() && p.Stop.After(p.Start) && emptyEvent.MatchString(p.Title) {
 			if !p.Start.After(named.Start) && p.Stop.After(named.Start) {
-				idleAtKickoff = true
+				if p.Stop.After(idleUntil) {
+					idleUntil = p.Stop
+				}
 			} else if p.Start.After(named.Start) && p.Start.Before(named.Stop) {
 				named.Stop = p.Start
 			}
@@ -219,11 +225,23 @@ func scheduledEvent(source Source, guide []Programme, now time.Time) (Programme,
 			if eventKey(p) == eventKey(named) {
 				return p, nil, true
 			}
+			if p.Start.After(named.Start) && eventTitleKey(p.Title) == eventTitleKey(named.Title) {
+				matching = append(matching, p)
+			}
 		} else {
 			schedule = append(schedule, p)
 		}
 	}
-	if idleAtKickoff {
+	if !idleUntil.IsZero() {
+		var delayed Programme
+		for _, p := range matching {
+			if !p.Start.Before(idleUntil) && (delayed.Start.IsZero() || p.Start.Before(delayed.Start)) {
+				delayed = p
+			}
+		}
+		if !delayed.Start.IsZero() {
+			return delayed, nil, true
+		}
 		return Programme{}, schedule, false
 	}
 	return named, schedule, false
