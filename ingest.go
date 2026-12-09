@@ -605,7 +605,7 @@ func (s *Scheduler) refresh(ctx context.Context, id string, manual bool) error {
 			previousReview := len(state.Reviews)
 			rebuild(state, now)
 			if len(state.Reviews) > previousReview {
-				state.alert(now, fmt.Sprintf("%d more sources need a language decision", len(state.Reviews)-previousReview))
+				state.alert(now, fmt.Sprintf("Provider groups awaiting a language decision: %d", len(state.Reviews)))
 			}
 		}
 		return nil

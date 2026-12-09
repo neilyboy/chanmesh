@@ -134,7 +134,7 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 			return nil
 		})
 	case r.Method == "POST" && r.URL.Path == "/api/rules":
-		var f struct{ ID, Scope, Decision string }
+		var f struct{ ID, Decision string }
 		if err = decode(w, r, &f); err != nil {
 			break
 		}
@@ -146,29 +146,19 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 				if item.ID != f.ID {
 					continue
 				}
-				var key string
-				switch f.Scope {
-				case "source":
-					key = "source:" + item.ID
-				case "group":
-					if normal(item.Group) != "" {
-						key = "group:" + normal(item.Group)
-					}
-				case "name":
-					if normal(item.Name) != "" {
-						key = "name:" + normal(item.Name)
-					}
-				}
-				if key == "" {
-					return errors.New("invalid or empty rule scope")
-				}
-				s.Rules[key] = f.Decision
+				s.Rules[item.ID] = f.Decision
+				s.RuleLabels[item.ID] = s.Providers[item.Provider].Name + " · " + item.Group
 				return nil
 			}
 			return errors.New("review item no longer exists")
 		})
 	case r.Method == "DELETE" && r.URL.Path == "/api/rules":
-		err = refresh(func(s *State) error { delete(s.Rules, r.URL.Query().Get("key")); return nil })
+		err = refresh(func(s *State) error {
+			key := r.URL.Query().Get("key")
+			delete(s.Rules, key)
+			delete(s.RuleLabels, key)
+			return nil
+		})
 	case r.Method == "PUT" && p[1] == "categories" && id != "":
 		var f struct {
 			Name   string
@@ -375,7 +365,7 @@ func (a *App) readAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		textJSON(w, 200, map[string]any{"providers": providers, "channels": len(s.Channels), "sources": totalSources, "review": len(s.Reviews),
 			"epg": epg, "categories": sortedCategories(s), "categoryCounts": counts, "settings": settings, "devices": devices,
-			"alerts": s.Alerts, "rules": s.Rules, "market": zipMarket(settings.ZIP), "ntfy": s.Settings.NtfyURL != "", "base": baseURL(s, r)})
+			"alerts": s.Alerts, "rules": s.Rules, "ruleLabels": s.RuleLabels, "market": zipMarket(settings.ZIP), "ntfy": s.Settings.NtfyURL != "", "base": baseURL(s, r)})
 	case "/api/channels":
 		q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
 		var found []Channel
@@ -411,7 +401,8 @@ func (a *App) readAPI(w http.ResponseWriter, r *http.Request) {
 		q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
 		found := make([]Review, 0)
 		for _, v := range s.Reviews {
-			if strings.Contains(strings.ToLower(v.Name+" "+v.Group), q) {
+			p := s.Providers[v.Provider]
+			if strings.Contains(strings.ToLower(v.Group), q) || p != nil && strings.Contains(strings.ToLower(p.Name), q) {
 				found = append(found, v)
 			}
 		}

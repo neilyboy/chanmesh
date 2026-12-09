@@ -44,6 +44,11 @@ func main() {
 		log.Fatal(err)
 	}
 	defer store.db.Close()
+	if state, _ := store.snapshot(); state.CatalogVersion != catalogVersion && len(state.Providers) > 0 {
+		if err := store.update(func(s *State) error { rebuild(s, time.Now()); return nil }); err != nil {
+			log.Fatal(err)
+		}
+	}
 	scheduler := &Scheduler{store: store, fetcher: newFetcher(), wake: make(chan struct{}, 1)}
 	app := &App{store: store, scheduler: scheduler, admin: sha256.Sum256([]byte(pass)), tuner: DisabledTuner{}}
 	if os.Getenv("CHANMESH_ALLOW_STREAM_REDIRECT") == "1" {

@@ -68,7 +68,8 @@ type Category struct {
 }
 
 type Review struct {
-	ID, Provider, Name, Group, Reason string
+	ID, Provider, Group, Reason string
+	Count, English, NonEnglish  int
 }
 
 type Alert struct {
@@ -93,6 +94,7 @@ type State struct {
 	Categories                map[string]*Category
 	Reviews                   []Review
 	Rules                     map[string]string
+	RuleLabels                map[string]string
 	Forced                    map[string]int
 	Identities                map[string]int
 	Devices                   map[string][32]byte
@@ -101,11 +103,12 @@ type State struct {
 	Alerts                    []Alert
 	NextChannel, NextCategory int
 	Revision                  uint64
+	CatalogVersion            int
 }
 
 func newState() *State {
 	return &State{
-		Providers: map[string]*Provider{}, Categories: map[string]*Category{}, Rules: map[string]string{},
+		Providers: map[string]*Provider{}, Categories: map[string]*Category{}, Rules: map[string]string{}, RuleLabels: map[string]string{},
 		Forced: map[string]int{}, Identities: map[string]int{}, Devices: map[string][32]byte{}, DeviceNames: map[string]string{},
 		Settings: Settings{GuideDays: 3}, NextChannel: 1, NextCategory: 1,
 	}

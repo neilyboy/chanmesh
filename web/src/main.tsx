@@ -8,11 +8,11 @@ type Provider = {ID:string;Name:string;Kind:string;Origin:string;Enabled:boolean
 type Category = {Key:string;Name:string;Override:string;Number:number;Order:number;Hidden:boolean;Dynamic:boolean;FirstSeen:string;LastSeen:string}
 type Source = {ID:string;Provider:string;Name:string;Group:string;TVG:string}
 type Channel = {ID:number;Name:string;Sources:Source[];Categories:string[];Programmes:number}
-type Review = {ID:string;Provider:string;Name:string;Group:string;Reason:string}
+type Review = {ID:string;Provider:string;Group:string;Reason:string;Count:number;English:number;NonEnglish:number}
 type Config = {PublicURL:string;NtfyURL:string;ZIP:string;GuideDays:number;IncludeSpanish:boolean;SportsSubgroups:boolean}
 type Device = {Name:string;Username:string}
 type Secret = {username:string;password:string}
-type State = {providers:Provider[];channels:number;sources:number;review:number;epg:number;categories:Category[];categoryCounts:Record<string,number>;settings:Config;devices:Device[];alerts:{Time:string;Text:string}[]|null;rules:Record<string,string>;market:string;ntfy:boolean;base:string}
+type State = {providers:Provider[];channels:number;sources:number;review:number;epg:number;categories:Category[];categoryCounts:Record<string,number>;settings:Config;devices:Device[];alerts:{Time:string;Text:string}[]|null;rules:Record<string,string>;ruleLabels:Record<string,string>;market:string;ntfy:boolean;base:string}
 type Page<T> = {items:T[];total:number}
 
 const nav = [
@@ -128,7 +128,7 @@ function Dashboard({data,go}:{data:State;go:(s:Section)=>void}) {
         {title:'Canonical channels',value:data.channels,detail:'One identity per matched station',icon:Tv},
         {title:'Source streams',value:data.sources,detail:fmt.format(data.providers.length)+' configured providers',icon:Boxes},
         {title:'Guide coverage',value:coverage,suffix:'%',detail:fmt.format(data.epg)+' channels with guide data',icon:Activity},
-        {title:'Needs review',value:data.review,detail:'Language decisions to resolve',icon:ListFilter},
+        {title:'Needs review',value:data.review,detail:'Provider groups with unclear language',icon:ListFilter},
       ].map(({title,value,suffix,detail,icon:Icon})=><div className="stat panel" key={title}><span className="tile-icon"><Icon size={19}/></span><span className="stat-title">{title}</span><strong>{fmt.format(value)}{suffix}</strong><small>{detail}</small></div>)}
     </div>
     <div className="dash-grid">
@@ -231,7 +231,6 @@ function Channels({data,run,fail,locals}:{data:State;run:Run;fail:(s:string)=>vo
 
 function Reviews({data,run,fail}:{data:State;run:Run;fail:(s:string)=>void}) {
   const [q,query]=useState('')
-  const [scope,setScope]=useState('source')
   const [page,setPage]=useState(0)
   const [results,setResults]=useState(arrayPage<Review>)
   useEffect(()=>{
@@ -240,15 +239,14 @@ function Reviews({data,run,fail}:{data:State;run:Run;fail:(s:string)=>void}) {
     return()=>{current=false;clearTimeout(timer)}
   },[q,page,data])
   return <>
-    <Heading title="Review queue" detail="Resolve sources that don’t have enough evidence to classify automatically."/>
-    <Card title="Pending decisions" caption="Keep or hide individual sources, matching names, or whole provider groups.">
-      <div className="toolbar"><label className="search"><Search size={16}/><input placeholder="Search names or groups" value={q} onChange={e=>{query(e.target.value);setPage(0)}}/></label>
-        <select aria-label="Apply decision to" value={scope} onChange={e=>setScope(e.target.value)}><option value="source">This source</option><option value="group">Same group name</option><option value="name">Same channel name</option></select></div>
-      {results.items.length?results.items.map(item=><div className="line" key={item.ID}><div className="grow"><b>{item.Name}</b><small>{item.Group||'Ungrouped'} · {item.Reason}</small></div><button className="ghost" onClick={()=>void run('rules','POST',{ID:item.ID,Scope:scope,Decision:'keep'})}>Keep</button><button className="ghost danger" onClick={()=>void run('rules','POST',{ID:item.ID,Scope:scope,Decision:'drop'})}>Hide</button></div>):<Empty icon={CircleCheck} title="No decisions found">Sources with unclear language clues appear here.</Empty>}
+    <Heading title="Review queue" detail="Resolve ambiguous provider categories with one decision per group."/>
+    <Card title="Pending decisions" caption="Rules apply only to this group on this provider, including future additions.">
+      <div className="toolbar"><label className="search"><Search size={16}/><input placeholder="Search providers or groups" value={q} onChange={e=>{query(e.target.value);setPage(0)}}/></label></div>
+      {results.items.length?results.items.map(item=><div className="line" key={item.ID}><div className="grow"><b>{item.Group||'Ungrouped'}</b><small>{data.providers.find(p=>p.ID===item.Provider)?.Name} · {fmt.format(item.Count)} sources · {item.Reason}</small><small>{fmt.format(item.English)} English cues · {fmt.format(item.NonEnglish)} non-English cues</small></div><button className="ghost" onClick={()=>void run('rules','POST',{ID:item.ID,Decision:'keep'})}>Keep group</button><button className="ghost danger" onClick={()=>void run('rules','POST',{ID:item.ID,Decision:'drop'})}>Hide group</button></div>):<Empty icon={CircleCheck} title="Nothing to review">Groups with unclear language clues appear here.</Empty>}
       <Pager page={page} setPage={setPage} total={results.total}/>
     </Card>
     <Card title="Saved rules">
-      {Object.entries(data.rules).length?Object.entries(data.rules).map(([key,decision])=><div className="line" key={key}><b className="grow">{key}</b><Pill>{decision}</Pill><button className="ghost danger" onClick={()=>void run('rules?key='+encodeURIComponent(key),'DELETE')}>Remove rule</button></div>):<Empty icon={ListFilter} title="No saved rules">Decisions you apply will appear here.</Empty>}
+      {Object.entries(data.rules).length?Object.entries(data.rules).map(([key,decision])=><div className="line" key={key}><b className="grow">{data.ruleLabels?.[key] || key}</b><Pill>{decision}</Pill><button className="ghost danger" onClick={()=>void run('rules?key='+encodeURIComponent(key),'DELETE')}>Remove rule</button></div>):<Empty icon={ListFilter} title="No saved rules">Decisions you apply will appear here.</Empty>}
     </Card>
   </>
 }

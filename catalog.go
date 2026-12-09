@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 )
 
 var words = regexp.MustCompile(`[\p{L}\p{N}]+`)
@@ -17,7 +16,6 @@ var regionPrefix = regexp.MustCompile(`(?i)^\s*[|\[( ]*(us|usa|uk|gb|ca|can|au|i
 var shift = regexp.MustCompile(`(?i)(\+\s*[1-9]|\b(?:east|west|time\s*shift)\b)`)
 var spanish = regexp.MustCompile(`(?i)\b(telemundo|univision|unimas|uni más|estrellatv)\b`)
 var foreign = regexp.MustCompile(`(?i)\b(francais|français|french|bulgaria[n]?|russia[n]?|arabic|arab|turkish|turkey|portuguese|brazil|german|germany|italian|italy|poland|polish|romanian|romania|greek|greece|hindi|punjabi|india|pakistan|bengali|chinese|japanese|korean|thai|vietnamese|filipino|somali|persian|farsi|hebrew|israel|latino|latin america|español|espanol|spanish|mexico|colombia|peru|argentina|netherlands|dutch|nordic|sweden|norway|denmark|finland|serbia|croatia|ukraine|ukrainian|czech|slovak|hungary|hungarian|afghanistan|bangladesh|nepal|tamil|telugu|malayalam|indonesia|albania|balkan|ex yu|armenia|georgia tv|iran|iraq|morocco|tunisia|algeria|africa|nigeria|ethiopia|kenya|cambodia|malaysia)` + `\b`)
-var foreignGroup = regexp.MustCompile(`(?i)^\s*[|\[( ]*(ar|fr|bg|ru|tr|pt|br|de|it|pl|ro|gr|al|es|mx|cn|jp|kr|vn|in|pk|nl|ua|se|no|dk|fi|ir|il|ba|rs|hr|cz|hu|sk|af|bd|np|lk|id|ma|tn|dz|et|ng|ke|za)\s*(?:[|\]) :_-]|$)`)
 var english = regexp.MustCompile(`(?i)\b(uk|usa|united kingdom|united states|english|canada|australia|ireland|new zealand|sky sports|sky cinema|bbc|itv|cbeebies|channel 4|espn|fox news|cnn|pbs|hbo|showtime|discovery|nickelodeon)\b`)
 var event = regexp.MustCompile(`(?i)\b(ppv|pay per view|events?\s+only)\b`)
 var seasonal = regexp.MustCompile(`(?i)\b(christmas|holiday|halloween|playoffs|olympics|world cup|thanksgiving|seasonal)\b`)
@@ -28,61 +26,6 @@ func normal(s string) string { return strings.Join(words.FindAllString(strings.T
 
 func streamName(s string) string {
 	return strings.Join(strings.Fields(strings.TrimSpace(quality.ReplaceAllString(regionPrefix.ReplaceAllString(s, ""), " "))), " ")
-}
-
-func englishDecision(s Source, guide []Programme, spanishLocal bool) (string, string) {
-	if spanish.MatchString(s.Name + " " + s.Group) {
-		if spanishLocal && (station(s.Name) != "" || english.MatchString(s.Group) || regionPrefix.MatchString(s.Group)) {
-			return "keep", "Spanish-language US station"
-		}
-		return "drop", "Spanish-language station"
-	}
-	if foreignGroup.MatchString(s.Group) || foreign.MatchString(s.Group) {
-		return "drop", "Non-English provider group"
-	}
-	for _, r := range s.Name {
-		if unicode.In(r, unicode.Arabic, unicode.Cyrillic, unicode.Han, unicode.Hangul, unicode.Hiragana, unicode.Katakana, unicode.Devanagari, unicode.Thai, unicode.Hebrew) {
-			return "drop", "Non-English name script"
-		}
-	}
-	lang := strings.ToLower(strings.TrimSpace(s.Language))
-	if lang == "en" || lang == "eng" || strings.HasPrefix(lang, "en-") {
-		return "keep", "XMLTV language"
-	}
-	if len(lang) == 2 || len(lang) == 3 {
-		return "drop", "Non-English XMLTV language"
-	}
-	en, other := 0, 0
-	for _, g := range guide {
-		l := strings.ToLower(g.Language)
-		if l == "en" || l == "eng" || strings.HasPrefix(l, "en-") {
-			en++
-		} else if len(l) == 2 || len(l) == 3 {
-			other++
-		}
-	}
-	if en > other {
-		return "keep", "English XMLTV programme language"
-	}
-	if other > en {
-		return "drop", "Non-English XMLTV programme language"
-	}
-	tvg := strings.ToLower(strings.TrimSpace(s.TVG))
-	for _, suffix := range []string{".us", ".usa", ".uk", ".gb", ".ca", ".au", ".ie", ".nz"} {
-		if strings.HasSuffix(tvg, suffix) {
-			return "keep", "English-region guide ID"
-		}
-	}
-	if foreign.MatchString(s.Name) && !english.MatchString(s.Name) {
-		return "drop", "Non-English channel name"
-	}
-	if english.MatchString(s.Group+" "+s.Name) || regionPrefix.MatchString(s.Group) || regionPrefix.MatchString(s.Name) {
-		return "keep", "English-region label"
-	}
-	if st := station(s.Name); st != "" && stations[st].State != "" {
-		return "keep", "US station callsign"
-	}
-	return "review", "No reliable language signal"
 }
 
 type market struct{ State, Name string }
@@ -337,6 +280,7 @@ func region(s Source) string {
 }
 
 func rebuild(s *State, now time.Time) {
+	s.CatalogVersion = catalogVersion
 	var providers []*Provider
 	for _, p := range s.Providers {
 		if p.Enabled {
@@ -352,22 +296,17 @@ func rebuild(s *State, now time.Time) {
 	var list []candidate
 	s.Reviews = nil
 	for _, p := range providers {
+		groups, decisions := providerLanguage(p, s.Rules, s.Settings.IncludeSpanish)
+		for _, group := range groups {
+			if group.Decision == "review" {
+				s.Reviews = append(s.Reviews, Review{ID: group.ID, Provider: p.ID, Group: group.Label, Reason: group.Reason, Count: group.Count, English: group.English, NonEnglish: group.NonEnglish})
+			}
+		}
 		for _, source := range p.Streams {
+			if decisions[source.ID] != "keep" {
+				continue
+			}
 			guide := p.Guide[strings.ToLower(strings.TrimSpace(source.TVG))]
-			decision, reason := englishDecision(source, guide, s.Settings.IncludeSpanish)
-			for _, key := range []string{"source:" + source.ID, "group:" + normal(source.Group), "name:" + normal(source.Name)} {
-				if override := s.Rules[key]; override != "" {
-					decision = override
-					break
-				}
-			}
-			if decision == "drop" {
-				continue
-			}
-			if decision != "keep" {
-				s.Reviews = append(s.Reviews, Review{source.ID, p.ID, source.Name, source.Group, reason})
-				continue
-			}
 			c := candidate{source: source, guide: guide, variant: strings.ReplaceAll(strings.ToLower(shift.FindString(source.Name)), " ", ""), callsign: station(source.Name), forced: s.Forced[source.ID], geo: region(source)}
 			if c.forced != 0 {
 				c.aliases = append(c.aliases, fmt.Sprintf("forced:%d", c.forced))
@@ -389,6 +328,12 @@ func rebuild(s *State, now time.Time) {
 			list = append(list, c)
 		}
 	}
+	sort.Slice(s.Reviews, func(i, j int) bool {
+		if s.Reviews[i].Count != s.Reviews[j].Count {
+			return s.Reviews[i].Count > s.Reviews[j].Count
+		}
+		return s.Reviews[i].ID < s.Reviews[j].ID
+	})
 	sets := make([]cluster, len(list))
 	for i, c := range list {
 		sets[i] = cluster{i, 1, c.forced, c.variant, c.callsign, c.geo}

@@ -114,6 +114,7 @@ func TestPrivateCatalog(t *testing.T) {
 	}
 	s := newState()
 	count := map[string]int{}
+	groupCount := map[string]int{}
 	lines := 0
 	read("streams.csv", func(row []string) {
 		lines++
@@ -127,14 +128,24 @@ func TestPrivateCatalog(t *testing.T) {
 			p.Guide[key] = g.programmes
 		}
 		st := Source{ID: strconv.Itoa(lines), Provider: p.ID, Group: row[1], Name: row[2], TVG: row[3]}
-		decision, _ := englishDecision(st, p.Guide[key], false)
-		count[decision]++
 		p.Streams = append(p.Streams, st)
 	})
 	if lines == 0 || now.IsZero() {
 		t.Fatal("sample is empty or its time format is unsupported")
 	}
 	rebuild(s, now)
+	for _, p := range s.Providers {
+		groups, decisions := providerLanguage(p, s.Rules, s.Settings.IncludeSpanish)
+		for _, group := range groups {
+			groupCount[group.Decision]++
+		}
+		for _, decision := range decisions {
+			count[decision]++
+		}
+	}
+	for i, review := range s.Reviews {
+		t.Logf("review group %d: streams=%d english=%d non_english=%d", i+1, review.Count, review.English, review.NonEnglish)
+	}
 	merges := 0
 	for _, c := range s.Channels {
 		providers := map[string]bool{}
@@ -155,4 +166,5 @@ func TestPrivateCatalog(t *testing.T) {
 		}
 	}
 	t.Log(fmt.Sprintf("rows=%d keep=%d drop=%d review=%d canonical=%d cross-provider=%d", lines, count["keep"], count["drop"], count["review"], len(s.Channels), merges))
+	t.Logf("groups keep=%d drop=%d review=%d", groupCount["keep"], groupCount["drop"], groupCount["review"])
 }
