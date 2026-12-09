@@ -264,9 +264,10 @@ func (c candidate) idleSlot(service *eventService, synthetic bool, forced map[st
 	c.eventFromGuide, c.eventLocalCutoff = false, false
 	c.untimedMatchup = ""
 	c.geo = region(c.source)
-	if synthetic {
-		c.source.ID += ":idle"
-		c.forced = forced[c.source.ID]
+	id := c.source.ID + ":idle"
+	if assignment := forced[id]; synthetic || assignment != 0 {
+		c.source.ID = id
+		c.forced = assignment
 	}
 	if key != "" {
 		c.aliases = append(c.aliases, key)
