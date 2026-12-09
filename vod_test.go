@@ -95,7 +95,11 @@ func TestDeviceVODAPIAndPlayback(t *testing.T) {
 			case "get_series_info":
 				fmt.Fprint(w, `{"info":{"name":"Fixture","plot":"A show","cover":"https://private.invalid/token"},"episodes":{"1":[{"id":"93","season":1,"episode_num":2,"title":"Second","container_extension":"mp4","info":{"movie_image":"https://private.invalid/still?token=upstream-token"},"direct_source":"https://private.invalid/token"}]}}`)
 			case "get_vod_info":
-				fmt.Fprint(w, `{"info":{"plot":"A film","rating":"8.0","direct_source":"https://private.invalid/token"}}`)
+				if r.URL.Query().Get("vod_id") == "41" {
+					fmt.Fprint(w, `{"info":{"movie_image":"https://private.invalid/poster"}}`)
+				} else {
+					fmt.Fprint(w, `{"info":{"plot":"A film","rating":"8.0","duration":"1:30:00","direct_source":"https://private.invalid/token"}}`)
+				}
 			default:
 				http.NotFound(w, r)
 			}
@@ -173,7 +177,10 @@ func TestDeviceVODAPIAndPlayback(t *testing.T) {
 	if len(films) != 1 || films[0]["stream_id"] != "42" || films[0]["container_extension"] != "mp4" {
 		t.Fatalf("unexpected movie list: %v", films)
 	}
-	request("GET", api+"get_vod_info&vod_id=42", "", "", 200)
+	detail := decodeVODFixture[struct{ Info vodDescription }](t, request("GET", api+"get_vod_info&vod_id=42", "", "", 200).Body.Bytes())
+	if got := detail.Info; got.Plot != "A film" || got.Rating != "8.0" || got.Duration != "1:30:00" || !strings.Contains(got.Image, "/img/") {
+		t.Fatalf("expected preferred poster with backup metadata, got %+v", got)
+	}
 	request("GET", api+"get_series_categories", "", "", 200)
 	request("GET", api+"get_series", "", "", 200)
 	series := decodeVODFixture[struct {

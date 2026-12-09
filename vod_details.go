@@ -225,17 +225,22 @@ func (v *vodLibrary) movieInfo(ctx context.Context, s *State, entry vodEntry, so
 	for _, source := range sources {
 		provider := s.Providers[source.provider]
 		detail := v.detail(ctx, provider, source, false)
-		if detail.Info != (vodDescription{}) {
-			info = detail.Info
-			poster = betterVODArtwork(poster, vodArtworkURL(provider, detail.Movie.Icon))
-			poster = betterVODArtwork(poster, vodArtworkURL(provider, info.Image))
-			break
+		if info.Plot == "" {
+			info.Plot = detail.Info.Plot
 		}
-		if ctx.Err() != nil {
+		if info.Rating == "" {
+			info.Rating = detail.Info.Rating
+		}
+		if info.Duration == "" {
+			info.Duration = detail.Info.Duration
+		}
+		poster = betterVODArtwork(poster, vodArtworkURL(provider, detail.Movie.Icon))
+		poster = betterVODArtwork(poster, vodArtworkURL(provider, detail.Info.Image))
+		poster = betterVODArtwork(poster, vodArtworkURL(provider, detail.Info.Cover))
+		if ctx.Err() != nil || info.Plot != "" && info.Rating != "" && info.Duration != "" && publicVODPoster.MatchString(poster) {
 			break
 		}
 	}
-	info.Cover = ""
 	info.Image = v.images.link(entry.id, poster, image)
 	return map[string]any{"info": info, "movie_data": entry.xtreamItem(sources[0].ext, info.Image)}
 }
