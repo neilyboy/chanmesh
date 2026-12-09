@@ -91,7 +91,31 @@ func (e *StreamEngine) attach(ctx context.Context, ch Channel, device string) (*
 				e.mu.Unlock()
 				return nil, nil, errClosed
 			}
-			child, cancel := context.WithCancel(e.root)
+			var draining *broadcast
+			now := time.Now()
+			for _, running := range e.sessions {
+				if running.channel.Event != nil && !running.channel.Event.Stop.After(now) {
+					draining = running
+					break
+				}
+			}
+			if draining != nil {
+				draining.cancel()
+				e.mu.Unlock()
+				select {
+				case <-ctx.Done():
+					return nil, nil, ctx.Err()
+				case <-draining.done:
+					continue
+				}
+			}
+			var child context.Context
+			var cancel context.CancelFunc
+			if ch.Event == nil {
+				child, cancel = context.WithCancel(e.root)
+			} else {
+				child, cancel = context.WithDeadline(e.root, ch.Event.Stop)
+			}
 			b = &broadcast{channel: ch, ctx: child, cancel: cancel, done: make(chan struct{}), wake: make(chan struct{})}
 			e.sessions[ch.ID] = b
 			go e.run(b)

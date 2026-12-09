@@ -101,6 +101,42 @@ func streamFixtureApp(ctx context.Context, primary, backup string) (*App, *Strea
 	return &App{store: store, tuner: engine, hls: hls}, engine
 }
 
+func TestEventCutoverReleasesProviderBudgetWithOldViewerConnected(t *testing.T) {
+	raw := generatedTS(t)
+	p, hits, _ := mediaFixture(t, raw, 0xf1, nil, false)
+	defer p.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	app, _ := streamFixtureApp(ctx, p.URL, "")
+	state, _ := app.store.snapshot()
+	cutover := time.Now().Add(700 * time.Millisecond)
+	state.Channels[0].Sources = state.Channels[0].Sources[:1]
+	state.Channels[0].Event = &Programme{Start: cutover.Add(-time.Hour), Stop: cutover}
+	state.Channels[1].Event = &Programme{Start: cutover, Stop: cutover.Add(time.Hour)}
+	server := httptest.NewServer(app.handler())
+	defer server.Close()
+	get := func(path string) *http.Response {
+		t.Helper()
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+path, nil)
+		res, err := server.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	old := get("/live/one/fixture-only/1.ts")
+	defer old.Body.Close()
+	if old.StatusCode != 200 {
+		t.Fatalf("first event: HTTP %d", old.StatusCode)
+	}
+	<-time.After(time.Until(cutover))
+	next := get("/live/two/fixture-only/2.ts")
+	defer next.Body.Close()
+	if next.StatusCode != 200 || hits.Load() != 2 {
+		t.Fatalf("successor could not use provider budget: HTTP %d, upstream hits %d", next.StatusCode, hits.Load())
+	}
+}
+
 func TestSharedStreamBudgetAndFailover(t *testing.T) {
 	raw := generatedTS(t)
 	for _, scenario := range []struct {
