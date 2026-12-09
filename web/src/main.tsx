@@ -215,7 +215,7 @@ function Channels({data,run,fail,locals}:{data:State;run:Run;fail:(s:string)=>vo
     const timer=setTimeout(()=>request<Page<Channel>>('channels?'+new URLSearchParams({q,category,offset:String(page*50)})).then(res=>{if(current)setResults(res)}).catch(e=>{if(current)fail(e.message)}),120)
     return()=>{current=false;clearTimeout(timer)}
   },[q,category,page,data])
-  const categories=data.categories.filter(c=>!locals||c.Key==='locals'||c.Key.startsWith('us-local:'))
+  const categories=data.categories.filter(c=>!locals||c.Key==='locals'||c.Key.startsWith('national:'))
   return <>
     {!locals&&<Heading title="Channels" detail="Find canonical channels and manage their source matches."/>}
     <Card title={locals?'Browse local stations':'Channel catalog'} caption="Open a channel to inspect every matched source.">

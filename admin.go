@@ -431,7 +431,7 @@ func (a *App) readAPI(w http.ResponseWriter, r *http.Request) {
 			if filter != "" {
 				matched := false
 				for _, k := range c.Categories {
-					if k == filter || filter == "locals:*" && (strings.HasPrefix(k, "us-local:") || k == "locals") {
+					if k == filter || filter == "locals:*" && localCategory(k) {
 						matched = true
 						break
 					}

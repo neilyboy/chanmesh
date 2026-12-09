@@ -116,7 +116,29 @@ var states = map[string]string{
 	"sc": "South Carolina", "sd": "South Dakota", "tn": "Tennessee", "tx": "Texas", "ut": "Utah", "vt": "Vermont", "va": "Virginia", "wa": "Washington",
 	"wv": "West Virginia", "wi": "Wisconsin", "wy": "Wyoming",
 }
-var stateTag = regexp.MustCompile(`(?:\(([A-Z]{2})\)|,\s*([A-Z]{2})(?:\b|$))`)
+
+const nationalLocalPrefix = "national:"
+
+func localCategory(key string) bool {
+	return key == "locals" || strings.HasPrefix(key, nationalLocalPrefix)
+}
+
+var affiliateNetworks = map[string]string{
+	"WABC": "ABC", "KABC": "ABC", "WLS": "ABC", "WHOI": "ABC", "WQAD": "ABC", "KGO": "ABC", "KTRK": "ABC", "WFAA": "ABC", "WPVI": "ABC", "WCVB": "ABC", "WSB": "ABC", "WPLG": "ABC", "KOMO": "ABC", "KMGH": "ABC", "WJLA": "ABC", "WICS": "ABC", "WTVO": "ABC",
+	"WNBC": "NBC", "KNBC": "NBC", "WMAQ": "NBC", "WEEK": "NBC", "KWQC": "NBC", "KNTV": "NBC", "KPRC": "NBC", "KXAS": "NBC", "WCAU": "NBC", "WBTS": "NBC", "WXIA": "NBC", "WTVJ": "NBC", "KING": "NBC", "KUSA": "NBC", "WRC": "NBC", "WAND": "NBC", "WREX": "NBC",
+	"WCBS": "CBS", "KCBS": "CBS", "WBBM": "CBS", "WMBD": "CBS", "WHBF": "CBS", "KPIX": "CBS", "KHOU": "CBS", "KTVT": "CBS", "KYW": "CBS", "WBZ": "CBS", "WANF": "CBS", "WFOR": "CBS", "KIRO": "CBS", "KCNC": "CBS", "WUSA": "CBS", "WCIA": "CBS", "WIFR": "CBS",
+	"WNYW": "FOX", "KTTV": "FOX", "WFLD": "FOX", "WYZZ": "FOX", "KLJB": "FOX", "KTVU": "FOX", "KRIV": "FOX", "KDFW": "FOX", "WTXF": "FOX", "WFXT": "FOX", "WAGA": "FOX", "KCPQ": "FOX", "KDVR": "FOX", "WTTG": "FOX", "WRSP": "FOX", "WQRF": "FOX",
+	"WTVP": "PBS", "WILL": "PBS", "WXTV": "UNIVISION", "KMEX": "UNIVISION", "WGBO": "UNIVISION",
+}
+
+func affiliateNetwork(s Source, callsign string) string {
+	for _, label := range []string{s.Name, s.Group} {
+		if network := localNetwork.FindString(label); network != "" {
+			return strings.ToUpper(network)
+		}
+	}
+	return affiliateNetworks[callsign]
+}
 
 type family struct {
 	key, name string
@@ -145,25 +167,19 @@ func taxonomy(s Source, settings Settings) []family {
 	if isEvent(s) {
 		return []family{{"events", "PPV / Events", 66, false}}
 	}
-	if st := station(s.Name); st != "" || contains("local", "locals", "affiliate", "affiliates") {
-		m := stations[st]
-		state := states[strings.ToLower(m.State)]
-		namedState := stateTag.FindStringSubmatch(s.Name + " " + group)
-		if state == "" && len(namedState) > 0 {
-			state = states[strings.ToLower(namedState[1]+namedState[2])]
+	if st := station(s.Name); st != "" || qualifiedLocal(s) != "" || contains("local", "locals", "affiliate", "affiliates") {
+		m := stations[st].Name
+		near := zipMarket(settings.ZIP)
+		if near != "" && (near == m || m == "" && localMarketMatches(s, near)) {
+			return []family{{"locals", "Locals", 20, false}}
 		}
-		if state == "" {
-			state = "Unassigned"
-		}
-		net := strings.ToUpper(localNetwork.FindString(s.Name + " " + group))
-		if net == "" {
+		net := affiliateNetwork(s, st)
+		switch net {
+		case "ABC", "NBC", "CBS", "FOX", "PBS", "CW":
+		default:
 			net = "Other"
 		}
-		out := []family{{"us-local:" + normal(state) + ":" + normal(net), "US Locals / " + state + " / " + net, 40, false}}
-		if near := zipMarket(settings.ZIP); near != "" && near == m.Name {
-			out = append(out, family{"locals", "Locals", 20, false})
-		}
-		return out
+		return []family{{nationalLocalPrefix + strings.ToLower(net), "National " + net, 40, false}}
 	}
 	if label != "" && seasonal.MatchString(label) {
 		return []family{{"provider:" + label, regionPrefix.ReplaceAllString(group, ""), 80, true}}
@@ -682,7 +698,7 @@ func rebuild(s *State, now time.Time) {
 		out = append(out, channel)
 	}
 	for k, c := range s.Categories {
-		if c.Dynamic && !seenCategories[k] && now.Sub(c.LastSeen) >= 24*time.Hour {
+		if strings.HasPrefix(k, "us-local:") || k == "locals" && !seenCategories[k] || c.Dynamic && !seenCategories[k] && now.Sub(c.LastSeen) >= 24*time.Hour {
 			delete(s.Categories, k)
 		}
 	}

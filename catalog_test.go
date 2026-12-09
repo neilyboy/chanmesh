@@ -50,6 +50,38 @@ func TestCatalog(t *testing.T) {
 	}
 }
 
+func TestLocalLineupUsesHomeMarketAndNationalNetworks(t *testing.T) {
+	s := newState()
+	s.Settings.ZIP = "61600"
+	s.Categories["us-local:illinois:nbc"] = &Category{Key: "us-local:illinois:nbc"}
+	p := &Provider{ID: "test", Enabled: true}
+	for i, name := range []string{"NBC WEEK", "WEEK-TV HD", "ABC WHOI", "WABC", "KNBC", "ION KXYZ", "WXTV"} {
+		p.Streams = append(p.Streams, Source{ID: fmt.Sprint(i), Provider: p.ID, Name: name, Group: "US Locals"})
+	}
+	s.Providers[p.ID] = p
+	now := time.Now()
+	counts := func() map[string]int {
+		l := newLineup(s, nil, now)
+		out := map[string]int{}
+		for _, ch := range l.channels() {
+			out[l.category(ch).Name]++
+		}
+		return out
+	}
+	rebuild(s, now)
+	if got := counts(); got["Locals"] != 2 || got["National ABC"] != 1 || got["National NBC"] != 1 || got["National Other"] != 1 || len(got) != 4 {
+		t.Fatalf("wrong local lineup: %v", got)
+	}
+	if s.Categories["us-local:illinois:nbc"] != nil {
+		t.Fatal("obsolete state category remains")
+	}
+	s.Settings.ZIP = ""
+	rebuild(s, now)
+	if got := counts(); s.Categories["locals"] != nil || got["National ABC"] != 2 || got["National NBC"] != 2 || got["National Other"] != 1 || len(got) != 3 {
+		t.Fatalf("wrong lineup without a home market: %v", got)
+	}
+}
+
 func TestPrivateCatalog(t *testing.T) {
 	dir := os.Getenv("CHANMESH_PRIVATE_SAMPLE")
 	if dir == "" {
@@ -190,7 +222,7 @@ func TestPrivateCatalog(t *testing.T) {
 			key = primary.Key
 		}
 		switch {
-		case strings.HasPrefix(key, "us-local:") || key == "locals":
+		case localCategory(key):
 			key = "us-local"
 		case strings.HasPrefix(key, "provider:"):
 			otherGroups[key] = true
@@ -210,7 +242,7 @@ func TestPrivateCatalog(t *testing.T) {
 		if cat := exported.category(c); cat != nil {
 			k := cat.Key
 			switch {
-			case strings.HasPrefix(k, "us-local:") || k == "locals":
+			case localCategory(k):
 				k = "us-local"
 			case strings.HasPrefix(k, "provider:"):
 				k = "other provider groups"

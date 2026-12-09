@@ -87,7 +87,7 @@ type LanguageVote struct {
 }
 
 func sourceLanguage(source Source, guide []Programme, includeSpanish bool) LanguageVote {
-	if spanish.MatchString(source.Name + " " + source.Group) {
+	if spanish.MatchString(source.Name+" "+source.Group) || spanish.MatchString(affiliateNetworks[station(source.Name)]) {
 		if includeSpanish && (region(source) == "us" || station(source.Name) != "") {
 			return LanguageVote{"keep", true}
 		}
