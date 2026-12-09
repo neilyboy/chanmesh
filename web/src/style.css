@@ -88,6 +88,16 @@ input::placeholder{color:#9aaea2}
 input[type=checkbox]{accent-color:#7ce8ad}
 .check{display:inline-flex;align-items:center;gap:7px;font-size:13px}
 .toolbar{padding:13px 19px;display:flex;align-items:center;gap:9px;flex-wrap:wrap;border-bottom:1px solid var(--border)}
+.category-sort{position:relative;display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px;color:#d0ded6;font-size:13px}
+.category-sort input{width:72px}
+.category-sort-hint{position:absolute;visibility:hidden;z-index:1;top:100%;left:0;width:210px;padding:7px 9px;border:1px solid var(--border);border-radius:7px;background:#17231d;color:#d0ded6;font-size:12px}
+.category-sort:hover .category-sort-hint,.category-sort:focus-within .category-sort-hint{visibility:visible}
+.emoji-picker{flex-basis:100%;max-width:570px;padding:9px;border:1px solid var(--border);border-radius:8px;background:#0d1511}
+.emoji-picker input{width:100%}
+.emoji-picker h4{margin:9px 0 5px;color:var(--muted);font-size:12px}
+.emoji-picker>.ghost{margin-top:8px}
+.emoji-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(37px,1fr));gap:4px}
+.emoji-grid>.ghost{font-size:20px;padding:3px;min-height:36px}
 .search{display:flex;align-items:center;gap:8px;border:1px solid #34443c;border-radius:7px;background:#0d1511;padding:0 8px;color:#9eafa6;width:min(310px,100%)}
 .search input{border:0;background:none;width:100%;padding-left:0}
 .pager{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:10px 19px;color:var(--muted);font-size:12px;border-top:1px solid #222d28}

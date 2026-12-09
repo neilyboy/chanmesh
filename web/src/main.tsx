@@ -1,8 +1,10 @@
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { Fragment, Suspense, lazy, useEffect, useId, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { FormEvent, ReactNode } from 'react'
 import { Activity, ArrowRight, Bell, Boxes, ChevronLeft, ChevronRight, CircleCheck, Globe2, Layers, ListFilter, Monitor, Plus, RadioTower, RefreshCw, Search, Server, Settings2, ShieldCheck, Split, Tv, X } from 'lucide-react'
 import './style.css'
+
+const EmojiPicker = lazy(()=>import('./EmojiPicker'))
 
 type Provider = {ID:string;Name:string;Kind:string;Origin:string;Enabled:boolean;HasEPG:boolean;Error:string;GuideError:string;Priority:number;RefreshMinutes:number;MaxConnections:number;Streams:number;GuideChannels:number;Active:number;AccountMax:number;AccountStatus:string;AccountTrial:boolean;Expiry:number;LastSuccess:string;Next:string}
 type Category = {Key:string;Name:string;Override:string;Number:number;Order:number;Hidden:boolean;Dynamic:boolean;FirstSeen:string;LastSeen:string}
@@ -508,17 +510,29 @@ function Categories({data,change,fail}:{data:State;change:Change;fail:(s:string)
 function CategoryForm({category,save}:{category?:Category;save:(payload:{Name:string;Order:number;Hidden:boolean})=>Promise<void>}) {
   const [name,setName]=useState(category?.Override??'')
   const [pending,setPending]=useState(false)
+  const [pickerOpen,setPickerOpen]=useState(false)
+  const fieldId=useId()
+  const nameInput=useRef<HTMLInputElement>(null)
+  const pickerButton=useRef<HTMLButtonElement>(null)
+  const categoryName=name || category?.Name || ''
   return <form className="toolbar" onSubmit={async e=>{
     e.preventDefault();const form=new FormData(e.currentTarget)
     setPending(true);await save({Name:name.trim(),Order:Number(form.get('order')),Hidden:form.has('hidden')});setPending(false)
   }}>
-    <input name="name" aria-label="Display name" placeholder={category?.Name || 'Category name (emoji welcome)'} value={name} onChange={e=>setName(e.target.value)} required={!category}/>
-    <select aria-label="Add emoji" value="" onChange={e=>setName((name || category?.Name || '').trim()+' '+e.target.value)}>
-      <option value="" disabled>Add emoji…</option>{['🏈','🏒','⚽','🏀','🎬','🎵','📺','📰','⭐','❤️'].map(emoji=><option key={emoji}>{emoji}</option>)}
-    </select>
-    <input name="order" aria-label="Sort order" type="number" defaultValue={category?.Order??80}/>
+    <input ref={nameInput} name="name" aria-label="Display name" placeholder={category?.Name || 'Category name (emoji welcome)'} value={name} onChange={e=>setName(e.target.value)} required={!category}/>
+    <button ref={pickerButton} type="button" className="ghost" aria-expanded={pickerOpen} aria-controls={pickerOpen?fieldId+'-emoji':undefined} onClick={()=>setPickerOpen(!pickerOpen)}>{pickerOpen?'Close emoji picker':'Add emoji…'}</button>
+    <label className="category-sort" htmlFor={fieldId+'-order'}>
+      Sort order (lower = first)
+      <input id={fieldId+'-order'} name="order" aria-describedby={fieldId+'-hint'} type="number" defaultValue={category?.Order??80}/>
+      <small className="category-sort-hint" id={fieldId+'-hint'} role="tooltip">For example, 20 appears before 80 in the exported lineup. Apps may apply their own ordering.</small>
+    </label>
     {category&&<label className="check"><input type="checkbox" name="hidden" defaultChecked={category.Hidden}/> Hide category</label>}
     <button className="primary" disabled={pending}>{pending?'Applying…':'Save'}</button>
+    {pickerOpen&&<Suspense fallback={<span className="emoji-picker" id={fieldId+'-emoji'} role="status">Loading emoji…</span>}>
+      <EmojiPicker id={fieldId+'-emoji'} name={categoryName} onClose={()=>{setPickerOpen(false);pickerButton.current?.focus()}} onPick={emoji=>{
+        setName([categoryName.trim(),emoji].filter(Boolean).join(' '));setPickerOpen(false);nameInput.current?.focus()
+      }}/>
+    </Suspense>}
   </form>
 }
 
