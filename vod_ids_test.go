@@ -15,7 +15,7 @@ func TestVODPreviouslyPublishedTitleIDStillPlaysAfterTMDBMatch(t *testing.T) {
 	item := vodCandidate{vodEntry: vodEntry{name: "Film", genre: "Drama"}, titleKey: "movie:title:film:2024",
 		source: vodSource{"p", "42", "mp4", vodAccount(s.Providers["p"])}}
 	v.providers["p"] = vodProvider{items: []vodCandidate{item}}
-	v.rebuild()
+	v.rebuild(nil)
 	id := vodID(item.titleKey)
 	play := func() int {
 		r := httptest.NewRequest("GET", "/movie/tv/device-fixture/"+id+".mp4", nil)
@@ -28,7 +28,7 @@ func TestVODPreviouslyPublishedTitleIDStillPlaysAfterTMDBMatch(t *testing.T) {
 	}
 	item.tmdb = "movie:tmdb:100"
 	v.providers["q"] = vodProvider{items: []vodCandidate{item}}
-	v.rebuild()
+	v.rebuild(nil)
 	if len(v.entries) != 1 {
 		t.Fatalf("want one canonical listing, got %d", len(v.entries))
 	}

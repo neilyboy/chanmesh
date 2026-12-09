@@ -20,12 +20,12 @@ func TestVODArtworkUsesPrivateCachedRoute(t *testing.T) {
 	duplicate := item
 	duplicate.poster = tmdb
 	v.providers["p"] = vodProvider{items: []vodCandidate{item, duplicate}}
-	v.rebuild()
+	v.rebuild(nil)
 	if got := v.entries[vodID("movie")].poster; got != tmdb {
 		t.Fatalf("public artwork preference: %s", got)
 	}
 	v.providers["p"] = vodProvider{items: []vodCandidate{item}}
-	v.rebuild()
+	v.rebuild(nil)
 	body := []byte("\x89PNG\r\n\x1a\nfixture")
 	hits := 0
 	v.images.client = &http.Client{Transport: guideRoundTripFunc(func(req *http.Request) (*http.Response, error) {

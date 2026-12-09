@@ -171,10 +171,15 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 		if err = decode(w, r, &f); err != nil {
 			break
 		}
+		if f.Decision != "keep" && f.Decision != "drop" {
+			err = errors.New("invalid decision")
+			break
+		}
+		if strings.HasPrefix(f.ID, vodReviewPrefix) {
+			err = a.updateVODRule(f.ID, f.Decision)
+			break
+		}
 		err = refresh(func(s *State) error {
-			if f.Decision != "keep" && f.Decision != "drop" {
-				return errors.New("invalid decision")
-			}
 			for _, item := range s.Reviews {
 				if item.ID != f.ID {
 					continue
@@ -186,8 +191,12 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 			return errReviewNotFound
 		})
 	case r.Method == "DELETE" && r.URL.Path == "/api/rules":
+		key := r.URL.Query().Get("key")
+		if strings.HasPrefix(key, vodReviewPrefix) {
+			err = a.updateVODRule(key, "")
+			break
+		}
 		err = refresh(func(s *State) error {
-			key := r.URL.Query().Get("key")
 			delete(s.Rules, key)
 			delete(s.RuleLabels, key)
 			return nil
@@ -486,7 +495,7 @@ func (a *App) readAPI(w http.ResponseWriter, r *http.Request) {
 				counts[k]++
 			}
 		}
-		textJSON(w, 200, map[string]any{"providers": providers, "channels": len(s.Channels), "sources": totalSources, "review": len(s.Reviews),
+		textJSON(w, 200, map[string]any{"providers": providers, "channels": len(s.Channels), "sources": totalSources, "review": len(s.Reviews) + len(a.vod.pendingReviews(s)),
 			"epg": epg, "categories": sortedCategories(s), "categoryCounts": counts, "settings": settings, "devices": devices,
 			"alerts": s.Alerts, "rules": s.Rules, "ruleLabels": s.RuleLabels, "market": homeMarket(settings), "markets": availableMarkets(), "ntfy": s.Settings.NtfyURL != "", "base": baseURL(s, r), "vodCategories": vodCategories()})
 	case "/api/channels":
@@ -523,12 +532,18 @@ func (a *App) readAPI(w http.ResponseWriter, r *http.Request) {
 	case "/api/review":
 		q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
 		found := make([]Review, 0)
-		for _, v := range s.Reviews {
+		for _, v := range append(a.vod.pendingReviews(s), s.Reviews...) {
 			p := s.Providers[v.Provider]
 			if strings.Contains(strings.ToLower(v.Group), q) || p != nil && strings.Contains(strings.ToLower(p.Name), q) {
 				found = append(found, v)
 			}
 		}
+		sort.Slice(found, func(i, j int) bool {
+			if found[i].Count != found[j].Count {
+				return found[i].Count > found[j].Count
+			}
+			return found[i].ID < found[j].ID
+		})
 		start, end := page(r, len(found))
 		textJSON(w, 200, map[string]any{"total": len(found), "items": found[start:end]})
 	default:

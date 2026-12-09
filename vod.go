@@ -18,23 +18,24 @@ import (
 )
 
 type vodRecord struct {
-	ID         xtText `json:"stream_id"`
-	SeriesID   xtText `json:"series_id"`
-	Name       string `json:"name"`
-	Category   xtText `json:"category_id"`
-	TMDB       xtText `json:"tmdb_id"`
-	TMDBAlt    xtText `json:"tmdb"`
-	Year       xtText `json:"year"`
-	Release    string `json:"release_date"`
-	ReleaseAlt string `json:"releaseDate"`
-	Language   string `json:"language"`
-	Genre      string `json:"genre"`
-	Extension  string `json:"container_extension"`
-	Added      xtText `json:"added"`
-	Modified   xtText `json:"last_modified"`
-	Adult      xtText `json:"is_adult"`
-	Icon       string `json:"stream_icon"`
-	Cover      string `json:"cover"`
+	ID               xtText `json:"stream_id"`
+	SeriesID         xtText `json:"series_id"`
+	Name             string `json:"name"`
+	Category         xtText `json:"category_id"`
+	TMDB             xtText `json:"tmdb_id"`
+	TMDBAlt          xtText `json:"tmdb"`
+	Year             xtText `json:"year"`
+	Release          string `json:"release_date"`
+	ReleaseAlt       string `json:"releaseDate"`
+	Language         string `json:"language"`
+	OriginalLanguage xtText `json:"original_language"`
+	Genre            string `json:"genre"`
+	Extension        string `json:"container_extension"`
+	Added            xtText `json:"added"`
+	Modified         xtText `json:"last_modified"`
+	Adult            xtText `json:"is_adult"`
+	Icon             string `json:"stream_icon"`
+	Cover            string `json:"cover"`
 }
 
 type vodSource struct {
@@ -61,6 +62,7 @@ type vodCandidate struct {
 	titleKey, tmdb string
 	legacyKey      string
 	source         vodSource
+	review         string
 }
 
 type vodLibrary struct {
@@ -68,6 +70,7 @@ type vodLibrary struct {
 	providers   map[string]vodProvider
 	entries     map[string]vodEntry
 	aliases     map[string]string
+	reviews     map[string]Review
 	images      *vodImages
 	detailMu    sync.Mutex
 	details     map[vodDetailKey]*vodCachedDetail
@@ -178,10 +181,12 @@ func fetchVODCatalog(ctx context.Context, f *Fetcher, p *Provider, now time.Time
 		if series {
 			catAction, listAction = "get_series_categories", "get_series"
 		}
-		var categories []struct {
-			ID   xtText `json:"category_id"`
-			Name string `json:"category_name"`
+		type category struct {
+			ID       xtText `json:"category_id"`
+			Name     string `json:"category_name"`
+			Language xtText `json:"language"`
 		}
+		var categories []category
 		if err := vodRead(ctx, f, p, catAction, "", "", &categories); err != nil {
 			for _, item := range old {
 				if item.series == series {
@@ -190,9 +195,9 @@ func fetchVODCatalog(ctx context.Context, f *Fetcher, p *Provider, now time.Time
 			}
 			continue
 		}
-		names := map[xtText]string{}
+		names := map[xtText]category{}
 		for _, c := range categories {
-			names[c.ID] = c.Name
+			names[c.ID] = c
 		}
 		var rows []vodRecord
 		if err := vodRead(ctx, f, p, listAction, "", "", &rows); err != nil {
@@ -204,10 +209,10 @@ func fetchVODCatalog(ctx context.Context, f *Fetcher, p *Provider, now time.Time
 			continue
 		}
 		for _, row := range rows {
-			group := names[row.Category]
-			if row.Adult == "1" || row.Adult == "true" || adultSource(Source{Name: row.Name, Group: group}) ||
-				explicitLanguage(row.Language) == "drop" || labelLanguage(group) == "drop" ||
-				nonEnglishMedia.MatchString(group) || nonLatin(row.Name) {
+			category := names[row.Category]
+			group := category.Name
+			decision := vodLanguageDecision(row, group, string(category.Language))
+			if row.Adult == "1" || row.Adult == "true" || adultSource(Source{Name: row.Name, Group: group}) || decision == "drop" {
 				continue
 			}
 			id := row.ID
@@ -263,9 +268,13 @@ func fetchVODCatalog(ctx context.Context, f *Fetcher, p *Provider, now time.Time
 				tmdbKey = kind + "tmdb:" + strconv.FormatInt(tmdb, 10)
 			}
 			poster := betterVODArtwork(vodArtworkURL(p, row.Icon), vodArtworkURL(p, row.Cover))
+			review := ""
+			if decision == "review" {
+				review = vodReviewLabel(series, group)
+			}
 			result = append(result, vodCandidate{
 				vodEntry: vodEntry{name: name, genre: genre, poster: poster, series: series, year: year, added: max(row.Added.number(), row.Modified.number())},
-				titleKey: base, tmdb: tmdbKey, legacyKey: legacy, source: vodSource{p.ID, string(id), vodExt(row.Extension), account},
+				titleKey: base, tmdb: tmdbKey, legacyKey: legacy, source: vodSource{p.ID, string(id), vodExt(row.Extension), account}, review: review,
 			})
 		}
 	}
@@ -277,15 +286,33 @@ func vodID(key string) string {
 	return strconv.FormatUint(binary.BigEndian.Uint64(sum[:])>>12, 10)
 }
 
-func (v *vodLibrary) rebuild() {
+func (v *vodLibrary) rebuild(rules map[string]string) {
 	keys := make([]string, 0, len(v.providers))
 	for key := range v.providers {
 		keys = append(keys, key)
 	}
 	slices.Sort(keys)
 	tmdbByTitle := map[string]string{}
+	reviews := map[string]Review{}
+	var selected []*vodCandidate
 	for _, key := range keys {
-		for _, item := range v.providers[key].items {
+		items := v.providers[key].items
+		for i := range items {
+			item := &items[i]
+			if item.review != "" {
+				id := vodReviewPrefix + providerGroupID(key, item.review)
+				review := reviews[id]
+				review.ID, review.Provider, review.Group = id, key, item.review
+				if review.Count == 0 {
+					review.Reason = "Uncertain VOD language; example: " + item.name
+				}
+				review.Count++
+				reviews[id] = review
+				if rules[id] != "keep" {
+					continue
+				}
+			}
+			selected = append(selected, item)
 			if item.tmdb != "" {
 				if prior, ok := tmdbByTitle[item.titleKey]; !ok || prior == item.tmdb {
 					tmdbByTitle[item.titleKey] = item.tmdb
@@ -297,43 +324,42 @@ func (v *vodLibrary) rebuild() {
 	}
 	entries := map[string]vodEntry{}
 	aliases := map[string]string{}
-	for _, key := range keys {
-		for _, item := range v.providers[key].items {
-			identity := item.tmdb
-			if identity == "" {
-				identity = tmdbByTitle[item.titleKey]
-			}
-			if identity == "" {
-				identity = item.titleKey
-			}
-			id := vodID(identity)
-			if identity != item.titleKey && tmdbByTitle[item.titleKey] == identity {
-				aliases[vodID(item.titleKey)] = id
-			}
-			if item.legacyKey != "" && item.legacyKey != item.titleKey && item.tmdb == "" {
-				aliases[vodID(item.legacyKey)] = id
-			}
-			entry, ok := entries[id]
-			if !ok {
-				entry = item.vodEntry
-				entry.id = id
-			}
-			if entry.genre == "Other" {
-				entry.genre = item.genre
-			}
-			if entry.year == 0 {
-				entry.year = item.year
-			}
-			entry.poster = betterVODArtwork(entry.poster, item.poster)
-			entry.added = max(entry.added, item.added)
-			if !slices.Contains(entry.sources, item.source) {
-				entry.sources = append(entry.sources, item.source)
-			}
-			entries[id] = entry
+	for _, item := range selected {
+		identity := item.tmdb
+		if identity == "" {
+			identity = tmdbByTitle[item.titleKey]
 		}
+		if identity == "" {
+			identity = item.titleKey
+		}
+		id := vodID(identity)
+		if identity != item.titleKey && tmdbByTitle[item.titleKey] == identity {
+			aliases[vodID(item.titleKey)] = id
+		}
+		if item.legacyKey != "" && item.legacyKey != item.titleKey && item.tmdb == "" {
+			aliases[vodID(item.legacyKey)] = id
+		}
+		entry, ok := entries[id]
+		if !ok {
+			entry = item.vodEntry
+			entry.id = id
+		}
+		if entry.genre == "Other" {
+			entry.genre = item.genre
+		}
+		if entry.year == 0 {
+			entry.year = item.year
+		}
+		entry.poster = betterVODArtwork(entry.poster, item.poster)
+		entry.added = max(entry.added, item.added)
+		if !slices.Contains(entry.sources, item.source) {
+			entry.sources = append(entry.sources, item.source)
+		}
+		entries[id] = entry
 	}
 	v.entries = entries
 	v.aliases = aliases
+	v.reviews = reviews
 }
 
 func (v *vodLibrary) entry(id string) vodEntry {
@@ -357,7 +383,8 @@ func (v *vodLibrary) refresh(ctx context.Context, store *Store, f *Fetcher, now 
 		}
 	}
 	if pruned {
-		v.rebuild()
+		current, _ := store.snapshot()
+		v.rebuild(current.Rules)
 	}
 	v.mu.Unlock()
 	for id, p := range state.Providers {
@@ -378,7 +405,8 @@ func (v *vodLibrary) refresh(ctx context.Context, store *Store, f *Fetcher, now 
 		cached.due = now.Add(time.Duration(6*60+rand.IntN(6*60+1)) * time.Minute)
 		v.mu.Lock()
 		v.providers[id] = cached
-		v.rebuild()
+		current, _ := store.snapshot()
+		v.rebuild(current.Rules)
 		v.mu.Unlock()
 	}
 }
