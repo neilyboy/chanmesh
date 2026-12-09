@@ -302,23 +302,23 @@ func (v *vodLibrary) rebuild(rules map[string]string) {
 		items := v.providers[key].items
 		for i := range items {
 			item := &items[i]
+			decision := rules[item.reviewSourceRule()]
 			if item.review != "" {
-				group := item.review
-				if item.reviewCategory != "" {
-					group = strings.SplitN(group, " · ", 2)[0] + "\x00" + item.reviewCategory
-				}
-				id := vodReviewPrefix + providerGroupID(key, group)
+				id := item.reviewID()
 				review := reviews[id]
 				review.ID, review.Provider, review.Group = id, key, item.review
-				if review.Count == 0 {
-					review.Reason = "Uncertain VOD language; example: " + item.name
-					if item.reviewCategory != "" {
-						review.Reason += " (category ID " + item.reviewCategory + ")"
+				if decision == "" {
+					if review.Count == 0 {
+						review.Reason = "Uncertain VOD language; example: " + item.name
+						if item.reviewCategory != "" {
+							review.Reason += " (category ID " + item.reviewCategory + ")"
+						}
 					}
+					review.Count++
+					reviews[id] = review
+					decision = vodReviewDecision(rules, review)
 				}
-				review.Count++
-				reviews[id] = review
-				if vodReviewDecision(rules, review) != "keep" {
+				if decision != "keep" {
 					if item.tmdb != "" {
 						if prior, ok := reviewTMDB[item.titleKey]; !ok || prior == item.tmdb {
 							reviewTMDB[item.titleKey] = item.tmdb
@@ -333,6 +333,8 @@ func (v *vodLibrary) rebuild(rules map[string]string) {
 					}
 					continue
 				}
+			} else if decision == "drop" {
+				continue
 			}
 			selected = append(selected, item)
 			if item.tmdb != "" {

@@ -9,8 +9,10 @@ type Category = {Key:string;Name:string;Override:string;Number:number;Order:numb
 type Source = {ID:string;Provider:string;Name:string;Group:string;TVG:string;Match:string;Placement:string}
 type HiddenSource = {ID:string;Provider:string;Name:string;Group:string;Reason:string;Detail:string;Canonical:string;Channel:number}
 type LineupRule = {Kind:string;Pattern:string;Decision:string;Category:string}
-type Channel = {ID:number;Name:string;Sources:Source[];Categories:string[];Programmes:number}
+type Channel = {ID:number;Name:string;Sources:Source[];Categories:string[];Programmes:number;Hidden:boolean;CanMove:boolean;Order:number}
 type Review = {ID:string;Provider:string;Group:string;Reason:string;Count:number;English:number;NonEnglish:number}
+type ReviewSource = {ID:string;Name:string;Provider:string;Group:string;Language:string;Reason:string;Logo:string;Canonical:string;Programmes:string[]|null;Backup:boolean;CanAssign:boolean}
+type ReviewSources = Page<ReviewSource> & {cataloged:number;backups:number}
 type Config = {PublicURL:string;NtfyURL:string;ZIP:string;Market:string;GuideDays:number;IncludeSpanish:boolean;SportsSubgroups:boolean;Include247:boolean}
 type Device = {Name:string;Username:string;Categories:string[]|null;IncludeAdult:boolean;IncludeIdleEventSlots:boolean;VOD:{Hidden:string[]|null};Playback:{MaxStreams:number;Quality:string;NormalizeTimestamps:boolean};ActiveStreams:number}
 type VODCategory = {Key:string;Name:string;Series:boolean}
@@ -40,6 +42,17 @@ async function request<T>(path:string, method='GET', body:unknown={}) {
   const res = await fetch('/api/'+path, method==='GET' ? undefined : {method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
   if (!res.ok) throw new RequestError((await res.json().catch(()=>({}))).error || 'Request failed',res.status)
   return await res.json() as T
+}
+
+async function applyChange(path:string,method:string,body:unknown) {
+  const {job}=await request<{job?:string}>(path,method,body)
+  if(!job)return true
+  while(true) {
+    await new Promise(resolve=>setTimeout(resolve,500))
+    const result=await request<{Done:boolean;Missing:boolean;Error:string}>('jobs/'+job)
+    if(result.Error)throw new Error(result.Error)
+    if(result.Done)return !result.Missing
+  }
 }
 
 function Pill({children,tone='neutral'}:{children:ReactNode;tone?:string}) {
@@ -88,6 +101,15 @@ function App() {
       return result
     } catch(e) {setProblem((e as Error).message);return undefined}
   }
+  const change:Change=async(path,method,body,message)=>{
+    setProblem('')
+    try {
+      const saved=await applyChange(path,method,body)
+      if(saved)setNotice(message)
+      void reload().catch(e=>setProblem(e.message))
+      return true
+    } catch(e) {setProblem((e as Error).message);return false}
+  }
   useEffect(()=>{if(!notice)return; const t=setTimeout(()=>setNotice(''),4500);return()=>clearTimeout(t)},[notice])
   const title=nav.find(n=>n.id===section)?.name
   return <div className="shell">
@@ -106,11 +128,8 @@ function App() {
           {section==='providers'&&<Providers data={data} run={run}/>}
           {section==='channels'&&<Channels key="channels" data={data} run={run} fail={setProblem}/>}
           {section==='hidden'&&<Hidden data={data} run={run} fail={setProblem}/>}
-          {section==='review'&&<Reviews data={data} run={run} fail={setProblem} refresh={saved=>{
-            if(saved)setNotice('Changes saved')
-            return reload()
-          }}/>}
-          {section==='categories'&&<Categories data={data} run={run}/>}
+          {section==='review'&&<Reviews data={data} run={run} fail={setProblem} change={change}/>}
+          {section==='categories'&&<Categories data={data} fail={setProblem} change={change}/>}
           {section==='locals'&&<><ConfigForm data={data} run={run} locals/><Channels key="locals" data={data} run={run} fail={setProblem} locals/></>}
           {section==='devices'&&<Devices data={data} run={run}/>}
           {section==='settings'&&<><ConfigForm data={data} run={run}/><ConfigForm data={data} run={run} locals/></>}
@@ -123,6 +142,7 @@ function App() {
 }
 
 type Run = <T=unknown>(path:string,method:string,body?:unknown,message?:string)=>Promise<T|undefined>
+type Change = (path:string,method:string,body:unknown,message:string)=>Promise<boolean>
 type View = {data:State;run:Run}
 
 function Heading({title,detail,action}:{title:string;detail:string;action?:ReactNode}) {
@@ -244,8 +264,8 @@ function Channels({data,run,fail,locals}:{data:State;run:Run;fail:(s:string)=>vo
   </>
 }
 
-const hiddenReasons:Record<string,string> = {language:'Language filter',review:'Pending review',rule:'Saved rule',expired:'Expired event',scheduled:'Outside event window','idle-toggle':'Idle slots disabled','active-slot':'Active copy available',category:'Category not enabled',backup:'Merged as a backup','disabled-provider':'Provider disabled','not-cataloged':'Not in catalog'}
-const nonEditableReasons = ['disabled-provider','idle-toggle','expired','scheduled','active-slot']
+const hiddenReasons:Record<string,string> = {language:'Language filter',review:'Pending review',rule:'Saved rule',expired:'Expired event',scheduled:'Outside event window','idle-toggle':'Idle slots disabled','active-slot':'Active copy available',category:'Category not enabled',backup:'Merged as a backup','disabled-provider':'Provider disabled','not-cataloged':'Not in catalog','hidden-channel':'Channel hidden manually'}
+const nonEditableReasons = ['disabled-provider','idle-toggle','expired','scheduled','active-slot','hidden-channel']
 
 function Hidden({data,run,fail}:{data:State;run:Run;fail:(s:string)=>void}) {
   const [q,search]=useState('')
@@ -303,11 +323,12 @@ function Hidden({data,run,fail}:{data:State;run:Run;fail:(s:string)=>void}) {
   </>
 }
 
-function Reviews({data,run,fail,refresh}:{data:State;run:Run;fail:(s:string)=>void;refresh:(saved:boolean)=>Promise<void>}) {
+function Reviews({data,run,fail,change}:{data:State;run:Run;fail:(s:string)=>void;change:Change}) {
   const [q,query]=useState('')
   const [page,setPage]=useState(0)
   const [results,setResults]=useState(arrayPage<Review>)
-  const [pending,setPending]=useState(false)
+  const [pending,setPending]=useState<Record<string,string>>({})
+  const [opened,open]=useState<string>()
   const [portable,setPortable]=useState(true)
   const [revision,invalidate]=useState(0)
   useEffect(()=>{
@@ -321,28 +342,34 @@ function Reviews({data,run,fail,refresh}:{data:State;run:Run;fail:(s:string)=>vo
     return()=>{current=false;clearTimeout(timer)}
   },[q,page,data,revision])
   const decide=async(id:string,decision:'keep'|'drop')=>{
-    fail('')
-    setPending(true)
-    try {
-      let saved=true
-      try {await request('rules','POST',{ID:id,Decision:decision,Portable:portable})}
-      catch(e) {
-        if(!(e instanceof RequestError) || e.status!==404)throw e
-        saved=false
-      }
+    setPending(current=>({...current,[id]:decision}))
+    if(await change('rules?async=1','POST',{ID:id,Decision:decision,Portable:portable},'Group decision applied')) {
       setResults(current=>current.items.some(item=>item.ID===id)
         ? {items:current.items.filter(item=>item.ID!==id),total:current.total-1} : current)
       invalidate(current=>current+1)
-      await refresh(saved)
-    } catch(e) {fail((e as Error).message)}
-    finally {setPending(false)}
+    }
+    setPending(current=>({...current,[id]:''}))
   }
   return <>
     <Heading title="Review queue" detail="Resolve ambiguous provider categories with one decision per group."/>
     <Card title="Pending decisions" caption="Live provider-group decisions can be reused across providers. Guide-specific and VOD decisions stay scoped.">
       <label className="check"><input type="checkbox" checked={portable} onChange={e=>setPortable(e.target.checked)}/> Reuse matching live group decisions across providers</label>
       <div className="toolbar"><label className="search"><Search size={16}/><input placeholder="Search providers or groups" value={q} onChange={e=>{query(e.target.value);setPage(0)}}/></label></div>
-      {results.items.length?results.items.map(item=><div className="line" key={item.ID}><div className="grow"><b>{item.Group||'Ungrouped'}</b><small>{data.providers.find(p=>p.ID===item.Provider)?.Name} · {fmt.format(item.Count)} sources · {item.Reason}</small><small>{fmt.format(item.English)} English cues · {fmt.format(item.NonEnglish)} non-English cues</small></div><button className="ghost" disabled={pending} onClick={()=>void decide(item.ID,'keep')}>Keep group</button><button className="ghost danger" disabled={pending} onClick={()=>void decide(item.ID,'drop')}>Hide group</button></div>):<Empty icon={CircleCheck} title="Nothing to review">Groups with unclear language clues appear here.</Empty>}
+      {results.items.length?results.items.map(item=><div key={item.ID}>
+        <div className="line">
+          <button className="browser-label grow" aria-expanded={opened===item.ID} onClick={()=>open(opened===item.ID?undefined:item.ID)}>
+            <b>{data.providers.find(p=>p.ID===item.Provider)?.Name || item.Provider} · {item.Group||'Ungrouped'}</b>
+            <small>{fmt.format(item.Count)} awaiting a decision · {item.Reason}</small>
+            {(item.English>0||item.NonEnglish>0)&&<small>{fmt.format(item.English)} English cues · {fmt.format(item.NonEnglish)} non-English cues</small>}
+            <small>{opened===item.ID?'− Close sources':'+ Inspect sources'}</small>
+          </button>
+          {pending[item.ID]?<span role="status" className="pill green">Applying {pending[item.ID]==='keep'?'Keep':'Hide'}…</span>:<>
+            <button className="ghost" onClick={()=>void decide(item.ID,'keep')}>Keep group</button>
+            <button className="ghost danger" onClick={()=>void decide(item.ID,'drop')}>Hide group</button>
+          </>}
+        </div>
+        {opened===item.ID&&<ReviewBrowser key={item.ID} item={item} categories={data.categories} fail={fail} change={change} refresh={()=>invalidate(current=>current+1)} />}
+      </div>):<Empty icon={CircleCheck} title="Nothing to review">Groups with unclear language clues appear here.</Empty>}
       <Pager page={page} setPage={setPage} total={results.total}/>
     </Card>
     <Card title="Saved rules">
@@ -351,23 +378,148 @@ function Reviews({data,run,fail,refresh}:{data:State;run:Run;fail:(s:string)=>vo
   </>
 }
 
-function Categories({data,run}:View) {
+const regularCategories=(cats:Category[])=>cats.filter(c=>c.Key!=='adult'&&c.Key!=='events'&&!c.Key.startsWith('event-slots:'))
+
+function ReviewBrowser({item,categories,fail,change,refresh}:{item:Review;categories:Category[];fail:(s:string)=>void;change:Change;refresh:()=>void}) {
+  const [q,query]=useState('')
+  const [page,setPage]=useState(0)
+  const [revision,invalidate]=useState(0)
+  const [results,setResults]=useState<ReviewSources>()
+  useEffect(()=>{
+    let current=true
+    const timer=setTimeout(()=>request<ReviewSources>('review/sources?'+new URLSearchParams({id:item.ID,q,offset:String(page*50)})).then(res=>{
+      if(!current)return
+      const last=Math.max(0,Math.ceil(res.total/50)-1)
+      if(page>last)setPage(last)
+      else setResults(res)
+    }).catch(e=>{if(current)fail(e.message)}),120)
+    return()=>{current=false;clearTimeout(timer)}
+  },[item.ID,item.Count,q,page,revision])
+  return <div className="details">
+    <div className="toolbar"><label className="search"><Search size={16}/><input placeholder="Search this group’s sources" value={q} onChange={e=>{query(e.target.value);setPage(0)}}/></label>
+      {results&&!item.ID.startsWith('vod-language:')&&<span className="pill">{fmt.format(results.cataloged)} already cataloged · {fmt.format(results.backups)} backups</span>}
+    </div>
+    {!results?<p role="status">Loading sources…</p>:results.items.length===0?<p>No matching sources.</p>:results.items.map(src=><ReviewSourceRow key={src.ID} source={src} categories={categories} apply={async(action,category)=>{
+      if(await change('review/source','POST',{Review:item.ID,Source:src.ID,Action:action,Category:category},'Source decision applied')) {
+        setResults(current=>current&&{...current,total:Math.max(0,current.total-1),items:current.items.filter(row=>row.ID!==src.ID)})
+        invalidate(current=>current+1);refresh()
+      }
+    }}/>)}
+    {results&&<Pager page={page} setPage={setPage} total={results.total}/>}
+  </div>
+}
+
+function ReviewSourceRow({source,categories,apply}:{source:ReviewSource;categories:Category[];apply:(action:string,category?:string)=>Promise<void>}) {
+  const [pending,setPending]=useState(false)
+  const decide=async(action:string,category?:string)=>{setPending(true);await apply(action,category);setPending(false)}
+  return <div className="line">
+    <CatalogLogo src={source.Logo}/>
+    <div className="grow"><b>{source.Name || 'Unnamed source'}</b><small>{source.Provider} · {source.Group || 'Ungrouped'}</small>
+      <small>{source.Language} · {source.Reason}</small>
+      {source.Canonical&&<small>{source.Backup?'Backup for':'Listed as'} {source.Canonical}</small>}
+      <small>{source.Programmes?.length?'Guide: '+source.Programmes.join(' · '):'No guide titles available'}</small>
+    </div>
+    {pending?<span role="status" className="pill green">Applying…</span>:<div className="browser-actions">
+      <button className="ghost" onClick={()=>void decide('keep')}>Keep</button>
+      <button className="ghost danger" onClick={()=>void decide('drop')}>Hide</button>
+      {source.CanAssign&&<select value="" aria-label={'Assign category for '+source.Name} onChange={e=>void decide('category',e.target.value)}>
+        <option value="" disabled>Assign category…</option>{regularCategories(categories).map(c=><option key={c.Key} value={c.Key}>{nameOf(c)}</option>)}
+      </select>}
+    </div>}
+  </div>
+}
+
+function CatalogLogo({src}:{src:string}) {
+  const [failed,setFailed]=useState(false)
+  return src&&!failed?<img className="catalog-logo" src={src} loading="lazy" alt="" onError={()=>setFailed(true)}/>:<span className="tile-icon"><Tv size={16}/></span>
+}
+
+function Categories({data,change,fail}:{data:State;change:Change;fail:(s:string)=>void}) {
   const [q,setQ]=useState('')
+  const [opened,open]=useState<number>()
   const [id,setID]=useState<number>()
+  const [creating,create]=useState(false)
+  const [pending,setPending]=useState<number>()
   return <>
     <Heading title="Categories" detail="Set the order, visibility, and display name for each category."/>
     <Card title="Category directory" caption="Dynamic groups expire 24 hours after they disappear from every provider.">
-      <div className="toolbar"><label className="search"><Search size={16}/><input value={q} onChange={e=>setQ(e.target.value)} placeholder="Search categories"/></label></div>
+      <div className="toolbar"><label className="search"><Search size={16}/><input value={q} onChange={e=>setQ(e.target.value)} placeholder="Search categories"/></label>
+        <button className="ghost" aria-expanded={creating} onClick={()=>create(!creating)}><Plus size={15}/> New category</button>
+      </div>
+      {creating&&<CategoryForm save={async payload=>{if(await change('categories','POST',payload,'Category created'))create(false)}}/>}
       {data.categories.filter(c=>nameOf(c).toLowerCase().includes(q.toLowerCase())).map(c=><div key={c.Number}>
-        <div className="line"><div className="grow"><b>{nameOf(c)}</b><small>Order {c.Order} · {data.categoryCounts[c.Key]||0} channels</small></div>{c.Dynamic&&<Pill tone={recently(c.FirstSeen)?'green':'neutral'}>{recently(c.FirstSeen)?'New':'Dynamic'}</Pill>}{c.Hidden&&<Pill>Hidden</Pill>}<button className="ghost" onClick={()=>setID(id===c.Number?undefined:c.Number)}>Edit</button></div>
-        {id===c.Number&&<form className="toolbar" onSubmit={async e=>{
-          e.preventDefault();const form=new FormData(e.currentTarget)
-          if(await run('categories/'+id,'PUT',{Name:form.get('name'),Order:Number(form.get('order')),Hidden:form.has('hidden')}))setID(undefined)
-        }}><input name="name" aria-label="Display name" placeholder={c.Name} defaultValue={c.Override}/><input name="order" aria-label="Sort order" type="number" defaultValue={c.Order}/><label className="check"><input type="checkbox" name="hidden" defaultChecked={c.Hidden}/> Hide</label><button className="primary">Save</button></form>}
+        <div className="line"><button className="browser-label grow" aria-expanded={opened===c.Number} onClick={()=>open(opened===c.Number?undefined:c.Number)}><b>{nameOf(c)}</b><small>Order {c.Order} · {fmt.format(data.categoryCounts[c.Key]||0)} channels · {opened===c.Number?'− Close channels':'+ Browse channels'}</small></button>{c.Dynamic&&<Pill tone={recently(c.FirstSeen)?'green':'neutral'}>{recently(c.FirstSeen)?'New':'Dynamic'}</Pill>}{c.Hidden&&<Pill>Hidden</Pill>}<button className="ghost" onClick={()=>setID(id===c.Number?undefined:c.Number)}>Edit</button></div>
+        {id===c.Number&&<CategoryForm category={c} save={async payload=>{
+          if(payload.Name===c.Override&&payload.Order===c.Order&&payload.Hidden===c.Hidden){setID(undefined);return}
+          if(await change('categories/'+c.Number+'?async=1','PUT',payload,'Category updated'))setID(undefined)
+        }}/>}
+        {opened===c.Number&&<CategoryBrowser data={data} category={c} change={change} fail={fail}/>}
       </div>)}
       {!data.categories.length&&<Empty icon={Layers} title="No categories yet">Categories appear after channels are imported.</Empty>}
     </Card>
   </>
+}
+
+function CategoryForm({category,save}:{category?:Category;save:(payload:{Name:string;Order:number;Hidden:boolean})=>Promise<void>}) {
+  const [name,setName]=useState(category?.Override??'')
+  const [pending,setPending]=useState(false)
+  return <form className="toolbar" onSubmit={async e=>{
+    e.preventDefault();const form=new FormData(e.currentTarget)
+    setPending(true);await save({Name:name.trim(),Order:Number(form.get('order')),Hidden:form.has('hidden')});setPending(false)
+  }}>
+    <input name="name" aria-label="Display name" placeholder={category?.Name || 'Category name (emoji welcome)'} value={name} onChange={e=>setName(e.target.value)} required={!category}/>
+    <select aria-label="Add emoji" value="" onChange={e=>setName((name || category?.Name || '').trim()+' '+e.target.value)}>
+      <option value="" disabled>Add emoji…</option>{['🏈','🏒','⚽','🏀','🎬','🎵','📺','📰','⭐','❤️'].map(emoji=><option key={emoji}>{emoji}</option>)}
+    </select>
+    <input name="order" aria-label="Sort order" type="number" defaultValue={category?.Order??80}/>
+    {category&&<label className="check"><input type="checkbox" name="hidden" defaultChecked={category.Hidden}/> Hide category</label>}
+    <button className="primary" disabled={pending}>{pending?'Applying…':'Save'}</button>
+  </form>
+}
+
+function CategoryBrowser({data,category,change,fail}:{data:State;category:Category;change:Change;fail:(s:string)=>void}) {
+  const [q,query]=useState('')
+  const [page,setPage]=useState(0)
+  const [pending,setPending]=useState<Record<number,boolean>>({})
+  const [results,setResults]=useState<Page<Channel>>()
+  useEffect(()=>{
+    let current=true
+    const timer=setTimeout(()=>request<Page<Channel>>('channels?'+new URLSearchParams({q,category:category.Key,offset:String(page*50)})).then(res=>{
+      if(!current)return
+      const last=Math.max(0,Math.ceil(res.total/50)-1)
+      if(page>last)setPage(last)
+      else setResults(res)
+    }).catch(e=>{if(current)fail(e.message)}),120)
+    return()=>{current=false;clearTimeout(timer)}
+  },[q,page,data,category.Key])
+  const update=async(c:Channel,body:{Category?:string;Hidden?:boolean;Order?:number})=>{
+    setPending(current=>({...current,[c.ID]:true}))
+    if(await change('channels/'+c.ID,'PUT',body,body.Category?'Channel moved':body.Order!==undefined?'Channel order updated':body.Hidden?'Channel hidden':'Channel restored')) {
+      setResults(current=>current&&{...current,
+        total:current.total-(body.Category?1:0),
+        items:body.Category?current.items.filter(item=>item.ID!==c.ID):current.items.map(item=>item.ID===c.ID?{...item,Hidden:body.Hidden??item.Hidden,Order:body.Order??item.Order}:item),
+      })
+    }
+    setPending(current=>({...current,[c.ID]:false}))
+  }
+  return <div className="details">
+    <div className="toolbar"><label className="search"><Search size={16}/><input placeholder="Search channels in this category" value={q} onChange={e=>{query(e.target.value);setPage(0)}}/></label></div>
+    {!results?<p role="status">Loading channels…</p>:results.items.length===0?<p>No matching channels.</p>:results.items.map(c=><div className="line" key={c.ID}>
+      <CatalogLogo src={'/api/catalog/logo?channel='+c.ID}/>
+      <div className="grow"><b>{c.Name}</b><small>{fmt.format(Math.max(0,c.Sources.length-1))} backups · {[...new Set(c.Sources.map(s=>data.providers.find(p=>p.ID===s.Provider)?.Name||s.Provider))].join(', ')}</small></div>
+      {pending[c.ID]?<span role="status" className="pill green">Applying…</span>:<div className="browser-actions">
+        {c.CanMove&&<><select value="" aria-label={'Move '+c.Name} onChange={e=>void update(c,{Category:e.target.value})}><option value="" disabled>Move to…</option>
+          {regularCategories(data.categories).filter(other=>other.Key!==category.Key).map(other=><option key={other.Key} value={other.Key}>{nameOf(other)}</option>)}
+        </select><form className="browser-actions" onSubmit={e=>{
+          e.preventDefault()
+          const order=Number(new FormData(e.currentTarget).get('order'))
+          if(order!==c.Order)void update(c,{Order:order})
+        }}><input className="sort-number" name="order" type="number" aria-label={'Sort order for '+c.Name} defaultValue={c.Order} required/><button className="ghost">Set order</button></form></>}
+        <button className={'ghost'+(c.Hidden?'':' danger')} onClick={()=>void update(c,{Hidden:!c.Hidden})}>{c.Hidden?'Restore':'Hide channel'}</button>
+      </div>}
+    </div>)}
+    {results&&<Pager page={page} setPage={setPage} total={results.total}/>}
+  </div>
 }
 
 function MarketPicker({markets,market,onChange}:{markets:string[];market:string;onChange:(value:string)=>void}) {

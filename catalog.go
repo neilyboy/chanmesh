@@ -871,8 +871,13 @@ func rebuild(s *State, now time.Time) {
 		}
 		if categories["adult"] {
 			channel.Categories = []string{"adult"}
-		} else if channel.Event == nil && channel.UntimedMatchup == "" && channel.IdleSlot == nil && assignedCategory != "" {
-			channel.Categories = []string{assignedCategory}
+		} else if canMoveChannel(&channel) {
+			if key := s.ChannelCategories[id]; s.Categories[key] != nil {
+				assignedCategory = key
+			}
+			if assignedCategory != "" {
+				channel.Categories = []string{assignedCategory}
+			}
 		}
 		out = append(out, channel)
 	}
@@ -888,6 +893,12 @@ func rebuild(s *State, now time.Time) {
 		if rule.Category != "" {
 			assignable[rule.Category] = true
 		}
+	}
+	for _, key := range s.SourceCategories {
+		assignable[key] = true
+	}
+	for _, key := range s.ChannelCategories {
+		assignable[key] = true
 	}
 	for k, c := range s.Categories {
 		if strings.HasPrefix(k, "us-local:") || k == "locals" && !seenCategories[k] && !assignable[k] ||

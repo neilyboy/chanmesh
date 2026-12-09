@@ -144,6 +144,9 @@ func (l lineup) category(c Channel) *Category {
 }
 
 func (l lineup) visibility(c Channel) (*Category, string) {
+	if l.state.HiddenChannels[c.ID] {
+		return nil, "hidden-channel"
+	}
 	if c.Event != nil {
 		if !c.Event.Stop.After(l.now) {
 			return nil, "expired"
@@ -231,6 +234,9 @@ func (l lineup) groupedChannels() map[string][]Channel {
 	}
 	for key, channels := range groups {
 		if !strings.HasPrefix(key, "event-slots:") {
+			if len(l.state.ChannelOrder) != 0 {
+				sort.SliceStable(channels, func(i, j int) bool { return channelOrder(l.state, channels[i]) < channelOrder(l.state, channels[j]) })
+			}
 			continue
 		}
 		sort.SliceStable(channels, func(i, j int) bool {
@@ -239,6 +245,13 @@ func (l lineup) groupedChannels() map[string][]Channel {
 		})
 	}
 	return groups
+}
+
+func channelOrder(s *State, c Channel) int {
+	if order, ok := s.ChannelOrder[c.ID]; ok {
+		return order
+	}
+	return c.ID
 }
 
 func primaryCategory(s *State, c Channel) *Category {

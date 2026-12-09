@@ -58,6 +58,11 @@ h1{font-size:clamp(28px,4vw,52px);line-height:1.08;letter-spacing:-.055em;font-w
 .channel-line{width:100%;text-align:left;color:inherit;background:none;border:0;border-bottom:1px solid #222d28}
 .channel-line:hover,.channel-line[aria-expanded=true]{background:#18231e}
 .details{padding:0 12px 4px 32px;background:#101e17}
+.browser-label{background:none;border:0;color:inherit;padding:0;text-align:left}
+.browser-label:hover b{color:var(--green)}
+.browser-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.catalog-logo{display:block;width:44px;height:34px;flex:none;object-fit:contain;border-radius:5px;background:var(--dark)}
+.sort-number{width:7em}
 .num{font-family:ui-monospace,monospace;color:#8fb6a0;min-width:58px}
 .pill{display:inline-flex;align-items:center;gap:7px;border:1px solid #3a4840;background:#202a25;color:#becac4;border-radius:99px;padding:4px 8px;white-space:nowrap;font-size:11px;font-weight:650}
 .pill.green{border-color:#305844;background:#1a3528;color:#91edbc}

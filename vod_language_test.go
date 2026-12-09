@@ -106,6 +106,19 @@ func TestVODLanguageReviewRules(t *testing.T) {
 	if items := getReviews(); len(items) != 1 {
 		t.Fatalf("review did not return after deleting rule: %+v", items)
 	}
+	sources := decodeVODFixture[struct{ Items []reviewSourceView }](t, request("GET", "/api/review/sources?id="+url.QueryEscape(id)+"&q=Viral", "", 200))
+	if len(sources.Items) != 1 || sources.Items[0].Name != "Viral Prapancham" {
+		t.Fatalf("unexpected filtered VOD sources: %+v", sources.Items)
+	}
+	job := decodeVODFixture[struct{ Job string }](t, request("POST", "/api/review/source",
+		fmt.Sprintf(`{"Review":%q,"Source":%q,"Action":"keep"}`, id, sources.Items[0].ID), 202))
+	waitAdminJob(t, app, job.Job)
+	checkMovies("A Generic Film", "English Film", "Viral Prapancham")
+	if remaining := getReviews(); len(remaining) != 1 || remaining[0].Count != 1 {
+		t.Fatalf("individual Keep affected another title: %+v", remaining)
+	}
+	request("DELETE", "/api/rules?key="+url.QueryEscape(sources.Items[0].ID), "", 200)
+	checkMovies("A Generic Film", "English Film")
 	request("POST", "/api/rules", fmt.Sprintf(`{"ID":%q,"Decision":"keep"}`, id), 200)
 	checkMovies("A Generic Film", "English Film", "Viral Prapancham", "(K)einen Ton sagen")
 

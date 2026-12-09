@@ -139,6 +139,10 @@ type State struct {
 	Rules                     map[string]string
 	RuleLabels                map[string]string
 	LineupRules               []lineupRule
+	SourceCategories          map[string]string
+	ChannelCategories         map[int]string
+	ChannelOrder              map[int]int
+	HiddenChannels            map[int]bool
 	Forced                    map[string]int
 	Identities                map[string]int
 	Devices                   map[string][32]byte
@@ -163,11 +167,16 @@ func newState() *State {
 		DeviceAdult:         map[string]bool{},
 		DeviceHideIdleSlots: map[string]bool{},
 		DevicePlayback:      map[string]devicePlayback{},
+		SourceCategories:    map[string]string{},
+		ChannelCategories:   map[int]string{},
+		ChannelOrder:        map[int]int{},
+		HiddenChannels:      map[int]bool{},
 		Settings:            Settings{GuideDays: 3}, NextChannel: 1, NextCategory: 1,
 	}
 }
 
 type Store struct {
+	writer  sync.Mutex
 	mu      sync.RWMutex
 	db      *sql.DB
 	box     cipher.AEAD
@@ -248,10 +257,11 @@ func (s *Store) load() error {
 }
 
 func (s *Store) update(fn func(*State) error) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.writer.Lock()
+	defer s.writer.Unlock()
+	current, _ := s.snapshot()
 	next := newState()
-	raw, err := json.Marshal(s.state)
+	raw, err := json.Marshal(current)
 	if err != nil {
 		return err
 	}
@@ -274,6 +284,8 @@ func (s *Store) update(fn func(*State) error) error {
 	if _, err = s.db.Exec("INSERT INTO state VALUES(1,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload", payload); err != nil {
 		return err
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.state = next
 	close(s.changed)
 	s.changed = make(chan struct{})

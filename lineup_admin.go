@@ -66,7 +66,7 @@ func (r compiledLineupRule) matches(source Source) bool {
 	return false
 }
 
-type sourceDecision struct{ action, reason, category, rule string }
+type sourceDecision struct{ action, reason, category, rule, review string }
 
 func liveSourceDecisions(s *State, p *Provider, rules []compiledLineupRule) (map[string]*GroupLanguage, map[string]sourceDecision) {
 	groups, language := providerLanguage(p, s.Rules, s.Settings.IncludeSpanish)
@@ -83,21 +83,22 @@ func liveSourceDecisions(s *State, p *Provider, rules []compiledLineupRule) (map
 		for _, rule := range rules {
 			if rule.matches(source) {
 				label := rule.Kind + ": " + rule.Pattern
-				d = sourceDecision{rule.Decision, "Saved rule: " + label, rule.Category, label}
+				d = sourceDecision{action: rule.Decision, reason: "Saved rule: " + label, category: rule.Category, rule: label}
 				sourceOverride = rule.Kind == "name"
 				break
 			}
 		}
 		if override := s.Rules["source:"+source.ID]; override != "" {
-			d = sourceDecision{action: override, reason: "Saved source-specific decision"}
+			d = sourceDecision{action: override, reason: "Saved source-specific decision", category: s.SourceCategories[source.ID]}
 			sourceOverride = true
 		}
 		if d.action == "review" {
 			if group.Decision == "keep" {
-				pending["guide-spanish:"+id]++
+				d.review = "guide-spanish:" + id
 			} else {
-				pending[id]++
+				d.review = id
 			}
+			pending[d.review]++
 		}
 		if d.action == "keep" && !sourceOverride && d.category == "" && taxonomy(source, s.Settings)[0].key == "unsorted" {
 			if service := serviceForSlot(source); !emptyEvent.MatchString(source.Name) && !eventSlotSource(source, service) {
@@ -107,6 +108,7 @@ func liveSourceDecisions(s *State, p *Provider, rules []compiledLineupRule) (map
 				case "drop":
 					d.action, d.reason = "drop", "Hidden from Unsorted by a saved review decision"
 				default:
+					d.review = reviewID
 					review := groups[reviewID]
 					if review == nil {
 						review = &GroupLanguage{ID: reviewID, Label: source.Group, Decision: "review", Reason: "No automatic category; exported in Unsorted"}

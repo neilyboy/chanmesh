@@ -34,6 +34,7 @@ type App struct {
 	vod       *vodLibrary
 	logoOnce  sync.Once
 	logoCache *vodImages
+	adminJobs adminJobs
 }
 
 func main() {

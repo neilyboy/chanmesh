@@ -40,11 +40,13 @@ func publicProvider(p *Provider) providerView {
 
 type sourceView struct{ ID, Provider, Name, Group, TVG, Match, Placement string }
 type channelView struct {
-	ID         int
-	Name       string
-	Categories []string
-	Sources    []sourceView
-	Programmes int
+	ID              int
+	Name            string
+	Categories      []string
+	Sources         []sourceView
+	Programmes      int
+	Hidden, CanMove bool
+	Order           int
 }
 
 var (
@@ -75,6 +77,7 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 			return nil
 		})
 	}
+	async := r.URL.Query().Get("async") == "1"
 	p := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	id := ""
 	if len(p) == 3 || len(p) == 4 && p[1] == "devices" && (p[3] == "vod" || p[3] == "playback" || p[3] == "adult" || p[3] == "idle-slots") && r.Method == "PUT" {
@@ -179,10 +182,14 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		if strings.HasPrefix(f.ID, vodReviewPrefix) {
+			if async {
+				a.enqueueAdminChange(w, adminChange{run: func() error { return a.updateVODRule(f.ID, f.Decision) }})
+				return
+			}
 			err = a.updateVODRule(f.ID, f.Decision)
 			break
 		}
-		err = refresh(func(s *State) error {
+		apply := func(s *State) error {
 			for _, item := range s.Reviews {
 				if item.ID != f.ID {
 					continue
@@ -198,16 +205,24 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 				return nil
 			}
 			return errReviewNotFound
-		})
+		}
+		if async {
+			a.enqueueAdminChange(w, adminChange{apply: apply, rebuild: true})
+			return
+		}
+		err = refresh(apply)
 	case r.Method == "DELETE" && r.URL.Path == "/api/rules":
 		key := r.URL.Query().Get("key")
-		if strings.HasPrefix(key, vodReviewPrefix) {
+		if strings.HasPrefix(key, vodReviewPrefix) || strings.HasPrefix(key, "vod-source:") {
 			err = a.updateVODRule(key, "")
 			break
 		}
 		err = refresh(func(s *State) error {
 			delete(s.Rules, key)
 			delete(s.RuleLabels, key)
+			if source, ok := strings.CutPrefix(key, "source:"); ok {
+				delete(s.SourceCategories, source)
+			}
 			return nil
 		})
 	case r.Method == "POST" && r.URL.Path == "/api/lineup-rules":
@@ -230,6 +245,74 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 		if err = decode(w, r, &f); err == nil {
 			err = refresh(func(s *State) error { return applyHiddenSourceAction(s, f.Source, f.Action, f.Category, f.Target) })
 		}
+	case r.Method == "POST" && r.URL.Path == "/api/review/source":
+		var f reviewSourceAction
+		if err = decode(w, r, &f); err != nil {
+			break
+		}
+		if strings.HasPrefix(f.Review, vodReviewPrefix) {
+			a.enqueueAdminChange(w, adminChange{run: func() error { return a.applyVODReviewSource(f) }})
+		} else {
+			a.enqueueAdminChange(w, adminChange{rebuild: true, apply: func(s *State) error { return applyLiveReviewSource(s, f) }})
+		}
+		return
+	case r.Method == "POST" && r.URL.Path == "/api/categories":
+		var f struct {
+			Name  string
+			Order int
+		}
+		if err = decode(w, r, &f); err != nil {
+			break
+		}
+		name := strings.TrimSpace(f.Name)
+		if name == "" {
+			err = errors.New("enter a category name")
+			break
+		}
+		a.enqueueAdminChange(w, adminChange{apply: func(s *State) error {
+			number := s.NextCategory
+			key := "custom:" + strconv.Itoa(number)
+			s.NextCategory++
+			now := time.Now()
+			s.Categories[key] = &Category{Key: key, Name: name, Number: number, Order: f.Order, FirstSeen: now, LastSeen: now}
+			return nil
+		}})
+		return
+	case r.Method == "PUT" && p[1] == "channels" && id != "":
+		var f struct {
+			Category string
+			Hidden   *bool
+			Order    *int
+		}
+		if err = decode(w, r, &f); err != nil {
+			break
+		}
+		number, _ := strconv.Atoi(id)
+		a.enqueueAdminChange(w, adminChange{apply: func(s *State) error {
+			c := findChannel(s, number)
+			if c == nil {
+				return errors.New("channel not found")
+			}
+			if (f.Category != "" || f.Order != nil) && !canMoveChannel(c) || f.Category != "" && !manualCategory(s, f.Category) {
+				return errors.New("only regular channels can be moved or reordered in regular categories")
+			}
+			if f.Category != "" {
+				s.ChannelCategories[number] = f.Category
+				c.Categories = []string{f.Category}
+			}
+			if f.Order != nil {
+				s.ChannelOrder[number] = *f.Order
+			}
+			if f.Hidden != nil {
+				if *f.Hidden {
+					s.HiddenChannels[number] = true
+				} else {
+					delete(s.HiddenChannels, number)
+				}
+			}
+			return nil
+		}})
+		return
 	case r.Method == "PUT" && p[1] == "categories" && id != "":
 		var f struct {
 			Name   string
@@ -239,18 +322,31 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 		if err = decode(w, r, &f); err != nil {
 			break
 		}
-		err = mutate(func(s *State) error {
-			number, _ := strconv.Atoi(id)
+		number, _ := strconv.Atoi(id)
+		f.Name = strings.TrimSpace(f.Name)
+		s, _ := a.store.snapshot()
+		for _, c := range s.Categories {
+			if c.Number == number && c.Override == f.Name && c.Order == f.Order && c.Hidden == f.Hidden {
+				textJSON(w, http.StatusOK, map[string]bool{"ok": true, "unchanged": true})
+				return
+			}
+		}
+		apply := func(s *State) error {
 			for _, c := range s.Categories {
 				if c.Number == number {
-					c.Override = strings.TrimSpace(f.Name)
+					c.Override = f.Name
 					c.Order = f.Order
 					c.Hidden = f.Hidden
 					return nil
 				}
 			}
 			return errors.New("category not found")
-		})
+		}
+		if async {
+			a.enqueueAdminChange(w, adminChange{apply: apply})
+			return
+		}
+		err = mutate(apply)
 	case r.Method == "POST" && r.URL.Path == "/api/merge":
 		var f struct{ Target, Other int }
 		if err = decode(w, r, &f); err != nil {
@@ -520,6 +616,10 @@ func maxTime(a, b time.Time) time.Time {
 }
 
 func (a *App) readAPI(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/api/jobs/") {
+		a.adminJobStatus(w, r)
+		return
+	}
 	if r.URL.Path == "/api/markets" {
 		textJSON(w, 200, searchMarkets(r.URL.Query().Get("q")))
 		return
@@ -573,6 +673,10 @@ func (a *App) readAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		start, end := page(r, len(items))
 		textJSON(w, 200, map[string]any{"total": len(items), "items": items[start:end]})
+	case "/api/review/sources":
+		a.readReviewSources(w, r, s)
+	case "/api/catalog/logo":
+		a.adminCatalogLogo(w, r, s)
 	case "/api/channels":
 		q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
 		var found []Channel
@@ -594,6 +698,9 @@ func (a *App) readAPI(w http.ResponseWriter, r *http.Request) {
 				found = append(found, c)
 			}
 		}
+		if filter != "" && len(s.ChannelOrder) != 0 && !strings.HasPrefix(filter, "event-slots:") {
+			sort.SliceStable(found, func(i, j int) bool { return channelOrder(s, found[i]) < channelOrder(s, found[j]) })
+		}
 		start, end := page(r, len(found))
 		rows := make([]channelView, 0, end-start)
 		for _, c := range found[start:end] {
@@ -601,7 +708,7 @@ func (a *App) readAPI(w http.ResponseWriter, r *http.Request) {
 			for _, s := range c.Sources {
 				src = append(src, sourceView{s.ID, s.Provider, s.Name, s.Group, s.TVG, c.Matches[s.ID], c.Placements[s.ID]})
 			}
-			rows = append(rows, channelView{c.ID, c.Name, c.Categories, src, len(c.Guide)})
+			rows = append(rows, channelView{c.ID, c.Name, c.Categories, src, len(c.Guide), s.HiddenChannels[c.ID], canMoveChannel(&c), channelOrder(s, c)})
 		}
 		textJSON(w, 200, map[string]any{"total": len(found), "items": rows})
 	case "/api/review":

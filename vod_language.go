@@ -1,6 +1,8 @@
 package main
 
 import (
+	"errors"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -63,6 +65,96 @@ func vodReviewDecision(rules map[string]string, item Review) string {
 		return decision
 	}
 	return rules[vodReviewPrefix+providerGroupID(item.Provider, item.Group)]
+}
+
+func (c *vodCandidate) reviewID() string {
+	group := c.review
+	if c.reviewCategory != "" {
+		group = strings.SplitN(group, " · ", 2)[0] + "\x00" + c.reviewCategory
+	}
+	return vodReviewPrefix + providerGroupID(c.source.provider, group)
+}
+
+func (c *vodCandidate) reviewSourceRule() string {
+	return "vod-source:" + providerGroupID(c.source.provider, c.source.id+"\x00"+c.titleKey)
+}
+
+func (v *vodLibrary) reviewCandidates(s *State, id string, visit func(Review, *vodCandidate)) {
+	group, ok := v.reviews[id]
+	if !ok || vodReviewDecision(s.Rules, group) != "" || !v.reviewAvailable(s, group) {
+		return
+	}
+	for _, item := range v.providers[group.Provider].items {
+		if item.review != "" && item.reviewID() == id && s.Rules[item.reviewSourceRule()] == "" {
+			visit(group, &item)
+		}
+	}
+}
+
+func (a *App) vodReviewSources(s *State, id, search string) []reviewSourceView {
+	rows := make([]reviewSourceView, 0)
+	if a.vod == nil {
+		return rows
+	}
+	a.vod.mu.RLock()
+	defer a.vod.mu.RUnlock()
+	a.vod.reviewCandidates(s, id, func(group Review, item *vodCandidate) {
+		provider := s.Providers[group.Provider].Name
+		if !strings.Contains(strings.ToLower(item.name+" "+group.Group+" "+provider), search) {
+			return
+		}
+		row := reviewSourceView{ID: item.reviewSourceRule(), Name: item.name, Group: group.Group, Provider: provider, Language: "Uncertain", Reason: "The provider metadata and title do not establish the audio language"}
+		if item.poster != "" {
+			row.Logo = "/api/catalog/logo?" + (url.Values{"review": {id}, "source": {row.ID}}).Encode()
+		}
+		rows = append(rows, row)
+	})
+	return rows
+}
+
+func (a *App) vodReviewPoster(s *State, id, source string) string {
+	if a.vod == nil {
+		return ""
+	}
+	a.vod.mu.RLock()
+	defer a.vod.mu.RUnlock()
+	var poster string
+	a.vod.reviewCandidates(s, id, func(_ Review, item *vodCandidate) {
+		if item.reviewSourceRule() == source {
+			poster = item.poster
+		}
+	})
+	return poster
+}
+
+func (a *App) applyVODReviewSource(f reviewSourceAction) error {
+	if f.Action != "keep" && f.Action != "drop" {
+		return errors.New("VOD review titles can be kept or hidden, not assigned to live categories")
+	}
+	v := a.vod
+	if v == nil {
+		return errReviewNotFound
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	err := a.store.update(func(s *State) error {
+		var label string
+		v.reviewCandidates(s, f.Review, func(group Review, item *vodCandidate) {
+			if item.reviewSourceRule() == f.Source {
+				label = s.Providers[group.Provider].Name + " · " + item.name
+			}
+		})
+		if label == "" {
+			return errReviewNotFound
+		}
+		s.Rules[f.Source], s.RuleLabels[f.Source] = f.Action, label
+		return nil
+	})
+	if err == nil {
+		s, _ := a.store.snapshot()
+		v.rebuild(s.Rules)
+	}
+	return err
 }
 
 func (v *vodLibrary) pendingReviews(s *State) []Review {

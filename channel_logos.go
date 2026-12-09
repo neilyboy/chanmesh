@@ -69,7 +69,10 @@ func (a *App) logo(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	urls := channelLogoURLs(s, c)
+	a.serveChannelArtwork(w, r, channelLogoURLs(s, c))
+}
+
+func (a *App) serveChannelArtwork(w http.ResponseWriter, r *http.Request, urls []string) {
 	w.Header().Set("Content-Security-Policy", "sandbox")
 	if len(urls) == 0 {
 		servePayload(w, r, "image/png", "", channelPlaceholder)

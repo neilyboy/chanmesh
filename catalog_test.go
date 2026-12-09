@@ -154,7 +154,7 @@ func TestUntimedMatchupsInEvents(t *testing.T) {
 	}
 }
 
-func TestPrivateCatalog(t *testing.T) {
+func loadPrivateCatalog(t *testing.T) (*State, time.Time, int) {
 	dir := os.Getenv("CHANMESH_PRIVATE_SAMPLE")
 	if dir == "" {
 		t.Skip("set CHANMESH_PRIVATE_SAMPLE to enable local evaluation")
@@ -217,10 +217,6 @@ func TestPrivateCatalog(t *testing.T) {
 		sort.SliceStable(g.programmes, func(i, j int) bool { return g.programmes[i].Start.Before(g.programmes[j].Start) })
 	}
 	s := newState()
-	count := map[string]int{}
-	groupCount := map[string]int{}
-	idle, unnamedEvent := 0, 0
-	untimedCandidates, untimedWithoutTeams := 0, 0
 	lines := 0
 	read("streams.csv", func(row []string) {
 		lines++
@@ -239,6 +235,15 @@ func TestPrivateCatalog(t *testing.T) {
 	if lines == 0 || now.IsZero() {
 		t.Fatal("sample is empty or its time format is unsupported")
 	}
+	return s, now, lines
+}
+
+func TestPrivateCatalog(t *testing.T) {
+	s, now, lines := loadPrivateCatalog(t)
+	count := map[string]int{}
+	groupCount := map[string]int{}
+	idle, unnamedEvent := 0, 0
+	untimedCandidates, untimedWithoutTeams := 0, 0
 	rebuild(s, now)
 	for _, p := range s.Providers {
 		groups, decisions := providerLanguage(p, s.Rules, s.Settings.IncludeSpanish)
