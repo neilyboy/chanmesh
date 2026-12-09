@@ -67,6 +67,21 @@ func TestUnnamedEventSlotAdvancesWithoutRebuild(t *testing.T) {
 	}
 }
 
+func TestEventTitlePrefixKeepsDistinctEventsSeparate(t *testing.T) {
+	now := time.Date(2026, 6, 2, 14, 0, 0, 0, time.UTC)
+	s := newState()
+	for id, title := range map[string]string{"a": "Boxing: Main Event", "b": "MMA: Main Event"} {
+		s.Providers[id] = &Provider{ID: id, Enabled: true, Streams: []Source{
+			{ID: id + "1", Provider: id, Group: "UK | PPV", Name: title + " (2026-06-02 14:00 UTC)"},
+		}}
+	}
+	rebuild(s, now)
+	got := newLineup(s, nil, now).channels()
+	if len(got) != 2 || got[0].Name != "Boxing: Main Event" || got[1].Name != "MMA: Main Event" {
+		t.Fatalf("distinct events collapsed: %+v", got)
+	}
+}
+
 func TestScheduledEventLineup(t *testing.T) {
 	now := time.Date(2026, 6, 2, 14, 0, 0, 0, time.UTC)
 	s := newState()

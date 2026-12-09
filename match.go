@@ -81,7 +81,7 @@ func eventTitle(title string) string {
 	}
 	for i := 0; i < 3; i++ {
 		next := eventPrefix.ReplaceAllString(title, "")
-		if next == title {
+		if next == title || !matchup.MatchString(next) && !slotTitle.MatchString(strings.TrimRight(strings.TrimSuffix(title, next), " :|")) {
 			break
 		}
 		title = next
