@@ -172,8 +172,12 @@ func (a *App) changeDeviceSubscription(r *http.Request, w http.ResponseWriter, u
 		blocked = sub.status(now) != "Active"
 		return nil
 	})
-	if err == nil && (action == "reset-password" || blocked) {
-		a.kickDevice(user)
+	if err == nil {
+		if action == "reset-password" || blocked {
+			a.kickDevice(user)
+		} else {
+			a.refreshDeviceExpiry(user)
+		}
 	}
 	return result, err
 }

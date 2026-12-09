@@ -2,12 +2,63 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestOpenDeviceRequestHonorsChangedExpiry(t *testing.T) {
+	store, err := openStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.db.Close()
+	app := &App{store: store}
+	now := time.Now().UTC()
+	first := now.AddDate(0, 0, 7).Format(time.DateOnly)
+	earlier := now.AddDate(0, 0, 1).Format(time.DateOnly)
+	if _, err := app.createDevice(createDeviceForm{
+		Name: "Fixture", Username: "fixture", Password: "fixture-only", deviceSubscription: deviceSubscription{Expiry: first},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest("GET", "/output/m3u?username=fixture&password=fixture-only", nil)
+	stream, request, finish := app.beginDeviceRequest(httptest.NewRecorder(), r, "fixture", "", "")
+	if stream == nil {
+		t.Fatal("could not open device request")
+	}
+	defer finish()
+	setExpiry := func(action, date string) {
+		t.Helper()
+		change := httptest.NewRequest("PUT", "/", strings.NewReader(fmt.Sprintf(`{"Expiry":%q}`, date)))
+		if _, err := app.changeDeviceSubscription(change, httptest.NewRecorder(), "fixture", action); err != nil {
+			t.Fatal(err)
+		}
+		app.deviceActivity.mu.Lock()
+		defer app.deviceActivity.mu.Unlock()
+		if end := (deviceSubscription{Expiry: date}).ends(); !request.expires.Equal(end) {
+			t.Fatalf("open request expires at %v, want %v", request.expires, end)
+		}
+		if stream.Context().Err() != nil {
+			t.Fatal("changing an active expiry disconnected the stream early")
+		}
+	}
+	setExpiry("subscription", earlier)
+	setExpiry("extend", first)
+	setExpiry("extend", "")
+
+	app.deviceActivity.mu.Lock()
+	app.deviceActivity.setRequestExpiry(request, time.Now().Add(10*time.Millisecond))
+	app.deviceActivity.mu.Unlock()
+	select {
+	case <-stream.Context().Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("the new cutoff did not cancel the open request")
+	}
+}
 
 func TestDeviceCreateIdempotencySubscriptionsAndPersistence(t *testing.T) {
 	dir := t.TempDir()

@@ -16,6 +16,8 @@ type deviceSeen struct {
 
 type deviceRequest struct {
 	cancel        context.CancelFunc
+	expiryTimer   *time.Timer
+	expires       time.Time
 	done          chan struct{}
 	reconnect     string
 	active        bool
@@ -103,11 +105,8 @@ func (a *App) beginDeviceRequest(w http.ResponseWriter, r *http.Request, user, t
 		return nil, nil, nil
 	}
 	ctx, cancel := context.WithCancel(r.Context())
-	if end := sub.ends(); !end.IsZero() {
-		cancel()
-		ctx, cancel = context.WithDeadline(r.Context(), end)
-	}
 	request := &deviceRequest{cancel: cancel, done: make(chan struct{}), vod: title, reconnect: reconnect}
+	d.setRequestExpiry(request, sub.ends())
 	if d.requests == nil {
 		d.requests = make(map[string]map[*deviceRequest]struct{})
 	}
@@ -119,11 +118,44 @@ func (a *App) beginDeviceRequest(w http.ResponseWriter, r *http.Request, user, t
 		cancel()
 		d.mu.Lock()
 		defer d.mu.Unlock()
+		d.setRequestExpiry(request, time.Time{})
 		delete(d.requests[user], request)
 		close(request.done)
 		if len(d.requests[user]) == 0 {
 			delete(d.requests, user)
 		}
+	}
+}
+
+// The caller holds d.mu.
+func (d *deviceActivity) setRequestExpiry(request *deviceRequest, end time.Time) {
+	if request.expires.Equal(end) {
+		return
+	}
+	if request.expiryTimer != nil {
+		request.expiryTimer.Stop()
+		request.expiryTimer = nil
+	}
+	request.expires = end
+	if !end.IsZero() {
+		request.expiryTimer = time.AfterFunc(time.Until(end), func() {
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			if request.expires.Equal(end) {
+				request.cancel()
+			}
+		})
+	}
+}
+
+func (a *App) refreshDeviceExpiry(user string) {
+	d := &a.deviceActivity
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	s, _ := a.store.snapshot()
+	end := s.DeviceSubscriptions[user].ends()
+	for request := range d.requests[user] {
+		d.setRequestExpiry(request, end)
 	}
 }
 
