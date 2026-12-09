@@ -57,10 +57,26 @@ type Programme struct {
 type EventWindow struct {
 	Programme
 	FromGuide bool
+	Inferred  bool
 }
 
 func (w EventWindow) covers(now time.Time) bool {
 	return !w.Start.IsZero() && !w.Start.After(now) && w.Stop.After(now)
+}
+
+func (c Channel) sameEvent(other Channel) bool {
+	if c.Event == nil || other.Event == nil {
+		return false
+	}
+	if len(c.EventWindows) == 0 || len(other.EventWindows) == 0 {
+		return eventKey(*c.Event) == eventKey(*other.Event)
+	}
+	for id, window := range c.EventWindows {
+		if update, ok := other.EventWindows[id]; ok && eventKey(window.Programme) == eventKey(update.Programme) {
+			return true
+		}
+	}
+	return false
 }
 
 type Channel struct {

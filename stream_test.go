@@ -136,6 +136,33 @@ func TestMergedEventReservationSkipsExpiredSlot(t *testing.T) {
 	t.Fatal("merged event not found")
 }
 
+func TestMergedEventIsPlayableAtEarlierSourceStart(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Minute)
+	start, later := now.Add(-time.Minute), now.Add(time.Minute)
+	s := newState()
+	s.NextChannel = 43
+	s.Forced["a1"], s.Forced["b1"] = 42, 42
+	s.Providers["a"] = &Provider{ID: "a", Enabled: true, Streams: []Source{
+		{ID: "a1", Provider: "a", Name: "Fictional Awards (" + start.Format("2006-01-02 15:04 UTC") + ")", Group: "UK | PPV", URL: "http://provider.test/a"},
+	}}
+	s.Providers["b"] = &Provider{ID: "b", Enabled: true, Priority: 10, Streams: []Source{
+		{ID: "b1", Provider: "b", Name: "PPV 13", Group: "UK | PPV", TVG: "slot13", URL: "http://provider.test/b"},
+	}, Guide: map[string][]Programme{"slot13": {{
+		Title: "Fictional Awards", Start: later, Stop: now.Add(time.Hour),
+	}}}}
+	rebuild(s, now)
+	ch := findChannel(s, 42)
+	if ch == nil || len(ch.Sources) != 2 || !newLineup(s, nil, now).playable(*ch) ||
+		!ch.Event.Start.Equal(start) || !ch.Guide[0].Start.Equal(start) {
+		t.Fatalf("expected merged listing to start with the first feed: %+v", ch)
+	}
+	engine := newStreamEngine(context.Background(), func() *State { return s })
+	got, ok := engine.reserve(*ch, nil)
+	if !ok || got.Provider != "a" {
+		t.Fatalf("expected the earlier source rather than the preferred future one: %+v, ok=%t", got, ok)
+	}
+}
+
 func TestEventCutoverReleasesProviderBudgetWithOldViewerConnected(t *testing.T) {
 	raw := generatedTS(t)
 	p, hits, _ := mediaFixture(t, raw, 0xf1, nil, false)

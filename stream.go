@@ -100,7 +100,7 @@ func (e *StreamEngine) attach(ctx context.Context, ch Channel, device string) (*
 					continue
 				}
 				current := findChannel(state, running.channel.ID)
-				if current != nil && current.Event != nil && eventKey(*current.Event) == eventKey(*event) {
+				if current != nil && running.channel.sameEvent(*current) {
 					event = current.Event
 				}
 				if !event.Stop.After(now) {

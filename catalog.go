@@ -330,7 +330,9 @@ func rebuild(s *State, now time.Time) {
 				if old := previousGuideEvents[key]; window.Stop.After(old.Stop) {
 					previousGuideEvents[key] = window.Programme
 				}
-				previousGuideWindows[id] = window
+				if !window.Inferred {
+					previousGuideWindows[id] = window
+				}
 			}
 		}
 		for _, source := range c.Sources {
@@ -594,6 +596,7 @@ func rebuild(s *State, now time.Time) {
 		}
 		channel := Channel{ID: id, Name: name}
 		guideEvents := map[string]Programme{}
+		var earliestStart time.Time
 		for _, c := range members {
 			if c.eventFromGuide {
 				key := eventKey(c.event)
@@ -615,15 +618,18 @@ func rebuild(s *State, now time.Time) {
 			channel.NumberedSlot = channel.NumberedSlot || c.numbered
 			if !c.event.Start.IsZero() {
 				key := eventKey(c.event)
-				window := EventWindow{c.event, c.eventFromGuide}
+				window := EventWindow{Programme: c.event, FromGuide: c.eventFromGuide}
 				if !window.FromGuide {
 					if previous, ok := previousGuideWindows[c.source.ID]; ok && eventKey(previous.Programme) == key {
 						window = previous
 					} else if current, ok := guideEvents[key]; ok {
-						window = EventWindow{current, true}
+						window.Stop, window.FromGuide, window.Inferred = current.Stop, true, true
 					} else if previous, ok := previousGuideEvents[key]; ok {
-						window = EventWindow{previous, true}
+						window.Stop, window.FromGuide, window.Inferred = previous.Stop, true, true
 					}
+				}
+				if earliestStart.IsZero() || window.Start.Before(earliestStart) {
+					earliestStart = window.Start
 				}
 				if channel.EventWindows == nil {
 					channel.EventWindows = make(map[string]EventWindow)
@@ -666,6 +672,7 @@ func rebuild(s *State, now time.Time) {
 			}
 		}
 		if channel.Event != nil {
+			channel.Event.Start = earliestStart
 			channel.Name = channel.Event.Title
 			channel.Guide = []Programme{*channel.Event}
 		}
