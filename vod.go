@@ -66,6 +66,7 @@ type vodLibrary struct {
 	mu          sync.RWMutex
 	providers   map[string]vodProvider
 	entries     map[string]vodEntry
+	aliases     map[string]string
 	detailMu    sync.Mutex
 	details     map[vodDetailKey]*vodCachedDetail
 	detailSlots chan struct{}
@@ -268,6 +269,7 @@ func (v *vodLibrary) rebuild() {
 		}
 	}
 	entries := map[string]vodEntry{}
+	aliases := map[string]string{}
 	for _, key := range keys {
 		for _, item := range v.providers[key].items {
 			identity := item.tmdb
@@ -278,6 +280,9 @@ func (v *vodLibrary) rebuild() {
 				identity = item.titleKey
 			}
 			id := vodID(identity)
+			if identity != item.titleKey && tmdbByTitle[item.titleKey] == identity {
+				aliases[vodID(item.titleKey)] = id
+			}
 			entry, ok := entries[id]
 			if !ok {
 				entry = item.vodEntry
@@ -300,6 +305,16 @@ func (v *vodLibrary) rebuild() {
 		}
 	}
 	v.entries = entries
+	v.aliases = aliases
+}
+
+func (v *vodLibrary) entry(id string) vodEntry {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	if e, ok := v.entries[id]; ok {
+		return e
+	}
+	return v.entries[v.aliases[id]]
 }
 
 func (v *vodLibrary) refresh(ctx context.Context, store *Store, f *Fetcher, now time.Time) {

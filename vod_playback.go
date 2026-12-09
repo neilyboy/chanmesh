@@ -86,14 +86,12 @@ func (a *App) vodPlayback(w http.ResponseWriter, r *http.Request) {
 		}
 		id, episode = parts[0], vodEpisodeKey{season, number}
 	}
-	a.vod.mu.RLock()
-	entry := a.vod.entries[id]
-	a.vod.mu.RUnlock()
+	entry := a.vod.entry(id)
 	if entry.id == "" || entry.series != series || len(entry.categories(s.DeviceVOD[user], time.Now())) == 0 {
 		http.NotFound(w, r)
 		return
 	}
-	key := vodPinKey{user, entry.id, episode}
+	key := vodPinKey{user, id, episode}
 	ranged := r.Header.Get("Range") != ""
 	for _, source := range entry.available(s) {
 		p := s.Providers[source.provider]

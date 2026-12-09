@@ -95,9 +95,7 @@ func (a *App) vodAPI(w http.ResponseWriter, r *http.Request, s *State, user, act
 		if series {
 			param = "series_id"
 		}
-		a.vod.mu.RLock()
-		e := a.vod.entries[r.URL.Query().Get(param)]
-		a.vod.mu.RUnlock()
+		e := a.vod.entry(r.URL.Query().Get(param))
 		if sources := e.available(s); e.series == series && len(sources) != 0 && len(e.categories(p, now)) > 0 {
 			if series {
 				textJSON(w, 200, a.vod.seriesInfo(r.Context(), s, e, sources))
