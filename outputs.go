@@ -33,12 +33,20 @@ type guidePayload struct {
 func tvgID(id int) string { return fmt.Sprintf("chanmesh.%d", id) }
 
 func (g *GuideCache) get(s *State, now time.Time, profile []string) ([]byte, []byte) {
+	return g.getLineup(newLineup(s, profile, now), profile)
+}
+
+func (g *GuideCache) getLineup(l lineup, profile []string) ([]byte, []byte) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	s, now := l.state, l.now
 	bucket := now.Truncate(15 * time.Minute)
 	key := strings.Join(profile, "\x00")
 	if profile != nil {
 		key = "\x00" + key
+	}
+	if l.includeAdult {
+		key = "adult:" + key
 	}
 	current := g.payloads == nil || s.Revision >= g.revision
 	if current && (g.payloads == nil || g.revision != s.Revision || !g.bucket.Equal(bucket)) {
@@ -53,8 +61,7 @@ func (g *GuideCache) get(s *State, now time.Time, profile []string) ([]byte, []b
 	b.WriteString(xml.Header)
 	b.WriteString("<tv generator-info-name=\"ChanMesh\">")
 	safe := func(text string) { _ = xml.EscapeText(&b, []byte(text)) }
-	lineup := newLineup(s, profile, now)
-	channels := lineup.channels()
+	channels := l.channels()
 	for _, c := range channels {
 		fmt.Fprintf(&b, "<channel id=\"%s\"><display-name>", tvgID(c.ID))
 		safe(c.Name)
@@ -103,9 +110,16 @@ func (g *GuideCache) get(s *State, now time.Time, profile []string) ([]byte, []b
 }
 
 type lineup struct {
-	state   *State
-	allowed map[string]bool
-	now     time.Time
+	state        *State
+	allowed      map[string]bool
+	now          time.Time
+	includeAdult bool
+}
+
+func deviceLineup(s *State, user string, now time.Time) lineup {
+	l := newLineup(s, s.DeviceProfiles[user], now)
+	l.includeAdult = s.DeviceAdult[user]
+	return l
 }
 
 func newLineup(s *State, profile []string, now time.Time) lineup {
@@ -130,6 +144,12 @@ func (l lineup) category(c Channel) *Category {
 	var best *Category
 	for _, key := range c.Categories {
 		cat := l.state.Categories[key]
+		if key == "adult" {
+			if l.includeAdult {
+				return cat
+			}
+			continue
+		}
 		if cat == nil || cat.Hidden {
 			continue
 		}
@@ -180,6 +200,9 @@ func primaryCategory(s *State, c Channel) *Category {
 }
 
 func categoryName(c *Category) string {
+	if c.Key == "adult" {
+		return "Adult"
+	}
 	if c.Override != "" {
 		return c.Override
 	}
@@ -265,7 +288,7 @@ func (a *App) playlist(w http.ResponseWriter, r *http.Request) {
 	if (s.DevicePlayback[name].hlsProfile() != "" || r.URL.Query().Get("output") == "m3u8") && a.hls != nil && a.hls.ffmpeg != "" {
 		extension = ".m3u8"
 	}
-	data := playlistPayload(newLineup(s, s.DeviceProfiles[name], time.Now()), baseURL(s, r), name, pass, extension)
+	data := playlistPayload(deviceLineup(s, name, time.Now()), baseURL(s, r), name, pass, extension)
 	servePayload(w, r, "audio/x-mpegurl; charset=utf-8", "", data)
 }
 
@@ -312,7 +335,7 @@ func (a *App) epg(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid device credentials", 401)
 		return
 	}
-	raw, gz := a.exports.get(s, time.Now(), s.DeviceProfiles[user])
+	raw, gz := a.exports.getLineup(deviceLineup(s, user, time.Now()), s.DeviceProfiles[user])
 	w.Header().Set("Vary", "Accept-Encoding")
 	if acceptsGzip(r.Header.Get("Accept-Encoding")) {
 		servePayload(w, r, "application/xml; charset=utf-8", "gzip", gz)
@@ -359,7 +382,7 @@ func (a *App) xtream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result := make([]map[string]any, 0)
-	lineup := newLineup(s, s.DeviceProfiles[user], time.Now())
+	lineup := deviceLineup(s, user, time.Now())
 	switch action {
 	case "get_live_categories":
 		used := map[string]bool{}
@@ -440,7 +463,7 @@ func (a *App) live(w http.ResponseWriter, r *http.Request) {
 	stream := r.PathValue("stream")
 	id, _ := strconv.Atoi(strings.TrimSuffix(strings.TrimSuffix(stream, ".ts"), ".m3u8"))
 	c := findChannel(s, id)
-	if c == nil || !newLineup(s, s.DeviceProfiles[user], time.Now()).playable(*c) {
+	if c == nil || !deviceLineup(s, user, time.Now()).playable(*c) {
 		http.NotFound(w, r)
 		return
 	}
@@ -492,7 +515,7 @@ func (a *App) hlsOutput(w http.ResponseWriter, r *http.Request) {
 	}
 	id, _ := strconv.Atoi(r.PathValue("channel"))
 	c := findChannel(s, id)
-	if c == nil || !newLineup(s, s.DeviceProfiles[user], time.Now()).playable(*c) || a.hls == nil {
+	if c == nil || !deviceLineup(s, user, time.Now()).playable(*c) || a.hls == nil {
 		http.NotFound(w, r)
 		return
 	}

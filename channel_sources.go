@@ -33,7 +33,7 @@ func (a *App) channelSources(w http.ResponseWriter, r *http.Request) {
 	}
 	id, _ := strconv.Atoi(r.PathValue("id"))
 	ch := findChannel(s, id)
-	if ch == nil || newLineup(s, s.DeviceProfiles[user], time.Now()).category(*ch) == nil {
+	if ch == nil || deviceLineup(s, user, time.Now()).category(*ch) == nil {
 		http.NotFound(w, r)
 		return
 	}

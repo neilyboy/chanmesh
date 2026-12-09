@@ -88,7 +88,7 @@ func (a *App) adaptiveQuality(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.Atoi(r.PathValue("id"))
 	ch := findChannel(s, id)
 	now := time.Now()
-	if ch == nil || !newLineup(s, s.DeviceProfiles[user], now).playable(*ch) {
+	if ch == nil || !deviceLineup(s, user, now).playable(*ch) {
 		http.NotFound(w, r)
 		return
 	}

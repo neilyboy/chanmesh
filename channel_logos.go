@@ -65,7 +65,7 @@ func (a *App) logo(w http.ResponseWriter, r *http.Request) {
 	}
 	id, _ := strconv.Atoi(r.PathValue("id"))
 	c := findChannel(s, id)
-	if c == nil || newLineup(s, s.DeviceProfiles[user], time.Now()).category(*c) == nil {
+	if c == nil || deviceLineup(s, user, time.Now()).category(*c) == nil {
 		http.NotFound(w, r)
 		return
 	}

@@ -10,7 +10,7 @@ type Source = {ID:string;Provider:string;Name:string;Group:string;TVG:string}
 type Channel = {ID:number;Name:string;Sources:Source[];Categories:string[];Programmes:number}
 type Review = {ID:string;Provider:string;Group:string;Reason:string;Count:number;English:number;NonEnglish:number}
 type Config = {PublicURL:string;NtfyURL:string;ZIP:string;Market:string;GuideDays:number;IncludeSpanish:boolean;SportsSubgroups:boolean;Include247:boolean;IncludeNumberedEvents:boolean}
-type Device = {Name:string;Username:string;Categories:string[]|null;VOD:{Hidden:string[]|null};Playback:{MaxStreams:number;Quality:string;NormalizeTimestamps:boolean};ActiveStreams:number}
+type Device = {Name:string;Username:string;Categories:string[]|null;IncludeAdult:boolean;VOD:{Hidden:string[]|null};Playback:{MaxStreams:number;Quality:string;NormalizeTimestamps:boolean};ActiveStreams:number}
 type VODCategory = {Key:string;Name:string;Series:boolean}
 type Secret = {username:string;password:string}
 type State = {providers:Provider[];channels:number;sources:number;review:number;epg:number;categories:Category[];categoryCounts:Record<string,number>;settings:Config;devices:Device[];alerts:{Time:string;Text:string}[]|null;rules:Record<string,string>;ruleLabels:Record<string,string>;market:string;markets:string[];ntfy:boolean;base:string;vodCategories:VODCategory[]}
@@ -425,6 +425,7 @@ function Devices({data,run}:View) {
           </form>
         </details>
         <details><summary>Playlist profile · {d.Categories===null?'Default':d.Categories.length+' selected'}</summary>
+          <button type="button" className="ghost" role="switch" aria-checked={d.IncludeAdult} onClick={()=>void run('devices/'+d.Username+'/adult','PUT',{IncludeAdult:!d.IncludeAdult},'Adult lineup setting saved')}>Include adult: {d.IncludeAdult?'On':'Off'}</button>
           <form className="form" key={JSON.stringify(d.Categories)} onSubmit={e=>{
             e.preventDefault();const fd=new FormData(e.currentTarget)
             void run('devices/'+d.Username,'PUT',{Categories:fd.getAll('category')},'Playlist profile saved')
