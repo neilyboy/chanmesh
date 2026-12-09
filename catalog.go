@@ -338,7 +338,7 @@ func rebuild(s *State, now time.Time) {
 	})
 	var list []candidate
 	legacyAssignments := map[int]int{}
-	datesByAssignment := map[int]map[string]bool{}
+	eventsByAssignment := map[int][]Programme{}
 	s.Reviews = nil
 	for _, p := range providers {
 		groups, decisions := providerLanguage(p, s.Rules, s.Settings.IncludeSpanish)
@@ -402,10 +402,10 @@ func rebuild(s *State, now time.Time) {
 					key := eventKey(event)
 					c.aliases = append(c.aliases, key)
 					if c.forced != 0 {
-						if datesByAssignment[c.forced] == nil {
-							datesByAssignment[c.forced] = map[string]bool{}
+						if previous, ok := previousGuideEvents[key]; ok && !fromGuide {
+							event = previous
 						}
-						datesByAssignment[c.forced][key] = true
+						eventsByAssignment[c.forced] = append(eventsByAssignment[c.forced], event)
 					}
 				}
 			} else {
@@ -432,8 +432,15 @@ func rebuild(s *State, now time.Time) {
 		}
 	}
 	for i, id := range legacyAssignments {
-		dates := datesByAssignment[id]
-		if len(dates) == 0 || dates[eventKey(list[i].event)] {
+		events := eventsByAssignment[id]
+		apply := len(events) == 0
+		for _, event := range events {
+			if (!event.Start.After(now) && event.Stop.After(now)) || eventKey(event) == eventKey(list[i].event) {
+				apply = true
+				break
+			}
+		}
+		if apply {
 			list[i].forced = id
 			list[i] = list[i].withForcedAlias()
 		}

@@ -174,6 +174,37 @@ func TestRotatingSlotHonorsExistingAssignments(t *testing.T) {
 	}
 }
 
+func TestSavedSlotMergeOverridesEventKeys(t *testing.T) {
+	now := time.Date(2026, 6, 2, 14, 0, 0, 0, time.UTC)
+	next := now.Add(time.Hour)
+	for _, name := range []string{
+		"Fictional Awards (2026-06-02 13:55 UTC)",
+		"Fictional Awards Live (2026-06-02 14:00 UTC)",
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newState()
+			s.NextChannel = 43
+			s.Forced["a1"], s.Forced["b1"] = 42, 42
+			s.Providers["a"] = &Provider{ID: "a", Enabled: true, Streams: []Source{
+				{ID: "a1", Provider: "a", Group: "UK | PPV", Name: "PPV 12", TVG: "slot12"},
+			}, Guide: map[string][]Programme{"slot12": {
+				{Title: "Fictional Awards", Start: now, Stop: next},
+				{Title: "Fictional Conference", Start: next, Stop: next.Add(time.Hour)},
+			}}}
+			s.Providers["b"] = &Provider{ID: "b", Enabled: true, Streams: []Source{
+				{ID: "b1", Provider: "b", Group: "UK | PPV", Name: name},
+			}}
+			rebuild(s, now)
+			l := newLineup(s, nil, now)
+			got := l.channels()
+			merged := findChannel(s, 42)
+			if len(got) != 2 || merged == nil || len(merged.Sources) != 2 || !l.playable(*merged) {
+				t.Fatalf("expected one manually merged live event and its upcoming successor, got %+v", got)
+			}
+		})
+	}
+}
+
 func TestPPVLabelDoesNotPreventMatchingItsGuide(t *testing.T) {
 	start := time.Date(2026, 6, 2, 14, 0, 0, 0, time.UTC)
 	stop := start.Add(5 * time.Hour)
