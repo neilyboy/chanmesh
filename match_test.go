@@ -124,6 +124,45 @@ func TestEventTitlePrefixKeepsDistinctEventsSeparate(t *testing.T) {
 	}
 }
 
+func TestRotatingSlotHonorsExistingAssignments(t *testing.T) {
+	now := time.Date(2026, 6, 2, 14, 0, 0, 0, time.UTC)
+	next := now.Add(time.Hour)
+	for _, tc := range []struct {
+		name         string
+		slotID       int
+		liveChannels int
+	}{{"merge", 42, 1}, {"split", 43, 2}} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newState()
+			s.NextChannel = 44
+			s.Forced["a1"], s.Forced["b1"] = tc.slotID, 42
+			s.Providers["a"] = &Provider{ID: "a", Enabled: true, Streams: []Source{
+				{ID: "a1", Provider: "a", Group: "UK | PPV", Name: "PPV 12", TVG: "slot12"},
+			}, Guide: map[string][]Programme{"slot12": {
+				{Title: "Fictional Awards", Start: now, Stop: next},
+				{Title: "Fictional Conference", Start: next, Stop: next.Add(time.Hour)},
+			}}}
+			s.Providers["b"] = &Provider{ID: "b", Enabled: true, Streams: []Source{
+				{ID: "b1", Provider: "b", Group: "UK | PPV", Name: "Fictional Awards (2026-06-02 14:00 UTC)"},
+			}}
+			rebuild(s, now)
+			l := newLineup(s, nil, now)
+			live := 0
+			for _, ch := range l.channels() {
+				if l.playable(ch) {
+					live++
+				} else if ch.Name != "Fictional Conference" || ch.ID == tc.slotID {
+					t.Fatalf("future listing was merged into the active one: %+v", ch)
+				}
+			}
+			ch := findChannel(s, tc.slotID)
+			if live != tc.liveChannels || ch == nil || ch.Sources[0].Provider != "a" {
+				t.Fatalf("saved assignment not applied: %d playable channels, assigned channel %+v", live, ch)
+			}
+		})
+	}
+}
+
 func TestPPVLabelDoesNotPreventMatchingItsGuide(t *testing.T) {
 	start := time.Date(2026, 6, 2, 14, 0, 0, 0, time.UTC)
 	stop := start.Add(5 * time.Hour)

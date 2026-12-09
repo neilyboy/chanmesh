@@ -365,8 +365,16 @@ func rebuild(s *State, now time.Time) {
 					c.variant = "adult:"
 				}
 				if len(schedule) > 0 {
+					assigned := -1
+					if c.forced != 0 {
+						for i, entry := range schedule {
+							if entry.Stop.After(now) && (assigned == -1 || entry.Start.Before(schedule[assigned].Start)) {
+								assigned = i
+							}
+						}
+					}
 					seen := map[string]bool{}
-					for _, entry := range schedule {
+					for i, entry := range schedule {
 						if !entry.Stop.After(now) {
 							continue
 						}
@@ -380,6 +388,9 @@ func rebuild(s *State, now time.Time) {
 						hash := sha256.Sum256([]byte(key))
 						eventCandidate.source.ID = fmt.Sprintf("%s:event:%x", source.ID, hash[:12])
 						eventCandidate.forced = s.Forced[eventCandidate.source.ID]
+						if i == assigned && eventCandidate.forced == 0 {
+							eventCandidate.forced = c.forced
+						}
 						eventCandidate.aliases = []string{key}
 						list = append(list, eventCandidate.withForcedAlias())
 					}
