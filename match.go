@@ -206,6 +206,7 @@ func scheduledEvent(source Source, guide []Programme, now time.Time) (Programme,
 	var schedule []Programme
 	var idleUntil time.Time
 	var matching []Programme
+	cutoff := false
 	for _, p := range guide {
 		if !named.Start.IsZero() && p.Stop.After(p.Start) && emptyEvent.MatchString(p.Title) {
 			if !p.Start.After(named.Start) && p.Stop.After(named.Start) {
@@ -214,6 +215,7 @@ func scheduledEvent(source Source, guide []Programme, now time.Time) (Programme,
 				}
 			} else if p.Start.After(named.Start) && p.Start.Before(named.Stop) {
 				named.Stop = p.Start
+				cutoff = true
 			}
 			continue
 		}
@@ -244,7 +246,7 @@ func scheduledEvent(source Source, guide []Programme, now time.Time) (Programme,
 		}
 		return Programme{}, schedule, false
 	}
-	return named, schedule, false
+	return named, schedule, cutoff
 }
 
 func idleEventNow(guide []Programme, now time.Time) bool {

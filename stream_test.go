@@ -136,6 +136,34 @@ func TestMergedEventReservationSkipsExpiredSlot(t *testing.T) {
 	t.Fatal("merged event not found")
 }
 
+func TestMergedEventReservationHonorsExplicitOffAirCutoff(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Minute)
+	start, end := now.Add(-time.Hour), now.Add(time.Hour)
+	s := newState()
+	s.Providers["a"] = &Provider{ID: "a", Enabled: true, Priority: 10, Streams: []Source{
+		{ID: "a1", Provider: "a", Name: "Fictional Awards (" + start.Format("2006-01-02 15:04 UTC") + ")", Group: "UK | PPV", TVG: "dated", URL: "http://provider.test/a"},
+	}, Guide: map[string][]Programme{"dated": {{Title: "Off Air", Start: now, Stop: end}}}}
+	s.Providers["b"] = &Provider{ID: "b", Enabled: true, Streams: []Source{
+		{ID: "b1", Provider: "b", Name: "PPV 13", Group: "UK | PPV", TVG: "slot", URL: "http://provider.test/b"},
+	}, Guide: map[string][]Programme{"slot": {{Title: "Fictional Awards", Start: start, Stop: end}}}}
+	rebuild(s, start)
+	for _, ch := range s.Channels {
+		if ch.Event == nil || len(ch.Sources) != 2 {
+			continue
+		}
+		if !ch.Event.Stop.Equal(end) {
+			t.Fatalf("merged listings should end with the backup: %+v", ch.Event)
+		}
+		engine := newStreamEngine(context.Background(), func() *State { return s })
+		source, ok := engine.reserve(ch, nil)
+		if !ok || source.Provider != "b" {
+			t.Fatalf("reservation should skip explicitly off-air preferred source: %+v", source)
+		}
+		return
+	}
+	t.Fatal("expected both sources to merge")
+}
+
 func TestMergedEventReservationAllowsUndatedBackup(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Minute)
 	start := now.Add(-time.Hour)
