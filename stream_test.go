@@ -20,6 +20,42 @@ func generatedTS(t *testing.T) []byte {
 	return generatedTSAt(t, "0")
 }
 
+func TestBroadcastJoinReplaysRecentBurstHistory(t *testing.T) {
+	b := &broadcast{ctx: context.Background(), wake: make(chan struct{})}
+	now := time.Now()
+	for i, ago := range []time.Duration{14, 10, 6, 2} {
+		b.publishAt([]byte{byte(i)}, "fixture", now.Add(-ago*time.Second))
+	}
+	seq := b.startAt()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, want := range []byte{1, 2, 3} {
+		got, next, err := b.packet(ctx, seq)
+		if err != nil || !bytes.Equal(got, []byte{want}) {
+			t.Fatalf("recent data must be available without waiting for the next burst: got %v, want %d, err %v", got, want, err)
+		}
+		seq = next
+	}
+	if _, _, err := b.packet(ctx, seq); err != context.Canceled {
+		t.Fatalf("expected to reach the live edge, got %v", err)
+	}
+}
+
+func TestBroadcastHistoryBoundedByBytesAndChunks(t *testing.T) {
+	for _, chunkSize := range []int{tsPacket, 128 * tsPacket} {
+		b := &broadcast{ctx: context.Background(), wake: make(chan struct{})}
+		now := time.Now()
+		chunk := make([]byte, chunkSize)
+		limit := min(ringSlots, ringMaxBytes/chunkSize)
+		for range limit + 1 {
+			b.publishAt(chunk, "fixture", now)
+		}
+		if got := b.startAt(); got != 1 || b.ringBytes != limit*chunkSize {
+			t.Fatalf("chunk size %d: expected one eviction and %d bytes, got start %d and %d bytes", chunkSize, limit*chunkSize, got, b.ringBytes)
+		}
+	}
+}
+
 func generatedTSAt(t *testing.T, offset string) []byte {
 	t.Helper()
 	binary, err := exec.LookPath("ffmpeg")

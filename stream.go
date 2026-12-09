@@ -18,9 +18,11 @@ import (
 )
 
 const (
-	tsPacket   = 188
-	ringSlots  = 128
-	probeBytes = 1 << 20
+	tsPacket     = 188
+	ringSlots    = 4096
+	ringMaxBytes = 24 << 20
+	ringHistory  = 12 * time.Second
+	probeBytes   = 1 << 20
 )
 
 var (
@@ -66,7 +68,9 @@ type broadcast struct {
 	viewers     int
 	devices     map[string]int
 	mu          sync.Mutex
-	ring        [ringSlots][]byte
+	ring        [ringSlots]streamChunk
+	ringStart   uint64
+	ringBytes   int
 	seq         uint64
 	wake        chan struct{}
 	err         error
@@ -74,6 +78,11 @@ type broadcast struct {
 	pin         string
 	sourceSince time.Time
 	lastTS      time.Time
+}
+
+type streamChunk struct {
+	data []byte
+	at   time.Time
 }
 
 func newStreamEngine(ctx context.Context, state func() *State) *StreamEngine {
@@ -195,22 +204,22 @@ func (e *StreamEngine) attachSource(ctx context.Context, ch Channel, device, pin
 func (b *broadcast) startAt() uint64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.seq > 16 {
-		return b.seq - 16
-	}
-	return 0
+	b.trimHistory(time.Now(), 0)
+	return b.ringStart
 }
 
 func (b *broadcast) packet(ctx context.Context, seq uint64) ([]byte, uint64, error) {
 	for {
 		b.mu.Lock()
 		if b.seq > seq {
-			if b.seq-seq > ringSlots {
-				seq = b.seq - 16
+			if seq < b.ringStart {
+				seq = max(b.ringStart, b.seq-min(b.seq, 16))
 			}
-			data := b.ring[seq%ringSlots]
-			b.mu.Unlock()
-			return data, seq + 1, nil
+			if seq < b.seq {
+				data := b.ring[seq%ringSlots].data
+				b.mu.Unlock()
+				return data, seq + 1, nil
+			}
 		}
 		wake, err := b.wake, b.err
 		b.mu.Unlock()
@@ -226,6 +235,23 @@ func (b *broadcast) packet(ctx context.Context, seq uint64) ([]byte, uint64, err
 }
 
 func (b *broadcast) publish(data []byte, source string) {
+	b.publishAt(data, source, time.Now())
+}
+
+func (b *broadcast) trimHistory(now time.Time, incoming int) {
+	for b.ringStart < b.seq {
+		oldest := &b.ring[b.ringStart%ringSlots]
+		if now.Sub(oldest.at) <= ringHistory && b.ringBytes+incoming <= ringMaxBytes &&
+			(incoming == 0 || b.seq-b.ringStart < ringSlots) {
+			break
+		}
+		b.ringBytes -= len(oldest.data)
+		*oldest = streamChunk{}
+		b.ringStart++
+	}
+}
+
+func (b *broadcast) publishAt(data []byte, source string, now time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.ctx.Err() != nil {
@@ -233,10 +259,12 @@ func (b *broadcast) publish(data []byte, source string) {
 	}
 	b.source = source
 	if b.sourceSince.IsZero() {
-		b.sourceSince = time.Now()
+		b.sourceSince = now
 	}
-	b.lastTS = time.Now()
-	b.ring[b.seq%ringSlots] = bytes.Clone(data)
+	b.lastTS = now
+	b.trimHistory(now, len(data))
+	b.ring[b.seq%ringSlots] = streamChunk{bytes.Clone(data), now}
+	b.ringBytes += len(data)
 	b.seq++
 	close(b.wake)
 	b.wake = make(chan struct{})
