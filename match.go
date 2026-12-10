@@ -176,7 +176,8 @@ func kickoffLocation(clock []string, fallback *time.Location) *time.Location {
 		if err != nil {
 			return nil
 		}
-		return at.Location()
+		_, offset := at.Zone()
+		return time.FixedZone(zone, offset)
 	}
 }
 

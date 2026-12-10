@@ -58,7 +58,7 @@ func TestUntimedSimulcastChecksXMLTVKickoff(t *testing.T) {
 	for _, tc := range []struct {
 		clock string
 		want  int
-	}{{"6 PM ET", 1}, {"8 PM ET", 2}, {"22:00 UTC", 1}} {
+	}{{"6 PM ET", 1}, {"8 PM ET", 2}, {"22:00 UTC", 1}, {"22:00 GMT", 1}, {"22:00 +0000", 1}, {"23:00 BST", 1}} {
 		t.Run(tc.clock, func(t *testing.T) {
 			s.Providers["b"] = &Provider{ID: "b", Enabled: true, Streams: []Source{
 				{ID: "b1", Provider: "b", Group: "US Events", Name: "Owls vs Hawks @ " + tc.clock},
