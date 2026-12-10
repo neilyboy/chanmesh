@@ -49,6 +49,7 @@ type Provider struct {
 
 type Source struct {
 	ID, Provider, Name, Group, TVG, URL, Logo, Language string
+	ArchiveDays                                         int `json:",omitempty"`
 }
 
 type Programme struct {

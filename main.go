@@ -96,6 +96,7 @@ func (a *App) handler() http.Handler {
 	m.HandleFunc("GET /adaptive-quality/{id}", a.adaptiveQuality)
 	m.HandleFunc("GET /img/{id}", a.vodImage)
 	m.Handle("GET /live/{user}/{pass}/{stream}", http.HandlerFunc(a.live))
+	m.HandleFunc("GET /timeshift/{user}/{pass}/{duration}/{start}/{stream}", a.timeshift)
 	m.HandleFunc("GET /movie/{user}/{pass}/{stream}", a.vodPlayback)
 	m.HandleFunc("GET /series/{user}/{pass}/{stream}", a.vodPlayback)
 	m.Handle("GET /stream/{stream}", http.HandlerFunc(a.live))

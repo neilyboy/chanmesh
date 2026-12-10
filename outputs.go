@@ -92,9 +92,13 @@ func (g *GuideCache) guideFor(l lineup, profile []string) guidePayload {
 	}
 	from, to := bucket.Add(-2*time.Hour), bucket.Add(time.Duration(s.Settings.GuideDays)*24*time.Hour)
 	for _, c := range channels {
+		history := from
+		if archiveDays(s, c) > 0 {
+			history = bucket.Add(-14 * time.Hour)
+		}
 		seen := map[time.Time]bool{}
 		for _, p := range l.programmes(c) {
-			if c.Event == nil && (!p.Stop.After(from) || !p.Start.Before(to)) || seen[p.Start] {
+			if c.Event == nil && (!p.Stop.After(history) || !p.Start.Before(to)) || seen[p.Start] {
 				continue
 			}
 			seen[p.Start] = true
@@ -445,6 +449,10 @@ func playlistPayload(l lineup, base, name, pass, extension string) []byte {
 			if c.IdleSlot != nil {
 				idle = " chanmesh-idle=\"1\""
 			}
+			if days := archiveDays(l.state, c); days > 0 {
+				idle += fmt.Sprintf(" catchup=\"default\" catchup-days=\"%d\" catchup-source=\"%s/timeshift/%s/%s/{duration:60}/{utc:yyyy-MM-dd:HH-mm}/%d.ts\"",
+					days, tag(base), url.PathEscape(name), url.PathEscape(pass), c.ID)
+			}
 			fmt.Fprintf(&out, "#EXTINF:-1 tvg-id=\"%s\" tvg-chno=\"%d\" tvg-name=\"%s\" tvg-logo=\"%s/logo/%d?%s\" group-title=\"%s\"%s,%s\n%s/live/%s/%s/%d%s\n",
 				tvgID(c.ID), c.ID, tag(c.Name), tag(base), c.ID, q, tag(categoryName(cat)), idle, tag(c.Name), base, url.PathEscape(name), url.PathEscape(pass), c.ID, extension)
 		}
@@ -566,7 +574,12 @@ func (a *App) xtream(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			for _, c := range groups[cat.Key] {
-				result = append(result, map[string]any{"num": c.ID, "stream_id": c.ID, "name": c.Name, "stream_type": "live", "category_id": strconv.Itoa(cat.Number), "category_ids": []int{cat.Number}, "epg_channel_id": tvgID(c.ID), "stream_icon": fmt.Sprintf("%s/logo/%d?%s", base, c.ID, query), "tv_archive": 0, "direct_source": "", "added": "0"})
+				days := archiveDays(s, c)
+				archive := 0
+				if days > 0 {
+					archive = 1
+				}
+				result = append(result, map[string]any{"num": c.ID, "stream_id": c.ID, "name": c.Name, "stream_type": "live", "category_id": strconv.Itoa(cat.Number), "category_ids": []int{cat.Number}, "epg_channel_id": tvgID(c.ID), "stream_icon": fmt.Sprintf("%s/logo/%d?%s", base, c.ID, query), "tv_archive": archive, "tv_archive_duration": days, "direct_source": "", "added": "0"})
 			}
 		}
 	case "get_short_epg", "get_simple_data_table":

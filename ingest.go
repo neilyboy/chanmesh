@@ -223,11 +223,13 @@ func (f *Fetcher) xtream(ctx context.Context, p *Provider) ([]Source, error) {
 		names[c.ID] = c.Name
 	}
 	var streams []struct {
-		ID       xtText `json:"stream_id"`
-		Name     string `json:"name"`
-		Category xtText `json:"category_id"`
-		TVG      string `json:"epg_channel_id"`
-		Logo     string `json:"stream_icon"`
+		ID              xtText `json:"stream_id"`
+		Name            string `json:"name"`
+		Category        xtText `json:"category_id"`
+		TVG             string `json:"epg_channel_id"`
+		Logo            string `json:"stream_icon"`
+		Archive         xtText `json:"tv_archive"`
+		ArchiveDuration xtText `json:"tv_archive_duration"`
 	}
 	if err := read("get_live_streams", &streams); err != nil {
 		return nil, err
@@ -241,7 +243,11 @@ func (f *Fetcher) xtream(ctx context.Context, p *Provider) ([]Source, error) {
 		u.Path = strings.TrimRight(u.Path, "/") + "/live/" + p.Username + "/" + p.Password + "/" + string(s.ID) + ".ts"
 		base, _ := url.Parse(p.URL)
 		u.RawPath = strings.TrimRight(base.EscapedPath(), "/") + "/live/" + url.PathEscape(p.Username) + "/" + url.PathEscape(p.Password) + "/" + string(s.ID) + ".ts"
-		out = append(out, Source{ID: p.ID + ":" + string(s.ID), Provider: p.ID, Name: s.Name, Group: names[s.Category], TVG: s.TVG, URL: u.String(), Logo: s.Logo})
+		archiveDays := 0
+		if s.Archive == "1" || s.Archive == "true" {
+			archiveDays = int(max(0, min(s.ArchiveDuration.number(), 366)))
+		}
+		out = append(out, Source{ID: p.ID + ":" + string(s.ID), Provider: p.ID, Name: s.Name, Group: names[s.Category], TVG: s.TVG, URL: u.String(), Logo: s.Logo, ArchiveDays: archiveDays})
 	}
 	return out, nil
 }
