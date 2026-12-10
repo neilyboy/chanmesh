@@ -83,7 +83,12 @@ func (a *App) timeshift(w http.ResponseWriter, r *http.Request) {
 		if p == nil || now.Sub(start) > time.Duration(source.ArchiveDays)*24*time.Hour || r.Context().Err() != nil {
 			continue
 		}
-		upstreamID := strings.TrimPrefix(source.ID, p.ID+":")
+		upstreamID, ok := strings.CutPrefix(source.ID, p.ID+":")
+		if !ok {
+			continue
+		}
+		upstreamID, _, _ = strings.Cut(upstreamID, ":event:")
+		upstreamID = strings.TrimSuffix(upstreamID, ":idle")
 		if number, err := strconv.ParseInt(upstreamID, 10, 64); err != nil || number <= 0 {
 			continue
 		}

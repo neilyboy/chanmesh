@@ -88,3 +88,29 @@ func TestXtreamArchiveExportAndPlayback(t *testing.T) {
 		t.Fatalf("archive requires credentials: %d", w.Code)
 	}
 }
+
+func TestXtreamVirtualSourcesArchivePlayback(t *testing.T) {
+	start := time.Now().UTC().Add(-3 * time.Hour).Truncate(time.Minute)
+	upstreamPath := "/timeshift/primary/fixture/30/" + start.Format(archiveTimeFormat) + "/17.ts"
+	for _, suffix := range []string{":event:abc123", ":idle"} {
+		t.Run(suffix, func(t *testing.T) {
+			app, state, _ := vodPlaybackFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != upstreamPath {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "video/mp2t")
+				fmt.Fprint(w, "archived programme")
+			})
+			state.Categories["sports"] = &Category{Key: "sports", Name: "Sports", Number: 8}
+			state.Channels = []Channel{{ID: 28, Categories: []string{"sports"},
+				Sources: []Source{{ID: "p:17" + suffix, Provider: "p", ArchiveDays: 2}}}}
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest("GET", "/timeshift/tv/device-fixture/30/"+start.Format(archiveTimeFormat)+"/28.ts", nil)
+			app.handler().ServeHTTP(w, r)
+			if w.Code != 200 || w.Body.String() != "archived programme" {
+				t.Fatalf("archive playback through %s: %d %s", suffix, w.Code, w.Body.String())
+			}
+		})
+	}
+}
