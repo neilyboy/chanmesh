@@ -298,13 +298,13 @@ func mergeArchiveGuide(s *State, members []candidate, selected int, guide []Prog
 		if a.dropped {
 			continue
 		}
-		for j := i + 1; j < len(merged) && merged[j].Start.Sub(a.Start) <= 5*time.Minute; j++ {
+		for j := i + 1; j < len(merged) && merged[j].Start.Sub(a.Start) <= archiveListingTolerance; j++ {
 			b := &merged[j]
 			if b.dropped {
 				continue
 			}
 			if (a.archive || b.archive) && a.source != b.source && !a.Stop.After(now) && !b.Stop.After(now) &&
-				b.Start.Before(a.Stop) && normal(fold(a.Title)) == normal(fold(b.Title)) {
+				sameArchiveListing(a.Programme, b.Programme) {
 				if !a.archive && b.archive || a.archive == b.archive && b.source == selected {
 					a.dropped = true
 					break

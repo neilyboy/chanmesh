@@ -145,6 +145,21 @@ func TestMergedArchivePlaybackUsesGuideSource(t *testing.T) {
 }
 
 func TestMergedArchiveGuideDeduplicatesShiftedListings(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		primaryArchiveDays int
+	}{
+		{"only backup has archive", 0},
+		{"primary recording unavailable", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testShiftedArchiveGuide(t, tc.primaryArchiveDays)
+		})
+	}
+}
+
+func testShiftedArchiveGuide(t *testing.T, primaryArchiveDays int) {
+	t.Helper()
 	start := time.Now().UTC().Truncate(time.Minute).Add(-25 * time.Hour)
 	repeat := start.Add(2 * time.Hour)
 	app, state, _ := vodPlaybackFixture(t, func(w http.ResponseWriter, r *http.Request) {
@@ -156,7 +171,7 @@ func TestMergedArchiveGuideDeduplicatesShiftedListings(t *testing.T) {
 		fmt.Fprint(w, "recording")
 	})
 	primary := state.Providers["p"]
-	primary.Streams = []Source{{ID: "p:17", Provider: "p", Group: "US News", Name: "US: Archive News", TVG: "primary"}}
+	primary.Streams = []Source{{ID: "p:17", Provider: "p", Group: "US News", Name: "US: Archive News", TVG: "primary", ArchiveDays: primaryArchiveDays}}
 	primary.Guide = map[string][]Programme{"primary": {
 		{Start: start, Stop: start.Add(30 * time.Minute), Title: "Example Show"},
 		{Start: time.Now(), Stop: time.Now().Add(time.Hour), Title: "Current"},
@@ -170,7 +185,11 @@ func TestMergedArchiveGuideDeduplicatesShiftedListings(t *testing.T) {
 	state.Forced["p:17"], state.Forced["backup:18"] = 42, 42
 	rebuild(state, time.Now())
 	ch := findChannel(state, 42)
-	if ch == nil || len(ch.Guide) != 3 || !ch.Guide[0].Start.Equal(start.Add(2*time.Minute)) || !ch.Guide[1].Start.Equal(repeat) {
+	listingStart := start
+	if primaryArchiveDays == 0 {
+		listingStart = start.Add(2 * time.Minute)
+	}
+	if ch == nil || len(ch.Guide) != 3 || !ch.Guide[0].Start.Equal(listingStart) || !ch.Guide[1].Start.Equal(repeat) {
 		t.Fatalf("want one playable archive listing, the later repeat and current show: %+v", ch)
 	}
 	w := httptest.NewRecorder()

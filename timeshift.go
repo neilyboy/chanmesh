@@ -11,6 +11,7 @@ import (
 )
 
 const archiveTimeFormat = "2006-01-02:15-04"
+const archiveListingTolerance = 5 * time.Minute
 
 func archiveProvider(s *State, source Source) *Provider {
 	p := s.Providers[source.Provider]
@@ -38,9 +39,29 @@ func archiveProgrammeAt(guide []Programme, start time.Time) *Programme {
 	return nil
 }
 
+func sameArchiveListing(a, b Programme) bool {
+	delta := a.Start.Sub(b.Start).Abs()
+	return delta <= archiveListingTolerance && a.Start.Before(b.Stop) && b.Start.Before(a.Stop) &&
+		normal(fold(a.Title)) == normal(fold(b.Title))
+}
+
+func closestArchiveListing(listing Programme, guide []Programme) *Programme {
+	earliest := listing.Start.Add(-archiveListingTolerance)
+	i := sort.Search(len(guide), func(i int) bool { return !guide[i].Start.Before(earliest) })
+	var best *Programme
+	for ; i < len(guide) && guide[i].Start.Sub(listing.Start) <= archiveListingTolerance; i++ {
+		show := &guide[i]
+		if sameArchiveListing(listing, *show) && (best == nil || show.Start.Sub(listing.Start).Abs() < best.Start.Sub(listing.Start).Abs()) {
+			best = show
+		}
+	}
+	return best
+}
+
 type archiveTune struct {
 	source   Source
 	provider *Provider
+	start    time.Time
 }
 
 func archiveTunes(s *State, ch *Channel, start, now time.Time) []archiveTune {
@@ -48,26 +69,38 @@ func archiveTunes(s *State, ch *Channel, start, now time.Time) []archiveTune {
 	if len(ch.Sources) > 1 && ch.Event == nil && ch.IdleSlot == nil && ch.UntimedMatchup == "" {
 		listing = archiveProgrammeAt(ch.Guide, start)
 	}
-	var matches, noGuide []archiveTune
+	var matches, shifted, noGuide []archiveTune
 	for _, source := range ch.Sources {
 		p := archiveProvider(s, source)
-		if p == nil || now.Sub(start) > time.Duration(source.ArchiveDays)*24*time.Hour {
+		if p == nil {
 			continue
 		}
-		tune := archiveTune{source, p}
+		tune := archiveTune{source, p, start}
+		earliest := now.Add(-time.Duration(source.ArchiveDays) * 24 * time.Hour)
 		if listing != nil {
 			guide := p.Guide[strings.ToLower(strings.TrimSpace(source.TVG))]
 			if len(guide) == 0 {
-				noGuide = append(noGuide, tune)
+				if !start.Before(earliest) {
+					noGuide = append(noGuide, tune)
+				}
 				continue
 			}
-			show := archiveProgrammeAt(guide, start)
-			if show == nil || normal(fold(show.Title)) != normal(fold(listing.Title)) {
+			show := closestArchiveListing(*listing, guide)
+			if show == nil {
 				continue
 			}
+			tune.start = show.Start.Truncate(time.Minute)
 		}
-		matches = append(matches, tune)
+		if tune.start.Before(earliest) || !tune.start.Before(now) {
+			continue
+		}
+		if tune.start.Equal(start) {
+			matches = append(matches, tune)
+		} else {
+			shifted = append(shifted, tune)
+		}
 	}
+	matches = append(matches, shifted...)
 	return append(matches, noGuide...)
 }
 
@@ -138,7 +171,7 @@ func (a *App) timeshift(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			continue
 		}
-		u.RawPath = strings.TrimRight(u.EscapedPath(), "/") + "/timeshift/" + url.PathEscape(p.Username) + "/" + url.PathEscape(p.Password) + "/" + strconv.Itoa(minutes) + "/" + start.Format(archiveTimeFormat) + "/" + upstreamID + ".ts"
+		u.RawPath = strings.TrimRight(u.EscapedPath(), "/") + "/timeshift/" + url.PathEscape(p.Username) + "/" + url.PathEscape(p.Password) + "/" + strconv.Itoa(minutes) + "/" + tune.start.Format(archiveTimeFormat) + "/" + upstreamID + ".ts"
 		u.Path, err = url.PathUnescape(u.RawPath)
 		if err != nil {
 			continue
