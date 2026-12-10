@@ -8,7 +8,7 @@ import (
 	"unicode"
 )
 
-const catalogVersion = 2
+const catalogVersion = 16
 
 var nonEnglishCountry = regexp.MustCompile(`(?i)\b(france|spain|portugal|japan|china|korea|philippines|chile|ecuador|venezuela|uruguay|bolivia|paraguay|costa rica|guatemala|honduras|nicaragua|el salvador|dominican republic|puerto rico|panama|switzerland|austria|belgium|iceland|lithuania|latvia|estonia|slovenia|macedonia|bosnia|montenegro|kosovo|moldova|belarus|azerbaijan|kazakhstan|uzbekistan|georgia|gambia|senegal|cameroon|angola|ghana|uganda|tanzania|sudan|syria|lebanon|egypt|saudi arabia|qatar|kuwait|bahrain|oman|united arab emirates|jordan|palestine|yemen|libya|sri lanka|singapore|hong kong|taiwan|myanmar|laos|mongolia|vietnam|finland|iceland|département|schweiz|españa|deutschland|italia|brasil|méxico|francophone)\b`)
 var genericEnglishGroup = regexp.MustCompile(`(?i)\b(sports?|football|baseball|basketball|hockey|cricket|rugby|tennis|motorsports?|racing|boxing|wrestling|golf|soccer|premier league|champions league|college|nfl|ncaaf|ncaa|ncaab|nba|wnba|nhl|mlb|ufc|mls|wwe|epl|efl|ppv|replays?|highlights|nfl redzone|directv|locals?|news|movies|kids|documentaries|documentary|entertainment|christmas|halloween|thanksgiving|shopping|weather|comedy|action|lifestyle|reality|cartoons|animation|adult|wildlife|religious|faith|national|on demand|classics)\b`)
@@ -86,27 +86,54 @@ type LanguageVote struct {
 	Explicit bool
 }
 
+var spanishGuideTitle = regexp.MustCompile(`(?i)\b(?:f[uú]tbol picante|f[uú]tbol (?:en vivo|espa[nñ]ol)|noticias (?:de|del|en)|la liga en vivo|deportes en vivo|en espa[nñ]ol|resumen del partido|la hora de|el show de)\b`)
+
+func spanishProgramme(p Programme) bool {
+	lang, _, _ := strings.Cut(strings.ReplaceAll(strings.ToLower(strings.TrimSpace(p.Language)), "_", "-"), "-")
+	switch lang {
+	case "es", "spa", "spanish", "español":
+		return true
+	}
+	return explicitLanguage(lang) == "" && spanishGuideTitle.MatchString(p.Title)
+}
+
 func sourceLanguage(source Source, guide []Programme, includeSpanish bool) LanguageVote {
-	if spanish.MatchString(source.Name + " " + source.Group) {
+	call := station(source.Name)
+	if spanish.MatchString(source.Name+" "+source.Group) || spanish.MatchString(affiliateNetworks[call]+" "+stations[call].Network) {
 		if includeSpanish && (region(source) == "us" || station(source.Name) != "") {
 			return LanguageVote{"keep", true}
 		}
 		return LanguageVote{"drop", true}
 	}
-	if v := explicitLanguage(source.Language); v != "" {
-		return LanguageVote{v, true}
-	}
-	if nonLatin(source.Name) {
+	explicit := explicitLanguage(source.Language)
+	if explicit == "drop" || explicit == "" && nonLatin(source.Name) {
 		return LanguageVote{"drop", true}
 	}
-	en, other := 0, 0
+	en, other, es, total := 0, 0, 0, 0
 	for _, p := range guide {
+		if p.Title == "" || emptyEvent.MatchString(p.Title) {
+			continue
+		}
+		total++
+		if spanishProgramme(p) {
+			es++
+			continue
+		}
 		switch explicitLanguage(p.Language) {
 		case "keep":
 			en++
 		case "drop":
 			other++
 		}
+	}
+	if es >= 2 && es*3 >= total*2 {
+		return LanguageVote{"drop", true}
+	}
+	if es > 0 && (es*2 >= total || es >= 2 && es*3 >= total) {
+		return LanguageVote{"review", true}
+	}
+	if explicit != "" {
+		return LanguageVote{explicit, true}
 	}
 	if en >= 2*other+1 {
 		return LanguageVote{"keep", true}
@@ -188,6 +215,7 @@ func providerLanguage(p *Provider, rules map[string]string, includeSpanish bool)
 		}
 	}
 	decisions := make(map[string]string, len(p.Streams))
+	guideReviews := map[string]*GroupLanguage{}
 	for _, source := range p.Streams {
 		g := groups[providerGroupID(p.ID, source.Group)]
 		vote := votes[source.ID]
@@ -199,6 +227,16 @@ func providerLanguage(p *Provider, rules map[string]string, includeSpanish bool)
 			if decision == "drop" && includeSpanish && vote.Decision == "keep" && spanish.MatchString(source.Name+" "+source.Group) {
 				decision = "keep"
 			}
+			if decision == "keep" && vote.Decision == "review" {
+				id := "guide-spanish:" + g.ID
+				decision = rules[id]
+				if decision == "" {
+					decision = "review"
+					if guideReviews[id] == nil {
+						guideReviews[id] = &GroupLanguage{ID: id, Label: g.Label + " · Spanish guide", Decision: "review", Reason: "Mixed or limited Spanish programme evidence"}
+					}
+				}
+			}
 		}
 		for _, key := range []string{"source:" + source.ID, "name:" + normal(source.Name)} {
 			if override := rules[key]; override != "" {
@@ -207,6 +245,16 @@ func providerLanguage(p *Provider, rules map[string]string, includeSpanish bool)
 			}
 		}
 		decisions[source.ID] = decision
+		if g.Decision == "keep" && decision == "review" {
+			if review := guideReviews["guide-spanish:"+g.ID]; review != nil {
+				review.Count++
+			}
+		}
+	}
+	for id, g := range guideReviews {
+		if g.Count != 0 {
+			groups[id] = g
+		}
 	}
 	return groups, decisions
 }

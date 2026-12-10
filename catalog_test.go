@@ -1,11 +1,9 @@
 package main
 
 import (
-	"crypto/sha256"
 	"encoding/csv"
 	"fmt"
 	"io"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sort"
@@ -52,7 +50,111 @@ func TestCatalog(t *testing.T) {
 	}
 }
 
-func TestPrivateCatalog(t *testing.T) {
+func TestLocalLineupUsesHomeMarketAndNationalNetworks(t *testing.T) {
+	s := newState()
+	s.Settings.ZIP = "61602"
+	s.Categories["us-local:illinois:nbc"] = &Category{Key: "us-local:illinois:nbc"}
+	p := &Provider{ID: "test", Enabled: true}
+	for i, name := range []string{"NBC WEEK", "WEEK-TV HD", "ABC WHOI", "WABC", "KNBC", "ION KXYZ", "WXTV", "AZ | Peoria | ABC"} {
+		p.Streams = append(p.Streams, Source{ID: fmt.Sprint(i), Provider: p.ID, Name: name, Group: "US Locals"})
+	}
+	s.Providers[p.ID] = p
+	now := time.Now()
+	counts := func() map[string]int {
+		l := newLineup(s, nil, now)
+		out := map[string]int{}
+		for _, ch := range l.channels() {
+			out[l.category(ch).Name]++
+		}
+		return out
+	}
+	rebuild(s, now)
+	if got := counts(); got["Locals"] != 2 || got["National ABC"] != 2 || got["National NBC"] != 1 || got["National Other"] != 1 || len(got) != 4 {
+		t.Fatalf("wrong local lineup: %v", got)
+	}
+	if s.Categories["us-local:illinois:nbc"] != nil {
+		t.Fatal("obsolete state category remains")
+	}
+	p.Streams = append(p.Streams, Source{ID: "city", Provider: p.ID, Name: "US | IL | Bloomington | ABC", Group: "US Locals"})
+	rebuild(s, now)
+	if got := counts(); got["Locals"] != 2 {
+		t.Fatalf("city-only duplicate did not merge with its home-market network: %v", got)
+	}
+	p.Streams = p.Streams[:len(p.Streams)-1]
+	s.Settings.ZIP = ""
+	rebuild(s, now)
+	if got := counts(); s.Categories["locals"] != nil || got["National ABC"] != 3 || got["National NBC"] != 2 || got["National Other"] != 1 || len(got) != 3 {
+		t.Fatalf("wrong lineup without a home market: %v", got)
+	}
+}
+
+func TestLocalNetworkDoesNotMergeSubservice(t *testing.T) {
+	s := newState()
+	s.Settings.Market = "Peoria–Bloomington"
+	s.Providers["p"] = &Provider{ID: "p", Enabled: true, Streams: []Source{
+		{ID: "main", Provider: "p", Name: "PBS WTVP", Group: "US Locals"},
+		{ID: "kids", Provider: "p", Name: "IL | Peoria | PBS Kids", Group: "US Locals"},
+	}}
+	rebuild(s, time.Now())
+	if len(s.Channels) != 2 {
+		t.Fatalf("PBS Kids merged into local PBS: %+v", s.Channels)
+	}
+}
+
+func TestUntimedMatchupsInEvents(t *testing.T) {
+	now := time.Date(2026, 6, 2, 15, 0, 0, 0, time.UTC)
+	s := newState()
+	s.Providers["a"] = &Provider{ID: "a", Enabled: true, Priority: 10, Streams: []Source{
+		{ID: "a1", Provider: "a", Name: "US|NFHS Live 19:30 - Rivér Hawks vs. West High FHD", Group: "US NFHS"},
+		{ID: "a2", Provider: "a", Name: "NFHS 2: No event scheduled", Group: "US Events"},
+		{ID: "a3", Provider: "a", Name: "NFHS 3", Group: "US Events"},
+		{ID: "a4", Provider: "a", Name: "NFHS 4: TBA vs. TBD", Group: "US Events"},
+		{ID: "a5", Provider: "a", Name: "NFHS 5: Eagles vs. Owls 2026-06-02 10:00 UTC", Group: "US Events"},
+		{ID: "a6", Provider: "a", Name: "NFHS 6: Varsity Basketball @ 19:30 ET", Group: "US Events"},
+	}}
+	s.Providers["b"] = &Provider{ID: "b", Enabled: true, Streams: []Source{
+		{ID: "b1", Provider: "b", Name: "PPV 123: West High versus River Hawks", Group: "US PPV"},
+		{ID: "b2", Provider: "b", Name: "PPV 124: West High @ River Hawks | 19:30 ET", Group: "US PPV"},
+	}}
+	rebuild(s, now)
+	l := newLineup(s, nil, now)
+	l.hideIdleSlots = true
+	got := l.channels()
+	if len(got) != 1 {
+		t.Fatalf("expected only the named matchup, got %+v", got)
+	}
+	c := got[0]
+	if c.Name != "NFHS: Rivér Hawks vs West High" || c.Event != nil || len(c.Sources) != 3 || !l.playable(c) || l.category(c).Key != "events" {
+		t.Fatalf("unexpected matchup or missing backup: %+v", c)
+	}
+	if len(newLineup(s, []string{}, now).channels()) != 0 {
+		t.Fatal("matchup bypassed device category selection")
+	}
+	m3u := string(playlistPayload(l, "http://chanmesh.test", "fixture", "fixture-only", ".ts"))
+	if strings.Count(m3u, "#EXTINF:") != 1 || !strings.Contains(m3u, c.Name) || !strings.Contains(m3u, `group-title="PPV / Events"`) {
+		t.Fatalf("unexpected matchup playlist: %s", m3u)
+	}
+	var cache GuideCache
+	for _, date := range []string{"20260602", "20260603"} {
+		raw, _ := cache.get(s, now, nil)
+		next := now.AddDate(0, 0, 1).Format("20060102")
+		want := fmt.Sprintf(`<programme start="%s000000 +0000" stop="%s000000 +0000" channel="%s"><title>Rivér Hawks vs West High</title></programme>`, date, next, tvgID(c.ID))
+		if !strings.Contains(string(raw), want) {
+			t.Fatalf("missing all-day team placeholder: %s", raw)
+		}
+		now = now.AddDate(0, 0, 1)
+	}
+	s.Providers["a"].Streams[0].Name = "NFHS 81: Rivér Hawks vs. West High 2026-06-04 19:30 UTC"
+	s.Providers["b"].Streams = nil
+	rebuild(s, now)
+	l.now = now
+	got = l.channels()
+	if len(got) != 1 || got[0].ID != c.ID || got[0].Event == nil || got[0].UntimedMatchup != "" || got[0].Name != "NFHS: Rivér Hawks vs. West High" {
+		t.Fatalf("provider rename did not replace the placeholder with the scheduled event: %+v", got)
+	}
+}
+
+func loadPrivateCatalog(t *testing.T) (*State, time.Time, int) {
 	dir := os.Getenv("CHANMESH_PRIVATE_SAMPLE")
 	if dir == "" {
 		t.Skip("set CHANMESH_PRIVATE_SAMPLE to enable local evaluation")
@@ -115,9 +217,6 @@ func TestPrivateCatalog(t *testing.T) {
 		sort.SliceStable(g.programmes, func(i, j int) bool { return g.programmes[i].Start.Before(g.programmes[j].Start) })
 	}
 	s := newState()
-	count := map[string]int{}
-	groupCount := map[string]int{}
-	idle, unnamedEvent := 0, 0
 	lines := 0
 	read("streams.csv", func(row []string) {
 		lines++
@@ -136,6 +235,15 @@ func TestPrivateCatalog(t *testing.T) {
 	if lines == 0 || now.IsZero() {
 		t.Fatal("sample is empty or its time format is unsupported")
 	}
+	return s, now, lines
+}
+
+func TestPrivateCatalog(t *testing.T) {
+	s, now, lines := loadPrivateCatalog(t)
+	count := map[string]int{}
+	groupCount := map[string]int{}
+	idle, unnamedEvent := 0, 0
+	untimedCandidates, untimedWithoutTeams := 0, 0
 	rebuild(s, now)
 	for _, p := range s.Providers {
 		groups, decisions := providerLanguage(p, s.Rules, s.Settings.IncludeSpanish)
@@ -149,8 +257,14 @@ func TestPrivateCatalog(t *testing.T) {
 			if decisions[src.ID] == "keep" && isEvent(src) && len(p.Guide[strings.ToLower(strings.TrimSpace(src.TVG))]) == 0 {
 				if emptyEvent.MatchString(src.Name) {
 					idle++
-				} else if numberedEvent.MatchString(src.Name) && scheduledEventKey(src) == "" {
+				} else if numberedEvent.MatchString(src.Name) && namedEvent(src.Name, now).Start.IsZero() {
 					unnamedEvent++
+				}
+				if !alwaysOn(src) && !emptyEvent.MatchString(src.Name) && matchup.MatchString(src.Name) && namedEvent(src.Name, now).Start.IsZero() {
+					untimedCandidates++
+					if _, key := untimedMatchup(src.Name); key == "" {
+						untimedWithoutTeams++
+					}
 				}
 			}
 		}
@@ -180,8 +294,13 @@ func TestPrivateCatalog(t *testing.T) {
 	t.Log(fmt.Sprintf("rows=%d keep=%d drop=%d review=%d canonical=%d cross-provider=%d", lines, count["keep"], count["drop"], count["review"], len(s.Channels), merges))
 	t.Logf("groups keep=%d drop=%d review=%d", groupCount["keep"], groupCount["drop"], groupCount["review"])
 	t.Logf("event inputs: explicit_idle=%d unidentified_numbered_slots=%d", idle, unnamedEvent)
+	t.Logf("untimed matchup inputs: candidates=%d without_two_named_teams=%d", untimedCandidates, untimedWithoutTeams)
 	type bucket struct{ Channels, Singleton, NoGuide int }
 	totals := map[string]bucket{}
+	exported := newLineup(s, nil, now)
+	exportedTotals := map[string]int{}
+	untimedChannels, untimedSources := 0, 0
+	otherGroups := map[string]bool{}
 	for _, c := range s.Channels {
 		primary := primaryCategory(s, c)
 		key := "hidden"
@@ -189,9 +308,10 @@ func TestPrivateCatalog(t *testing.T) {
 			key = primary.Key
 		}
 		switch {
-		case strings.HasPrefix(key, "us-local:") || key == "locals":
+		case localCategory(key):
 			key = "us-local"
 		case strings.HasPrefix(key, "provider:"):
+			otherGroups[key] = true
 			key = "other provider groups"
 		case strings.HasPrefix(key, "sports:"):
 			key = "sports"
@@ -205,7 +325,24 @@ func TestPrivateCatalog(t *testing.T) {
 			v.NoGuide++
 		}
 		totals[key] = v
+		if cat := exported.category(c); cat != nil {
+			if c.UntimedMatchup != "" {
+				untimedChannels++
+				untimedSources += len(c.Sources)
+			}
+			k := cat.Key
+			switch {
+			case localCategory(k):
+				k = "us-local"
+			case strings.HasPrefix(k, "provider:"):
+				k = "other provider groups"
+			case strings.HasPrefix(k, "sports:"):
+				k = "sports"
+			}
+			exportedTotals[k]++
+		}
 	}
+	t.Logf("default untimed matchups: channels=%d sources=%d", untimedChannels, untimedSources)
 	keys := make([]string, 0, len(totals))
 	for key := range totals {
 		keys = append(keys, key)
@@ -214,17 +351,11 @@ func TestPrivateCatalog(t *testing.T) {
 	for _, key := range keys {
 		v := totals[key]
 		t.Logf("category %s: channels=%d singleton=%d no_guide=%d", key, v.Channels, v.Singleton, v.NoGuide)
+		t.Logf("default category %s: channels=%d", key, exportedTotals[key])
 	}
-	s.Devices["fixture"] = sha256.Sum256([]byte("fixture-preview-password"))
-	store := &Store{state: s}
-	app := &App{store: store}
-	req := httptest.NewRequest("GET", "http://chanmesh.test/output/m3u?username=fixture&password=fixture-preview-password", nil)
-	out := httptest.NewRecorder()
-	app.playlist(out, req)
-	if out.Code != 200 {
-		t.Fatal(out.Code)
-	}
+	t.Logf("remaining provider-defined categories=%d", len(otherGroups))
+	out := playlistPayload(exported, "http://chanmesh.test", "fixture", "fixture-preview-password", ".ts")
 	var cache GuideCache
-	raw, gzip := cache.get(s, now)
-	t.Logf("exports: m3u_bytes=%d playlist_rows=%d xmltv_bytes=%d xmltv_gzip_bytes=%d programmes=%d", out.Body.Len(), strings.Count(out.Body.String(), "#EXTINF:"), len(raw), len(gzip), strings.Count(string(raw), "<programme "))
+	raw, gzip := cache.get(s, now, nil)
+	t.Logf("exports: m3u_bytes=%d playlist_rows=%d xmltv_bytes=%d xmltv_gzip_bytes=%d programmes=%d", len(out), strings.Count(string(out), "#EXTINF:"), len(raw), len(gzip), strings.Count(string(raw), "<programme "))
 }

@@ -12,13 +12,18 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"net"
 	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptrace"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -62,21 +67,17 @@ func webURL(raw string) (*url.URL, error) {
 	return u, nil
 }
 
-func (f *Fetcher) get(ctx context.Context, raw string) ([]byte, error) {
-	key := sha256.Sum256([]byte(raw))
-	prev, ok := f.cache[key]
+func (f *Fetcher) requestMetadata(ctx context.Context, raw string, prev cachedMetadata) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 	if err != nil {
 		return nil, errors.New("invalid metadata URL")
 	}
 	req.Header.Set("User-Agent", "ChanMesh/0.1")
-	if ok {
-		if prev.etag != "" {
-			req.Header.Set("If-None-Match", prev.etag)
-		}
-		if prev.modified != "" {
-			req.Header.Set("If-Modified-Since", prev.modified)
-		}
+	if prev.etag != "" {
+		req.Header.Set("If-None-Match", prev.etag)
+	}
+	if prev.modified != "" {
+		req.Header.Set("If-Modified-Since", prev.modified)
 	}
 	resp, err := f.client.Do(req)
 	if err != nil {
@@ -85,6 +86,28 @@ func (f *Fetcher) get(ctx context.Context, raw string) ([]byte, error) {
 		}
 		return nil, errors.New("metadata connection failed or timed out")
 	}
+	return resp, nil
+}
+
+func metadataReader(body io.Reader) (io.Reader, func(), error) {
+	buffered := bufio.NewReader(body)
+	if magic, _ := buffered.Peek(2); bytes.Equal(magic, []byte{0x1f, 0x8b}) {
+		zr, err := gzip.NewReader(buffered)
+		if err != nil {
+			return nil, nil, errors.New("invalid gzip metadata")
+		}
+		return zr, func() { _ = zr.Close() }, nil
+	}
+	return buffered, func() {}, nil
+}
+
+func (f *Fetcher) get(ctx context.Context, raw string) ([]byte, error) {
+	key := sha256.Sum256([]byte(raw))
+	prev, ok := f.cache[key]
+	resp, err := f.requestMetadata(ctx, raw, prev)
+	if err != nil {
+		return nil, err
+	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotModified && ok {
 		return prev.body, nil
@@ -92,16 +115,11 @@ func (f *Fetcher) get(ctx context.Context, raw string) ([]byte, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("metadata HTTP %d", resp.StatusCode)
 	}
-	buffered := bufio.NewReader(resp.Body)
-	var r io.Reader = buffered
-	if magic, _ := buffered.Peek(2); bytes.Equal(magic, []byte{0x1f, 0x8b}) {
-		zr, err := gzip.NewReader(buffered)
-		if err != nil {
-			return nil, errors.New("invalid gzip metadata")
-		}
-		defer zr.Close()
-		r = zr
+	r, closeReader, err := metadataReader(resp.Body)
+	if err != nil {
+		return nil, err
 	}
+	defer closeReader()
 	body, err := io.ReadAll(io.LimitReader(r, maxMetadata+1))
 	if err != nil {
 		return nil, errors.New("metadata read failed")
@@ -178,18 +196,21 @@ func (f *Fetcher) xtream(ctx context.Context, p *Provider) ([]Source, error) {
 			Expiry xtText `json:"exp_date"`
 			Active xtText `json:"active_cons"`
 			Max    xtText `json:"max_connections"`
+			Trial  xtText `json:"is_trial"`
 		} `json:"user_info"`
 	}
 	if err := read("", &account); err != nil {
 		return nil, err
 	}
+	p.Expiry, p.Active, p.AccountMax = account.User.Expiry.number(), max(0, int(account.User.Active.number())), max(0, int(account.User.Max.number()))
+	p.AccountStatus = strings.TrimSpace(account.User.Status)
+	p.AccountTrial = account.User.Trial == "1" || account.User.Trial == "true"
 	if account.User.Auth != "1" {
 		return nil, errors.New("Xtream account rejected")
 	}
-	if account.User.Status != "" && !strings.EqualFold(account.User.Status, "active") {
+	if p.AccountStatus != "" && !strings.EqualFold(p.AccountStatus, "active") {
 		return nil, errors.New("Xtream account is not active")
 	}
-	p.Expiry, p.Active, p.AccountMax = account.User.Expiry.number(), int(account.User.Active.number()), int(account.User.Max.number())
 	var categories []struct {
 		ID   xtText `json:"category_id"`
 		Name string `json:"category_name"`
@@ -202,11 +223,13 @@ func (f *Fetcher) xtream(ctx context.Context, p *Provider) ([]Source, error) {
 		names[c.ID] = c.Name
 	}
 	var streams []struct {
-		ID       xtText `json:"stream_id"`
-		Name     string `json:"name"`
-		Category xtText `json:"category_id"`
-		TVG      string `json:"epg_channel_id"`
-		Logo     string `json:"stream_icon"`
+		ID              xtText `json:"stream_id"`
+		Name            string `json:"name"`
+		Category        xtText `json:"category_id"`
+		TVG             string `json:"epg_channel_id"`
+		Logo            string `json:"stream_icon"`
+		Archive         xtText `json:"tv_archive"`
+		ArchiveDuration xtText `json:"tv_archive_duration"`
 	}
 	if err := read("get_live_streams", &streams); err != nil {
 		return nil, err
@@ -220,9 +243,23 @@ func (f *Fetcher) xtream(ctx context.Context, p *Provider) ([]Source, error) {
 		u.Path = strings.TrimRight(u.Path, "/") + "/live/" + p.Username + "/" + p.Password + "/" + string(s.ID) + ".ts"
 		base, _ := url.Parse(p.URL)
 		u.RawPath = strings.TrimRight(base.EscapedPath(), "/") + "/live/" + url.PathEscape(p.Username) + "/" + url.PathEscape(p.Password) + "/" + string(s.ID) + ".ts"
-		out = append(out, Source{ID: p.ID + ":" + string(s.ID), Provider: p.ID, Name: s.Name, Group: names[s.Category], TVG: s.TVG, URL: u.String(), Logo: s.Logo})
+		archiveDays := 0
+		if s.Archive == "1" || s.Archive == "true" {
+			archiveDays = int(max(0, min(s.ArchiveDuration.number(), 366)))
+		}
+		out = append(out, Source{ID: p.ID + ":" + string(s.ID), Provider: p.ID, Name: s.Name, Group: names[s.Category], TVG: s.TVG, URL: u.String(), Logo: s.Logo, ArchiveDays: archiveDays})
 	}
 	return out, nil
+}
+
+func accountAlert(p *Provider, now time.Time) string {
+	if strings.EqualFold(p.AccountStatus, "expired") || p.Expiry > 0 && p.Expiry <= now.Unix() {
+		return " subscription has expired"
+	}
+	if strings.EqualFold(p.AccountStatus, "disabled") || strings.EqualFold(p.AccountStatus, "banned") {
+		return " subscription is disabled"
+	}
+	return ""
 }
 
 var m3uAttribute = regexp.MustCompile(`([\w-]+)\s*=\s*"([^"]*)"`)
@@ -282,7 +319,7 @@ func parseM3U(raw []byte, p Provider) ([]Source, string, error) {
 		} else if strings.HasPrefix(line, "#EXTGRP:") && pending != nil && pending.Group == "" {
 			pending.Group = strings.TrimSpace(strings.TrimPrefix(line, "#EXTGRP:"))
 		} else if pending != nil && line != "" && !strings.HasPrefix(line, "#") {
-			if _, err := webURL(line); err == nil && pending.Name != "" {
+			if _, err := webURL(line); err == nil && (pending.Name != "" || isEvent(*pending) || eventSlotSource(*pending, serviceForSlot(*pending))) {
 				pending.URL = line
 				key := sha256.Sum256([]byte(line + "\x00" + pending.Group + "\x00" + pending.Name))
 				pending.ID = fmt.Sprintf("%s:%x", p.ID, key[:12])
@@ -297,6 +334,26 @@ func parseM3U(raw []byte, p Provider) ([]Source, string, error) {
 	if b.Err() != nil {
 		return nil, "", errors.New("M3U exceeds line size limit")
 	}
+	byURL := make(map[string]Source, len(p.Streams))
+	for _, old := range p.Streams {
+		if _, duplicate := byURL[old.URL]; duplicate {
+			byURL[old.URL] = Source{}
+		} else {
+			byURL[old.URL] = old
+		}
+	}
+	urlCount := make(map[string]int, len(out))
+	for _, source := range out {
+		urlCount[source.URL]++
+	}
+	for i, source := range out {
+		old := byURL[source.URL]
+		if old.ID != "" && urlCount[source.URL] == 1 &&
+			(isEvent(old) || eventSlotSource(old, serviceForSlot(old))) &&
+			(isEvent(source) || eventSlotSource(source, serviceForSlot(source))) {
+			out[i].ID = old.ID
+		}
+	}
 	return out, epg, nil
 }
 
@@ -310,7 +367,7 @@ func xmlTime(value string) time.Time {
 	return time.Time{}
 }
 
-func parseXMLTV(raw io.Reader, wanted map[string]bool, now time.Time) (map[string][]Programme, error) {
+func parseXMLTV(raw io.Reader, wanted map[string]bool, now time.Time, logos map[string]string, archiveHistory map[string]int) (map[string][]Programme, error) {
 	d := xml.NewDecoder(raw)
 	d.CharsetReader = func(charset string, r io.Reader) (io.Reader, error) {
 		switch strings.ToLower(charset) {
@@ -342,6 +399,27 @@ func parseXMLTV(raw io.Reader, wanted map[string]bool, now time.Time) (map[strin
 			root = true
 			continue
 		}
+		if element.Name.Local == "channel" {
+			var channel struct {
+				ID    string `xml:"id,attr"`
+				Icons []struct {
+					Src string `xml:"src,attr"`
+				} `xml:"icon"`
+			}
+			if d.DecodeElement(&channel, &element) != nil {
+				return nil, errors.New("invalid XMLTV channel")
+			}
+			key := strings.ToLower(strings.TrimSpace(channel.ID))
+			if wanted[key] && logos[key] == "" {
+				for _, icon := range channel.Icons {
+					if src := strings.TrimSpace(icon.Src); src != "" {
+						logos[key] = src
+						break
+					}
+				}
+			}
+			continue
+		}
 		if element.Name.Local != "programme" {
 			continue
 		}
@@ -357,7 +435,11 @@ func parseXMLTV(raw io.Reader, wanted map[string]bool, now time.Time) (map[strin
 				programme.Stop = xmlTime(a.Value)
 			}
 		}
-		if !wanted[key] || programme.Start.IsZero() || programme.Stop.IsZero() || !programme.Stop.After(programme.Start) || !programme.Stop.After(from) || !programme.Start.Before(to) {
+		history := from
+		if days := archiveHistory[key]; days > 0 {
+			history = now.Add(-time.Duration(days) * 24 * time.Hour)
+		}
+		if !wanted[key] || programme.Start.IsZero() || programme.Stop.IsZero() || !programme.Stop.After(programme.Start) || !programme.Stop.After(history) || !programme.Start.Before(to) {
 			if d.Skip() != nil {
 				return nil, errors.New("invalid XMLTV programme")
 			}
@@ -393,20 +475,173 @@ func parseXMLTV(raw io.Reader, wanted map[string]bool, now time.Time) (map[strin
 	return guide, nil
 }
 
-func (f *Fetcher) getGuide(ctx context.Context, raw string, p *Provider, wanted map[string]bool, now time.Time) error {
+type guideRedirectError string
+
+func (e guideRedirectError) Error() string { return string(e) }
+
+func privateGuideAddress(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	return ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() || ip.IsMulticast()
+}
+
+func publicGuideIPs(ctx context.Context, host string, lookup func(context.Context, string, string) ([]netip.Addr, error)) ([]netip.Addr, error) {
+	ips, err := lookup(ctx, "ip", host)
+	if err != nil {
+		return nil, err
+	}
+	for _, ip := range ips {
+		if privateGuideAddress(ip) {
+			return nil, guideRedirectError("guide redirect resolves to a private or local address")
+		}
+	}
+	if len(ips) == 0 {
+		return nil, guideRedirectError("guide redirect has no usable address")
+	}
+	return ips, nil
+}
+
+func dialPublicGuide(ctx context.Context, network, address string, lookup func(context.Context, string, string) ([]netip.Addr, error), dial func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, err
+	}
+	ips, err := publicGuideIPs(ctx, host, lookup)
+	if err != nil {
+		return nil, err
+	}
+	for _, ip := range ips {
+		conn, dialErr := dial(ctx, network, net.JoinHostPort(ip.String(), port))
+		if dialErr == nil {
+			return conn, nil
+		}
+		err = dialErr
+	}
+	return nil, err
+}
+
+func guideRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 4 {
+		return guideRedirectError("guide redirect limit exceeded")
+	}
+	if _, err := webURL(req.URL.String()); err != nil {
+		return guideRedirectError("guide redirect has an invalid destination")
+	}
+	previous := via[len(via)-1].URL
+	if previous.Scheme == "https" && req.URL.Scheme != "https" {
+		return guideRedirectError("guide redirect would downgrade HTTPS")
+	}
+	req.Header.Del("Referer")
+	origin := via[0].URL
+	query := req.URL.Query()
+	first := origin.Query()
+	if strings.EqualFold(req.URL.Hostname(), origin.Hostname()) {
+		added := url.Values{}
+		for _, key := range []string{"username", "password"} {
+			if !query.Has(key) && first.Has(key) {
+				added.Set(key, first.Get(key))
+			}
+		}
+		if len(added) != 0 {
+			if req.URL.RawQuery != "" {
+				req.URL.RawQuery += "&"
+			}
+			req.URL.RawQuery += added.Encode()
+		}
+	} else {
+		req.Header.Del("Authorization")
+		req.Header.Del("Cookie")
+		if first.Has("username") || first.Has("password") {
+			for _, key := range []string{"username", "password"} {
+				for _, value := range query[key] {
+					if first.Has(key) && first.Get(key) == value {
+						return guideRedirectError("guide redirect would send credentials to a different origin")
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+type guideRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f guideRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+type guideProxyKey struct{}
+
+type guideCookies struct {
+	host string
+	jar  *cookiejar.Jar
+}
+
+func (c guideCookies) Cookies(u *url.URL) []*http.Cookie {
+	if !strings.EqualFold(u.Hostname(), c.host) {
+		return nil
+	}
+	return c.jar.Cookies(u)
+}
+
+func (c guideCookies) SetCookies(u *url.URL, cookies []*http.Cookie) {
+	if strings.EqualFold(u.Hostname(), c.host) {
+		c.jar.SetCookies(u, cookies)
+	}
+}
+
+func guideRedirectStep(request *url.URL, response *http.Response) string {
+	switch response.StatusCode {
+	case 301, 302, 303, 307, 308:
+	default:
+		return ""
+	}
+	code := strconv.Itoa(response.StatusCode)
+	location := response.Header.Get("Location")
+	if location == "" {
+		return code + " (no Location)"
+	}
+	target, err := request.Parse(location)
+	if err != nil {
+		return code + " (invalid Location)"
+	}
+	if _, err := webURL(target.String()); err != nil {
+		return code + " (invalid destination)"
+	}
+	destination := target.Scheme + "://" + target.Host
+	if len(destination) > 256 {
+		destination = destination[:256] + "…"
+	}
+	return code + " → " + destination
+}
+
+func (f *Fetcher) getGuide(ctx context.Context, raw string, p *Provider, wanted map[string]bool, now time.Time) (result error) {
+	archiveHistory := map[string]int{}
+	if p.Kind == "xtream" {
+		for _, stream := range p.Streams {
+			if id := strings.ToLower(strings.TrimSpace(stream.TVG)); wanted[id] && stream.ArchiveDays > archiveHistory[id] {
+				archiveHistory[id] = stream.ArchiveDays
+			}
+		}
+	}
 	ids := make([]string, 0, len(wanted))
 	for id := range wanted {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
-	key := sha256.Sum256([]byte(raw + "\x00" + strings.Join(ids, "\x00")))
+	var identity strings.Builder
+	identity.WriteString(raw)
+	for _, id := range ids {
+		identity.WriteByte(0)
+		identity.WriteString(id)
+		identity.WriteByte(0)
+		identity.WriteString(strconv.Itoa(archiveHistory[id]))
+	}
+	key := sha256.Sum256([]byte(identity.String()))
 	prior := f.guides[p.ID]
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 	if err != nil {
 		return errors.New("invalid guide URL")
 	}
 	req.Header.Set("User-Agent", "ChanMesh/0.1")
-	if key == prior.key && p.Guide != nil {
+	if key == prior.key && p.Guide != nil && p.GuideLogos != nil {
 		if prior.etag != "" {
 			req.Header.Set("If-None-Match", prior.etag)
 		}
@@ -414,8 +649,96 @@ func (f *Fetcher) getGuide(ctx context.Context, raw string, p *Provider, wanted 
 			req.Header.Set("If-Modified-Since", prior.modified)
 		}
 	}
-	resp, err := f.client.Do(req)
+	client := *f.client
+	client.CheckRedirect = guideRedirect
+	jar, err := cookiejar.New(nil)
 	if err != nil {
+		return errors.New("could not initialize guide cookies")
+	}
+	client.Jar = guideCookies{host: req.URL.Hostname(), jar: jar}
+	var chain []string
+	defer func() {
+		if result != nil && len(chain) != 0 {
+			result = fmt.Errorf("%w (redirects: %s)", result, strings.Join(chain, " → "))
+		}
+	}()
+	base := http.DefaultTransport.(*http.Transport)
+	if configured, ok := client.Transport.(*http.Transport); ok {
+		base = configured
+	}
+	direct := base.Clone()
+	defer direct.CloseIdleConnections()
+	direct.Proxy = nil
+	dial := direct.DialContext
+	if dial == nil {
+		dial = (&net.Dialer{}).DialContext
+	}
+	proxied := base.Clone()
+	defer proxied.CloseIdleConnections()
+	selectProxy := proxied.Proxy
+	proxied.Proxy = func(r *http.Request) (*url.URL, error) {
+		proxy, _ := r.Context().Value(guideProxyKey{}).(*url.URL)
+		return proxy, nil
+	}
+	lookup := net.DefaultResolver.LookupNetIP
+	var publicOrigin atomic.Bool
+	var initialConnection sync.Once
+	req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) {
+			initialConnection.Do(func() {
+				addr, ok := info.Conn.RemoteAddr().(*net.TCPAddr)
+				publicOrigin.Store(!ok || !privateGuideAddress(addr.AddrPort().Addr()))
+			})
+		},
+	}))
+	direct.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if !publicOrigin.Load() {
+			return dial(ctx, network, address)
+		}
+		return dialPublicGuide(ctx, network, address, lookup, dial)
+	}
+	initialRequest := true
+	client.Transport = guideRoundTripFunc(func(r *http.Request) (response *http.Response, err error) {
+		defer func() {
+			if response != nil {
+				if step := guideRedirectStep(r.URL, response); step != "" {
+					chain = append(chain, step)
+				}
+			}
+		}()
+		first := initialRequest
+		initialRequest = false
+		if selectProxy == nil {
+			return direct.RoundTrip(r)
+		}
+		proxy, err := selectProxy(r)
+		if err != nil {
+			return nil, err
+		}
+		if proxy == nil {
+			return direct.RoundTrip(r)
+		}
+		host := r.URL.Hostname()
+		if first {
+			ips, err := lookup(r.Context(), "ip", host)
+			local := err == nil && len(ips) > 0
+			for _, ip := range ips {
+				local = local && privateGuideAddress(ip)
+			}
+			initialConnection.Do(func() { publicOrigin.Store(!local) })
+		} else if publicOrigin.Load() {
+			if _, err := publicGuideIPs(r.Context(), host, lookup); err != nil {
+				return nil, err
+			}
+		}
+		return proxied.RoundTrip(r.WithContext(context.WithValue(r.Context(), guideProxyKey{}, proxy)))
+	})
+	resp, err := client.Do(req)
+	if err != nil {
+		var blocked guideRedirectError
+		if errors.As(err, &blocked) {
+			return blocked
+		}
 		return errors.New("guide connection failed or timed out")
 	}
 	defer resp.Body.Close()
@@ -436,14 +759,26 @@ func (f *Fetcher) getGuide(ctx context.Context, raw string, p *Provider, wanted 
 		reader = z
 	}
 	limit := &io.LimitedReader{R: reader, N: 512 << 20}
-	guide, err := parseXMLTV(limit, wanted, now)
+	logos := map[string]string{}
+	guide, err := parseXMLTV(limit, wanted, now, logos, archiveHistory)
 	if limit.N == 0 {
 		return errors.New("guide exceeds decompressed size limit")
 	}
 	if err != nil {
 		return err
 	}
-	p.Guide = guide
+	logoBase := req.URL
+	if resp.Request != nil {
+		logoBase = resp.Request.URL
+	}
+	for id, icon := range logos {
+		if u, err := logoBase.Parse(icon); err == nil && validArtworkDestination(u) {
+			logos[id] = u.String()
+		} else {
+			delete(logos, id)
+		}
+	}
+	p.Guide, p.GuideLogos = guide, logos
 	f.guides[p.ID] = guideValidator{key: key, etag: resp.Header.Get("ETag"), modified: resp.Header.Get("Last-Modified")}
 	return nil
 }
@@ -473,7 +808,7 @@ func (f *Fetcher) ingest(ctx context.Context, p *Provider, now time.Time) error 
 	sort.SliceStable(streams, func(i, j int) bool { return streams[i].ID < streams[j].ID })
 	p.Streams = streams
 	if epg == "" {
-		p.Guide = nil
+		p.Guide, p.GuideLogos = nil, nil
 		p.GuideError = ""
 		return nil
 	}
@@ -492,7 +827,7 @@ func (f *Fetcher) ingest(ctx context.Context, p *Provider, now time.Time) error 
 		}
 	}
 	if len(wanted) == 0 {
-		p.Guide = nil
+		p.Guide, p.GuideLogos = nil, nil
 		return nil
 	}
 	err = f.getGuide(ctx, epg, p, wanted, now)
@@ -584,7 +919,7 @@ func (s *Scheduler) refresh(ctx context.Context, id string, manual bool) error {
 		next.LastSuccess = now
 		next.Next = now.Add(time.Duration(max(30, next.RefreshMinutes+rand.IntN(21)-10)) * time.Minute)
 	}
-	return s.store.update(func(state *State) error {
+	if saveErr := s.store.update(func(state *State) error {
 		current := state.Providers[id]
 		if current == nil || !current.Enabled || current.Kind != before.Kind || current.URL != before.URL || current.EPG != before.EPG ||
 			current.Username != before.Username || current.Password != before.Password {
@@ -596,6 +931,9 @@ func (s *Scheduler) refresh(ctx context.Context, id string, manual bool) error {
 		}
 		if before.GuideError != next.GuideError && next.GuideError != "" {
 			state.alert(now, next.Name+" guide: "+next.GuideError)
+		}
+		if alert := accountAlert(&next, now); alert != "" && alert != accountAlert(before, before.LastAttempt) {
+			state.alert(now, next.Name+alert)
 		}
 		if next.Expiry > now.Unix() && next.Expiry < now.Add(7*24*time.Hour).Unix() && (before.Expiry != next.Expiry || before.LastAttempt.Before(time.Unix(next.Expiry, 0).Add(-7*24*time.Hour))) {
 			state.alert(now, next.Name+" expires within seven days")
@@ -609,5 +947,11 @@ func (s *Scheduler) refresh(ctx context.Context, id string, manual bool) error {
 			}
 		}
 		return nil
-	})
+	}); saveErr != nil {
+		return saveErr
+	}
+	if manual {
+		return err
+	}
+	return nil
 }

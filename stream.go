@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net"
 	"net/http"
 	"os/exec"
@@ -17,14 +18,17 @@ import (
 )
 
 const (
-	tsPacket   = 188
-	ringSlots  = 128
-	probeBytes = 1 << 20
+	tsPacket     = 188
+	ringSlots    = 4096
+	ringMaxBytes = 24 << 20
+	ringHistory  = 12 * time.Second
+	probeBytes   = 1 << 20
 )
 
 var (
 	errClosed      = errors.New("stream ended")
 	errUnavailable = errors.New("no available upstream")
+	errSourceBusy  = errors.New("channel already has a shared playback session")
 )
 
 type SourceHealth struct {
@@ -34,6 +38,9 @@ type SourceHealth struct {
 	Bitrate, StartupMS int64
 	Failures, Stalls   int
 	RetryAt            time.Time
+	Watched            time.Duration
+	lastFailure        time.Time
+	failureWeight      float64
 }
 
 type StreamEngine struct {
@@ -41,27 +48,42 @@ type StreamEngine struct {
 	state          func() *State
 	client         *http.Client
 	stall, startup time.Duration
+	outageTimeout  time.Duration
 	probe          string
 	probeSlots     chan struct{}
 	mu             sync.Mutex
 	sessions       map[int]*broadcast
 	inUse          map[string]int
 	devices        map[string]int
+	hlsDevices     map[deviceHLSLease]time.Time
 	health         map[string]SourceHealth
+	vodPins        map[vodPinKey]*vodPin
 }
 
 type broadcast struct {
-	channel Channel
-	ctx     context.Context
-	cancel  context.CancelFunc
-	done    chan struct{}
-	viewers int
-	mu      sync.Mutex
-	ring    [ringSlots][]byte
-	seq     uint64
-	wake    chan struct{}
-	err     error
-	source  string
+	channel     Channel
+	ctx         context.Context
+	cancel      context.CancelFunc
+	done        chan struct{}
+	viewers     int
+	devices     map[string]int
+	mu          sync.Mutex
+	ring        [ringSlots]streamChunk
+	ringStart   uint64
+	replayStart uint64
+	ringBytes   int
+	seq         uint64
+	wake        chan struct{}
+	err         error
+	source      string
+	pin         string
+	sourceSince time.Time
+	lastTS      time.Time
+}
+
+type streamChunk struct {
+	data []byte
+	at   time.Time
 }
 
 func newStreamEngine(ctx context.Context, state func() *State) *StreamEngine {
@@ -78,21 +100,66 @@ func newStreamEngine(ctx context.Context, state func() *State) *StreamEngine {
 		return nil
 	}}
 	probe, _ := exec.LookPath("ffprobe")
-	return &StreamEngine{root: ctx, state: state, client: client, stall: 4 * time.Second, startup: 15 * time.Second, probe: probe, probeSlots: make(chan struct{}, 2),
-		sessions: map[int]*broadcast{}, inUse: map[string]int{}, devices: map[string]int{}, health: map[string]SourceHealth{}}
+	return &StreamEngine{root: ctx, state: state, client: client, stall: 10 * time.Second, startup: 15 * time.Second, outageTimeout: time.Minute, probe: probe, probeSlots: make(chan struct{}, 2),
+		sessions: map[int]*broadcast{}, inUse: map[string]int{}, devices: map[string]int{}, hlsDevices: map[deviceHLSLease]time.Time{}, health: map[string]SourceHealth{}, vodPins: map[vodPinKey]*vodPin{}}
 }
 
 func (e *StreamEngine) attach(ctx context.Context, ch Channel, device string) (*broadcast, func(), error) {
+	return e.attachSource(ctx, ch, device, "")
+}
+
+func (e *StreamEngine) attachSource(ctx context.Context, ch Channel, device, pin string) (*broadcast, func(), error) {
 	for {
+		state := e.state()
 		e.mu.Lock()
+		if device != "" && state.DevicePlayback[device].Quality == "" {
+			for lease := range e.hlsDevices {
+				if lease.device == device && lease.key.channel == ch.ID && qualityHeight(lease.key.profile) > 0 {
+					delete(e.hlsDevices, lease)
+				}
+			}
+		}
+		if device != "" && !e.deviceHasCapacity(device, state.DevicePlayback[device].MaxStreams) {
+			e.mu.Unlock()
+			return nil, nil, errDeviceLimit
+		}
 		b := e.sessions[ch.ID]
+		if b != nil && (b.channel.IdleSlot != nil) != (ch.IdleSlot != nil) {
+			b.cancel()
+		}
 		if b == nil {
 			if e.root.Err() != nil {
 				e.mu.Unlock()
 				return nil, nil, errClosed
 			}
+			var draining *broadcast
+			now := time.Now()
+			for _, running := range e.sessions {
+				event := running.channel.Event
+				if event == nil {
+					continue
+				}
+				current := findChannel(state, running.channel.ID)
+				if current != nil && running.channel.sameEvent(*current) {
+					event = current.Event
+				}
+				if !event.Stop.After(now) {
+					draining = running
+					break
+				}
+			}
+			if draining != nil {
+				draining.cancel()
+				e.mu.Unlock()
+				select {
+				case <-ctx.Done():
+					return nil, nil, ctx.Err()
+				case <-draining.done:
+					continue
+				}
+			}
 			child, cancel := context.WithCancel(e.root)
-			b = &broadcast{channel: ch, ctx: child, cancel: cancel, done: make(chan struct{}), wake: make(chan struct{})}
+			b = &broadcast{channel: ch, ctx: child, cancel: cancel, done: make(chan struct{}), wake: make(chan struct{}), pin: pin}
 			e.sessions[ch.ID] = b
 			go e.run(b)
 		} else if b.ctx.Err() != nil {
@@ -104,9 +171,17 @@ func (e *StreamEngine) attach(ctx context.Context, ch Channel, device string) (*
 				continue
 			}
 		}
+		if pin != "" && b.pin != pin {
+			e.mu.Unlock()
+			return nil, nil, errSourceBusy
+		}
 		b.viewers++
 		if device != "" {
 			e.devices[device]++
+			if b.devices == nil {
+				b.devices = make(map[string]int)
+			}
+			b.devices[device]++
 		}
 		e.mu.Unlock()
 		var once sync.Once
@@ -115,10 +190,10 @@ func (e *StreamEngine) attach(ctx context.Context, ch Channel, device string) (*
 				e.mu.Lock()
 				defer e.mu.Unlock()
 				if device != "" {
-					if e.devices[device] <= 1 {
-						delete(e.devices, device)
-					} else {
-						e.devices[device]--
+					e.releaseDevice(device)
+					b.devices[device]--
+					if b.devices[device] == 0 {
+						delete(b.devices, device)
 					}
 				}
 				b.viewers--
@@ -133,22 +208,25 @@ func (e *StreamEngine) attach(ctx context.Context, ch Channel, device string) (*
 func (b *broadcast) startAt() uint64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.seq > 16 {
-		return b.seq - 16
+	b.trimHistory(time.Now(), 0)
+	if b.source == "" {
+		return b.seq
 	}
-	return 0
+	return max(b.ringStart, b.replayStart)
 }
 
 func (b *broadcast) packet(ctx context.Context, seq uint64) ([]byte, uint64, error) {
 	for {
 		b.mu.Lock()
 		if b.seq > seq {
-			if b.seq-seq > ringSlots {
-				seq = b.seq - 16
+			if seq < b.ringStart {
+				seq = max(b.ringStart, b.seq-min(b.seq, 16))
 			}
-			data := b.ring[seq%ringSlots]
-			b.mu.Unlock()
-			return data, seq + 1, nil
+			if seq < b.seq {
+				data := b.ring[seq%ringSlots].data
+				b.mu.Unlock()
+				return data, seq + 1, nil
+			}
 		}
 		wake, err := b.wake, b.err
 		b.mu.Unlock()
@@ -164,16 +242,110 @@ func (b *broadcast) packet(ctx context.Context, seq uint64) ([]byte, uint64, err
 }
 
 func (b *broadcast) publish(data []byte, source string) {
+	b.publishAt(data, source, time.Now())
+}
+
+func (b *broadcast) trimHistory(now time.Time, incoming int) {
+	for b.ringStart < b.seq {
+		oldest := &b.ring[b.ringStart%ringSlots]
+		if now.Sub(oldest.at) <= ringHistory && b.ringBytes+incoming <= ringMaxBytes &&
+			(incoming == 0 || b.seq-b.ringStart < ringSlots) {
+			break
+		}
+		b.ringBytes -= len(oldest.data)
+		*oldest = streamChunk{}
+		b.ringStart++
+	}
+}
+
+func (b *broadcast) publishAt(data []byte, source string, now time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.ctx.Err() != nil {
+		return
+	}
+	if b.sourceSince.IsZero() || b.source != source {
+		b.sourceSince = now
+		b.replayStart = b.seq
+	}
 	b.source = source
-	b.ring[b.seq%ringSlots] = bytes.Clone(data)
+	b.lastTS = now
+	b.trimHistory(now, len(data))
+	b.ring[b.seq%ringSlots] = streamChunk{bytes.Clone(data), now}
+	b.ringBytes += len(data)
 	b.seq++
 	close(b.wake)
 	b.wake = make(chan struct{})
 }
 
+func (b *broadcast) watchOutage(limit time.Duration) {
+	start := time.Now()
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	for {
+		select {
+		case <-b.ctx.Done():
+			return
+		case <-timer.C:
+			b.mu.Lock()
+			last := b.lastTS
+			if last.IsZero() {
+				last = start
+			}
+			remaining := time.Until(last.Add(limit))
+			if remaining <= 0 {
+				b.cancel()
+				b.mu.Unlock()
+				return
+			}
+			b.mu.Unlock()
+			timer.Reset(remaining)
+		}
+	}
+}
+
+type tsSplice struct {
+	waitPAT bool
+	seen    [8192]bool
+}
+
+func (s *tsSplice) packets(data []byte) []byte {
+	var out []byte
+	start := 0
+	for offset := 0; offset < len(data); offset += tsPacket {
+		p := data[offset : offset+tsPacket]
+		pid := int(p[1]&0x1f)<<8 | int(p[2])
+		if s.waitPAT {
+			if pid != 0 || p[1]&0x40 == 0 || p[3]&0x10 == 0 {
+				start = offset + tsPacket
+				continue
+			}
+			s.waitPAT = false
+		}
+		if pid != 0x1fff && !s.seen[pid] {
+			s.seen[pid] = true
+			var discontinuity [tsPacket]byte
+			for i := 6; i < tsPacket; i++ {
+				discontinuity[i] = 0xff
+			}
+			cc := p[3] & 0x0f
+			if p[3]&0x10 != 0 {
+				cc = (cc - 1) & 0x0f
+			}
+			copy(discontinuity[:], []byte{0x47, p[1] & 0x1f, p[2], 0x20 | cc, 183, 0x80})
+			out = append(out, data[start:offset]...)
+			out = append(out, discontinuity[:]...)
+			start = offset
+		}
+	}
+	if out == nil {
+		return data[start:]
+	}
+	return append(out, data[start:]...)
+}
+
 func (e *StreamEngine) run(b *broadcast) {
+	go b.watchOutage(e.outageTimeout)
 	defer func() {
 		b.cancel()
 		b.mu.Lock()
@@ -187,43 +359,82 @@ func (e *StreamEngine) run(b *broadcast) {
 	}()
 	tried := map[string]bool{}
 	for b.ctx.Err() == nil {
-		source, ok := e.reserve(b.channel, tried)
+		source, retryAt, ok := e.reserveOrRetry(b.channel, tried, b.pin)
+		if !ok && len(tried) != 0 {
+			clear(tried)
+			source, retryAt, ok = e.reserveOrRetry(b.channel, tried, b.pin)
+		}
 		if !ok {
-			return
+			if retryAt.IsZero() {
+				return
+			}
+			timer := time.NewTimer(time.Until(retryAt))
+			select {
+			case <-timer.C:
+				continue
+			case <-b.ctx.Done():
+				timer.Stop()
+				return
+			}
 		}
 		tried[source.ID] = true
 		stalled := e.relay(b, source)
-		e.mu.Lock()
-		if e.inUse[source.Provider] <= 1 {
-			delete(e.inUse, source.Provider)
-		} else {
-			e.inUse[source.Provider]--
+		b.mu.Lock()
+		var watched time.Duration
+		if !b.sourceSince.IsZero() {
+			watched = b.lastTS.Sub(b.sourceSince)
 		}
+		b.source, b.sourceSince = "", time.Time{}
+		b.mu.Unlock()
+		e.mu.Lock()
+		e.releaseProvider(source.Provider)
+		health := e.health[source.ID]
+		health.Watched += watched
 		if b.ctx.Err() == nil {
-			health := e.health[source.ID]
+			now := time.Now()
 			health.Failures++
 			if stalled {
 				health.Stalls++
 			}
-			health.RetryAt = time.Now().Add(time.Duration(min(1<<min(health.Failures, 5), 30)) * 15 * time.Second)
-			e.health[source.ID] = health
+			health.failureWeight = health.recentFailures(now) + 1
+			health.lastFailure = now
+			health.RetryAt = now.Add(time.Duration(1<<min(int(math.Ceil(health.failureWeight)), 5)) * time.Second)
 		}
+		e.health[source.ID] = health
 		e.mu.Unlock()
 	}
 }
 
 func (e *StreamEngine) reserve(original Channel, tried map[string]bool) (Source, bool) {
+	source, _, ok := e.reserveOrRetry(original, tried, "")
+	return source, ok
+}
+
+func (h SourceHealth) recentFailures(now time.Time) float64 {
+	return h.failureWeight * math.Exp2(-now.Sub(h.lastFailure).Hours()/24)
+}
+
+func (e *StreamEngine) reserveOrRetry(original Channel, tried map[string]bool, pin string) (Source, time.Time, bool) {
 	state := e.state()
 	ch := findChannel(state, original.ID)
 	if ch == nil || primaryCategory(state, *ch) == nil {
-		return Source{}, false
+		return Source{}, time.Time{}, false
 	}
 	now := time.Now()
+	if ch.Event != nil && (!ch.Event.Stop.After(now) || ch.Event.Start.After(now)) {
+		return Source{}, time.Time{}, false
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	candidates := append([]Source(nil), ch.Sources...)
 	sort.SliceStable(candidates, func(i, j int) bool {
 		a, b := e.health[candidates[i].ID], e.health[candidates[j].ID]
+		stability := func(h SourceHealth) float64 {
+			return (1 + h.Watched.Minutes()) / (1 + 10*h.recentFailures(now))
+		}
+		if sa, sb := stability(a), stability(b); sa != sb {
+			return sa > sb
+		}
 		// Prefer measured picture quality within the same configured priority.
 		pa, pb := state.Providers[candidates[i].Provider], state.Providers[candidates[j].Provider]
 		if pa != nil && pb != nil && pa.Priority != pb.Priority {
@@ -237,25 +448,49 @@ func (e *StreamEngine) reserve(original Channel, tried map[string]bool) (Source,
 		}
 		return score(a) > score(b)
 	})
+	var earliestRetry time.Time
 	for _, source := range candidates {
-		provider := state.Providers[source.Provider]
-		if provider == nil || !provider.Enabled || tried[source.ID] || now.Before(e.health[source.ID].RetryAt) {
+		if window, scheduled := ch.EventWindows[source.ID]; scheduled && !window.covers(now) {
 			continue
 		}
-		limit := max(1, provider.MaxConnections)
-		if provider.AccountMax > 0 {
-			limit = min(limit, provider.AccountMax)
-		}
-		if e.inUse[source.Provider] >= limit {
+		provider := state.Providers[source.Provider]
+		if provider == nil || !provider.Enabled || tried[source.ID] || pin != "" && source.ID != pin {
 			continue
 		}
 		if _, err := webURL(source.URL); err != nil {
 			continue
 		}
-		e.inUse[source.Provider]++
-		return source, true
+		if retry := e.health[source.ID].RetryAt; now.Before(retry) {
+			if earliestRetry.IsZero() || retry.Before(earliestRetry) {
+				earliestRetry = retry
+			}
+			continue
+		}
+		if e.reserveProvider(provider) {
+			return source, time.Time{}, true
+		}
 	}
-	return Source{}, false
+	return Source{}, earliestRetry, false
+}
+
+func (e *StreamEngine) reserveProvider(p *Provider) bool {
+	limit := p.MaxConnections
+	if p.AccountMax > 0 && (limit == 0 || limit > p.AccountMax) {
+		limit = p.AccountMax
+	}
+	if e.inUse[p.ID] >= max(1, limit) {
+		return false
+	}
+	e.inUse[p.ID]++
+	return true
+}
+
+func (e *StreamEngine) releaseProvider(id string) {
+	if e.inUse[id] <= 1 {
+		delete(e.inUse, id)
+	} else {
+		e.inUse[id]--
+	}
 }
 
 func (e *StreamEngine) relay(b *broadcast, source Source) (stalled bool) {
@@ -289,6 +524,12 @@ func (e *StreamEngine) relay(b *broadcast, source Source) (stalled bool) {
 	lastRate := start
 	var recent int64
 	started := false
+	var splice *tsSplice
+	b.mu.Lock()
+	if b.seq > 0 {
+		splice = &tsSplice{waitPAT: true}
+	}
+	b.mu.Unlock()
 	for {
 		n, err := resp.Body.Read(buf)
 		if n > 0 {
@@ -312,6 +553,17 @@ func (e *StreamEngine) relay(b *broadcast, source Source) (stalled bool) {
 					}
 				}
 				if end > 0 {
+					data := pending[:end]
+					if splice != nil {
+						data = splice.packets(data)
+					}
+					if len(data) == 0 {
+						pending = append(pending[:0], pending[end:]...)
+						if err != nil {
+							return
+						}
+						continue
+					}
 					if !started {
 						e.mu.Lock()
 						h := e.health[source.ID]
@@ -321,7 +573,7 @@ func (e *StreamEngine) relay(b *broadcast, source Source) (stalled bool) {
 						started = true
 					}
 					timer.Reset(e.stall)
-					b.publish(pending[:end], source.ID)
+					b.publish(data, source.ID)
 					recent += int64(end)
 					if collect {
 						sample = append(sample, pending[:min(end, probeBytes-len(sample))]...)
@@ -330,22 +582,17 @@ func (e *StreamEngine) relay(b *broadcast, source Source) (stalled bool) {
 							collect = false
 						}
 					}
-					if elapsed := time.Since(lastRate); elapsed >= 4*time.Second {
+					if elapsed := time.Since(lastRate); elapsed >= 10*time.Second {
 						bitrate := int64(float64(recent*8) / elapsed.Seconds())
 						e.mu.Lock()
 						h := e.health[source.ID]
-						baseline := h.Bitrate
-						if baseline == 0 || bitrate > baseline/3 {
-							h.Bitrate = max(bitrate, (baseline*3+bitrate)/4)
-						}
-						if elapsed := time.Since(start); elapsed > 20*time.Second {
-							h.Failures = 0
+						if h.Bitrate == 0 {
+							h.Bitrate = bitrate
+						} else {
+							h.Bitrate = (h.Bitrate*3 + bitrate) / 4
 						}
 						e.health[source.ID] = h
 						e.mu.Unlock()
-						if baseline > 256_000 && bitrate < baseline/5 {
-							return true
-						}
 						lastRate = time.Now()
 						recent = 0
 					}
@@ -420,8 +667,21 @@ func (e *StreamEngine) ServeChannel(w http.ResponseWriter, r *http.Request, c Ch
 	}
 	wait, cancel := context.WithTimeout(r.Context(), e.startup)
 	defer cancel()
-	b, release, err := e.attach(wait, c, device)
+	pin := r.URL.Query().Get("source")
+	if pin != "" && !hasChannelSource(c, pin) {
+		http.NotFound(w, r)
+		return
+	}
+	b, release, err := e.attachSource(wait, c, device, pin)
 	if err != nil {
+		if errors.Is(err, errDeviceLimit) {
+			writeDeviceLimit(w)
+			return
+		}
+		if errors.Is(err, errSourceBusy) {
+			http.Error(w, errSourceBusy.Error(), http.StatusConflict)
+			return
+		}
 		http.Error(w, "No upstream available", 503)
 		return
 	}
@@ -437,6 +697,9 @@ func (e *StreamEngine) ServeChannel(w http.ResponseWriter, r *http.Request, c Ch
 	w.Header().Set("X-Accel-Buffering", "no")
 	controller := http.NewResponseController(w)
 	for {
+		if r.Context().Err() != nil {
+			return
+		}
 		_ = controller.SetWriteDeadline(time.Now().Add(5 * time.Second))
 		if _, err = w.Write(packet); err != nil {
 			return
@@ -444,6 +707,7 @@ func (e *StreamEngine) ServeChannel(w http.ResponseWriter, r *http.Request, c Ch
 		if err = controller.Flush(); err != nil {
 			return
 		}
+		_ = controller.SetWriteDeadline(time.Time{})
 		packet, next, err = b.packet(r.Context(), next)
 		if err != nil {
 			return
@@ -454,7 +718,7 @@ func (e *StreamEngine) ServeChannel(w http.ResponseWriter, r *http.Request, c Ch
 func (e *StreamEngine) deviceCount(username string) int {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.devices[username]
+	return e.deviceTotal(username, time.Now())
 }
 
 func (e *StreamEngine) activity() map[string]any {
@@ -472,5 +736,15 @@ func (e *StreamEngine) activity() map[string]any {
 	for id, value := range e.health {
 		health[id] = value
 	}
-	return map[string]any{"upstreams": providers, "viewers": channels, "quality": health}
+	devices := map[string]int{}
+	for id, count := range e.devices {
+		devices[id] = count
+	}
+	now := time.Now()
+	for lease, expires := range e.hlsDevices {
+		if now.Before(expires) {
+			devices[lease.device]++
+		}
+	}
+	return map[string]any{"upstreams": providers, "viewers": channels, "quality": health, "devices": devices}
 }

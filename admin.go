@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,7 +18,11 @@ type providerForm struct {
 	MaxConnections, Priority, RefreshMinutes int
 }
 
+var errReviewNotFound = errors.New("review group is no longer pending")
+
 type providerView struct {
+	AccountStatus                                                                        string
+	AccountTrial                                                                         bool
 	ID, Name, Kind, Origin, Error, GuideError                                            string
 	Enabled, HasEPG                                                                      bool
 	MaxConnections, Priority, RefreshMinutes, Active, AccountMax, Streams, GuideChannels int
@@ -30,21 +35,24 @@ func publicProvider(p *Provider) providerView {
 	if u, e := webURL(p.URL); e == nil {
 		origin = u.Hostname()
 	}
-	return providerView{p.ID, p.Name, p.Kind, origin, p.Error, p.GuideError, p.Enabled, p.EPG != "", p.MaxConnections, p.Priority, p.RefreshMinutes, p.Active, p.AccountMax, len(p.Streams), len(p.Guide), p.Expiry, p.LastAttempt, p.LastSuccess, p.Next}
+	return providerView{p.AccountStatus, p.AccountTrial, p.ID, p.Name, p.Kind, origin, p.Error, p.GuideError, p.Enabled, p.EPG != "", p.MaxConnections, p.Priority, p.RefreshMinutes, p.Active, p.AccountMax, len(p.Streams), len(p.Guide), p.Expiry, p.LastAttempt, p.LastSuccess, p.Next}
 }
 
-type sourceView struct{ ID, Provider, Name, Group, TVG string }
+type sourceView struct{ ID, Provider, Name, Group, TVG, Match, Placement string }
 type channelView struct {
-	ID         int
-	Name       string
-	Categories []string
-	Sources    []sourceView
-	Programmes int
+	ID              int
+	Name            string
+	Categories      []string
+	Sources         []sourceView
+	Programmes      int
+	Hidden, CanMove bool
+	Order           int
 }
 
 var (
-	deviceName = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,40}$`)
-	zipCode    = regexp.MustCompile(`^[0-9]{5}$`)
+	deviceName  = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,40}$`)
+	zipCode     = regexp.MustCompile(`^[0-9]{5}$`)
+	zipPlusFour = regexp.MustCompile(`^[0-9]{5}-[0-9]{4}$`)
 )
 
 func page(r *http.Request, total int) (int, int) {
@@ -69,9 +77,10 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 			return nil
 		})
 	}
+	async := r.URL.Query().Get("async") == "1"
 	p := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	id := ""
-	if len(p) == 3 {
+	if len(p) == 3 || len(p) == 4 && p[1] == "devices" {
 		id = p[2]
 	}
 	switch {
@@ -102,10 +111,26 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 		err = refresh(func(s *State) error { delete(s.Providers, id); return nil })
 	case r.Method == "POST" && p[1] == "refresh" && id != "":
 		err = a.scheduler.refresh(r.Context(), id, true)
+	case r.Method == "PUT" && r.URL.Path == "/api/settings/password":
+		var form struct{ CurrentPassword, NewPassword string }
+		if err = decode(w, r, &form); err != nil {
+			break
+		}
+		err = mutate(func(s *State) error {
+			if !a.validAdminPassword(s, form.CurrentPassword) {
+				return errors.New("current password is incorrect")
+			}
+			if len(form.NewPassword) < 12 {
+				return errors.New("new password must be at least 12 characters")
+			}
+			hash := sha256.Sum256([]byte(form.NewPassword))
+			s.AdminPasswordHash = &hash
+			return nil
+		})
 	case r.Method == "PUT" && r.URL.Path == "/api/settings":
 		var form struct {
 			Settings
-			ClearNtfy bool
+			ClearNtfy, SaveHomeMarket bool
 		}
 		if err = decode(w, r, &form); err != nil {
 			break
@@ -114,8 +139,19 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 			if form.GuideDays < 1 || form.GuideDays > 7 {
 				return errors.New("guide window must be 1–7 days")
 			}
+			form.ZIP = strings.TrimSpace(form.ZIP)
+			if zipPlusFour.MatchString(form.ZIP) {
+				form.ZIP = form.ZIP[:5]
+			}
 			if form.ZIP != "" && !zipCode.MatchString(form.ZIP) {
 				return errors.New("enter a five-digit ZIP or leave it blank")
+			}
+			if form.Market != "" && !slices.Contains(availableMarkets(), form.Market) {
+				return errors.New("choose a market from the list")
+			}
+			if (form.SaveHomeMarket || form.ZIP != s.Settings.ZIP || form.Market != s.Settings.Market) &&
+				form.ZIP != "" && form.Market == "" && zipMarket(form.ZIP) == "" {
+				return errors.New("This ZIP is outside the bundled market table. Choose a market manually.")
 			}
 			if form.PublicURL != "" {
 				u, e := webURL(form.PublicURL)
@@ -134,31 +170,163 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 			return nil
 		})
 	case r.Method == "POST" && r.URL.Path == "/api/rules":
-		var f struct{ ID, Decision string }
+		var f struct {
+			ID, Decision string
+			Portable     bool
+		}
 		if err = decode(w, r, &f); err != nil {
 			break
 		}
-		err = refresh(func(s *State) error {
-			if f.Decision != "keep" && f.Decision != "drop" {
-				return errors.New("invalid decision")
+		if f.Decision != "keep" && f.Decision != "drop" {
+			err = errors.New("invalid decision")
+			break
+		}
+		if strings.HasPrefix(f.ID, vodReviewPrefix) {
+			if async {
+				a.enqueueAdminChange(w, adminChange{run: func() error { return a.updateVODRule(f.ID, f.Decision) }})
+				return
 			}
+			err = a.updateVODRule(f.ID, f.Decision)
+			break
+		}
+		apply := func(s *State) error {
 			for _, item := range s.Reviews {
 				if item.ID != f.ID {
 					continue
+				}
+				if f.Portable && strings.HasPrefix(item.ID, "provider-group:") {
+					label := regionPrefix.ReplaceAllString(item.Group, "")
+					if normal(label) != "" {
+						return saveLineupRule(s, lineupRule{Kind: "group", Pattern: item.Group, Decision: f.Decision})
+					}
 				}
 				s.Rules[item.ID] = f.Decision
 				s.RuleLabels[item.ID] = s.Providers[item.Provider].Name + " · " + item.Group
 				return nil
 			}
-			return errors.New("review item no longer exists")
-		})
+			return errReviewNotFound
+		}
+		if async {
+			a.enqueueAdminChange(w, adminChange{apply: apply, rebuild: true})
+			return
+		}
+		err = refresh(apply)
 	case r.Method == "DELETE" && r.URL.Path == "/api/rules":
+		key := r.URL.Query().Get("key")
+		if strings.HasPrefix(key, vodReviewPrefix) || strings.HasPrefix(key, "vod-source:") {
+			err = a.updateVODRule(key, "")
+			break
+		}
 		err = refresh(func(s *State) error {
-			key := r.URL.Query().Get("key")
 			delete(s.Rules, key)
 			delete(s.RuleLabels, key)
+			if source, ok := strings.CutPrefix(key, "source:"); ok {
+				delete(s.SourceCategories, source)
+			}
 			return nil
 		})
+	case r.Method == "POST" && r.URL.Path == "/api/lineup-rules":
+		var rule lineupRule
+		if err = decode(w, r, &rule); err == nil {
+			err = refresh(func(s *State) error { return saveLineupRule(s, rule) })
+		}
+	case r.Method == "DELETE" && r.URL.Path == "/api/lineup-rules":
+		err = refresh(func(s *State) error {
+			s.LineupRules = slices.DeleteFunc(s.LineupRules, func(rule lineupRule) bool {
+				return rule.Kind == r.URL.Query().Get("kind") && rule.Pattern == r.URL.Query().Get("pattern")
+			})
+			return nil
+		})
+	case r.Method == "POST" && r.URL.Path == "/api/hidden":
+		var f struct {
+			Source, Action, Category string
+			Target                   int
+		}
+		if err = decode(w, r, &f); err == nil {
+			err = refresh(func(s *State) error { return applyHiddenSourceAction(s, f.Source, f.Action, f.Category, f.Target) })
+		}
+	case r.Method == "POST" && r.URL.Path == "/api/review/source":
+		var f reviewSourceAction
+		if err = decode(w, r, &f); err != nil {
+			break
+		}
+		if strings.HasPrefix(f.Review, vodReviewPrefix) {
+			a.enqueueAdminChange(w, adminChange{run: func() error { return a.applyVODReviewSource(f) }})
+		} else {
+			a.enqueueAdminChange(w, adminChange{rebuild: true, apply: func(s *State) error { return applyLiveReviewSource(s, f) }})
+		}
+		return
+	case r.URL.Path == "/api/category-merges" && r.Method == "POST":
+		var f categoryMergeForm
+		if err = decode(w, r, &f); err != nil {
+			break
+		}
+		a.enqueueAdminChange(w, adminChange{rebuild: true, apply: func(s *State) error {
+			return applyCategoryMerge(s, f, time.Now())
+		}})
+		return
+	case r.URL.Path == "/api/category-merges" && r.Method == "DELETE":
+		var f struct{ Source string }
+		if err = decode(w, r, &f); err != nil {
+			break
+		}
+		a.enqueueAdminChange(w, adminChange{rebuild: true, apply: func(s *State) error {
+			return removeCategoryAlias(s, f.Source)
+		}})
+		return
+	case r.Method == "POST" && r.URL.Path == "/api/categories":
+		var f struct {
+			Name  string
+			Order int
+		}
+		if err = decode(w, r, &f); err != nil {
+			break
+		}
+		name := strings.TrimSpace(f.Name)
+		if name == "" {
+			err = errors.New("enter a category name")
+			break
+		}
+		a.enqueueAdminChange(w, adminChange{apply: func(s *State) error {
+			number := s.NextCategory
+			key := "custom:" + strconv.Itoa(number)
+			s.NextCategory++
+			now := time.Now()
+			s.Categories[key] = &Category{Key: key, Name: name, Number: number, Order: f.Order, FirstSeen: now, LastSeen: now}
+			return nil
+		}})
+		return
+	case r.Method == "PUT" && p[1] == "channels" && id != "":
+		var f struct {
+			Category string
+			Hidden   *bool
+			Order    *int
+		}
+		if err = decode(w, r, &f); err != nil {
+			break
+		}
+		number, _ := strconv.Atoi(id)
+		a.enqueueAdminChange(w, adminChange{apply: func(s *State) error {
+			c := findChannel(s, number)
+			if c == nil {
+				return errors.New("channel not found")
+			}
+			if (f.Category != "" || f.Order != nil) && !canMoveChannel(c) || f.Category != "" && !manualCategory(s, f.Category) {
+				return errors.New("only regular channels can be moved or reordered in regular categories")
+			}
+			if f.Category != "" {
+				s.ChannelCategories[number] = f.Category
+				c.Categories = []string{s.categoryAliasIndex().target(f.Category)}
+			}
+			if f.Order != nil {
+				s.ChannelOrder[number] = *f.Order
+			}
+			if f.Hidden != nil {
+				s.setChannelHidden(*c, *f.Hidden)
+			}
+			return nil
+		}})
+		return
 	case r.Method == "PUT" && p[1] == "categories" && id != "":
 		var f struct {
 			Name   string
@@ -168,18 +336,31 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 		if err = decode(w, r, &f); err != nil {
 			break
 		}
-		err = mutate(func(s *State) error {
-			number, _ := strconv.Atoi(id)
+		number, _ := strconv.Atoi(id)
+		f.Name = strings.TrimSpace(f.Name)
+		s, _ := a.store.snapshot()
+		for _, c := range s.Categories {
+			if c.Number == number && c.Override == f.Name && c.Order == f.Order && c.Hidden == f.Hidden {
+				textJSON(w, http.StatusOK, map[string]bool{"ok": true, "unchanged": true})
+				return
+			}
+		}
+		apply := func(s *State) error {
 			for _, c := range s.Categories {
 				if c.Number == number {
-					c.Override = strings.TrimSpace(f.Name)
+					c.Override = f.Name
 					c.Order = f.Order
 					c.Hidden = f.Hidden
 					return nil
 				}
 			}
 			return errors.New("category not found")
-		})
+		}
+		if async {
+			a.enqueueAdminChange(w, adminChange{apply: apply})
+			return
+		}
+		err = mutate(apply)
 	case r.Method == "POST" && r.URL.Path == "/api/merge":
 		var f struct{ Target, Other int }
 		if err = decode(w, r, &f); err != nil {
@@ -233,34 +414,147 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 			return nil
 		})
 	case r.Method == "POST" && r.URL.Path == "/api/devices":
-		var f struct{ Name, Username string }
+		var f createDeviceForm
 		if err = decode(w, r, &f); err != nil {
 			break
 		}
-		if !deviceName.MatchString(f.Username) || f.Username == "admin" || strings.TrimSpace(f.Name) == "" {
-			err = errors.New("enter a device label and a unique username (letters, digits, dash, underscore)")
-			break
+		result, err = a.createDevice(f)
+	case len(p) == 4 && p[1] == "devices" && id != "" &&
+		(r.Method == "PUT" && p[3] == "subscription" || r.Method == "POST" && (p[3] == "extend" || p[3] == "reset-password")):
+		result, err = a.changeDeviceSubscription(r, w, id, p[3])
+	case r.Method == "POST" && len(p) == 4 && p[1] == "devices" && id != "" && p[3] == "kick":
+		s, _ := a.store.snapshot()
+		if _, ok := s.Devices[id]; !ok {
+			err = errors.New("unknown device")
+		} else {
+			a.kickDevice(id)
 		}
-		pass := randomID(18)
-		err = mutate(func(s *State) error {
-			if _, ok := s.Devices[f.Username]; ok {
-				return errors.New("device username already exists")
-			}
-			s.Devices[f.Username] = sha256.Sum256([]byte(pass))
-			s.DeviceNames[f.Username] = strings.TrimSpace(f.Name)
+	case r.Method == "DELETE" && len(p) == 3 && p[1] == "devices" && id != "":
+		err = a.store.updateDevices(func(s *State) error {
+			delete(s.Devices, id)
+			delete(s.DeviceNames, id)
+			delete(s.DeviceProfiles, id)
+			delete(s.DeviceAdult, id)
+			delete(s.DeviceHideIdleSlots, id)
+			delete(s.DeviceVOD, id)
+			delete(s.DevicePlayback, id)
+			delete(s.DeviceSubscriptions, id)
 			return nil
 		})
 		if err == nil {
-			result = map[string]string{"username": f.Username, "password": pass}
+			a.forgetDevice(id)
 		}
-	case r.Method == "DELETE" && p[1] == "devices" && id != "":
-		err = mutate(func(s *State) error { delete(s.Devices, id); delete(s.DeviceNames, id); return nil })
+	case r.Method == "PUT" && id != "" && r.URL.Path == "/api/devices/"+id+"/adult":
+		var form struct{ IncludeAdult bool }
+		if err = decode(w, r, &form); err != nil {
+			break
+		}
+		err = a.store.updateDevices(func(s *State) error {
+			if _, exists := s.Devices[id]; !exists {
+				return errors.New("unknown device")
+			}
+			if form.IncludeAdult {
+				s.DeviceAdult[id] = true
+			} else {
+				delete(s.DeviceAdult, id)
+			}
+			return nil
+		})
+	case r.Method == "PUT" && id != "" && r.URL.Path == "/api/devices/"+id+"/idle-slots":
+		var form struct{ IncludeIdleEventSlots *bool }
+		if err = decode(w, r, &form); err != nil {
+			break
+		}
+		if form.IncludeIdleEventSlots == nil {
+			err = errors.New("include idle event slots must be set")
+			break
+		}
+		err = a.store.updateDevices(func(s *State) error {
+			if _, exists := s.Devices[id]; !exists {
+				return errors.New("unknown device")
+			}
+			if *form.IncludeIdleEventSlots {
+				delete(s.DeviceHideIdleSlots, id)
+			} else {
+				s.DeviceHideIdleSlots[id] = true
+			}
+			return nil
+		})
+	case r.Method == "PUT" && p[1] == "devices" && id != "" && r.URL.Path == "/api/devices/"+id+"/playback":
+		var form devicePlayback
+		if err = decode(w, r, &form); err != nil {
+			break
+		}
+		if form.MaxStreams < 0 || form.MaxStreams > 100 || form.Quality != "" && form.Quality != "Original" && qualityHeight(form.Quality) == 0 {
+			err = errors.New("enter a stream limit between 0 and 100 and a supported quality")
+			break
+		}
+		if form.hlsProfile() != "" && (a.hls == nil || a.hls.ffmpeg == "") {
+			err = errors.New("transcoding or timestamp normalization requires ffmpeg and enabled playback")
+			break
+		}
+		err = a.store.updateDevices(func(s *State) error {
+			if _, exists := s.Devices[id]; !exists {
+				return errors.New("unknown device")
+			}
+			s.DevicePlayback[id] = form
+			return nil
+		})
+	case r.Method == "PUT" && p[1] == "devices" && id != "" && r.URL.Path == "/api/devices/"+id+"/vod":
+		var form vodProfile
+		if err = decode(w, r, &form); err != nil {
+			break
+		}
+		err = a.store.updateDevices(func(s *State) error {
+			if _, exists := s.Devices[id]; !exists {
+				return errors.New("unknown device")
+			}
+			for _, key := range form.Hidden {
+				if !validVODCategory(key) {
+					return errors.New("unknown VOD category")
+				}
+			}
+			s.DeviceVOD[id] = form
+			return nil
+		})
+	case r.Method == "PUT" && len(p) == 3 && p[1] == "devices" && id != "":
+		var form struct{ Categories []string }
+		if err = decode(w, r, &form); err != nil {
+			break
+		}
+		err = a.store.updateDevices(func(s *State) error {
+			if _, exists := s.Devices[id]; !exists {
+				return errors.New("unknown device")
+			}
+			if form.Categories == nil {
+				delete(s.DeviceProfiles, id)
+				return nil
+			}
+			keys := make([]string, 0, len(form.Categories))
+			seen := map[string]bool{}
+			for _, key := range form.Categories {
+				if s.Categories[key] == nil {
+					return errors.New("unknown category")
+				}
+				if !seen[key] {
+					keys = append(keys, key)
+					seen[key] = true
+				}
+			}
+			sort.Strings(keys)
+			s.DeviceProfiles[id] = keys
+			return nil
+		})
 	default:
 		textJSON(w, 404, map[string]string{"error": "unknown endpoint"})
 		return
 	}
 	if err != nil {
-		textJSON(w, 400, map[string]string{"error": err.Error()})
+		status := http.StatusBadRequest
+		if errors.Is(err, errReviewNotFound) {
+			status = http.StatusNotFound
+		}
+		textJSON(w, status, map[string]string{"error": err.Error()})
 		return
 	}
 	textJSON(w, 200, result)
@@ -309,16 +603,16 @@ func updateProvider(previous *Provider, id string, form providerForm) (*Provider
 	if form.RefreshMinutes == 0 {
 		form.RefreshMinutes = 60
 	}
-	if form.MaxConnections == 0 {
-		form.MaxConnections = 1
-	}
-	if form.RefreshMinutes < 30 || form.RefreshMinutes > 1440 || form.MaxConnections < 1 || form.MaxConnections > 100 || form.Priority > 100 || form.Priority < 0 {
-		return nil, errors.New("refresh 30–1440 min, max connections 1–100, priority 0–100")
+	if form.RefreshMinutes < 30 || form.RefreshMinutes > 1440 || form.MaxConnections < 0 || form.MaxConnections > 100 || form.Priority > 100 || form.Priority < 0 {
+		return nil, errors.New("refresh 30–1440 min, max connections blank or 1–100, priority 0–100")
 	}
 	p.MaxConnections, p.Priority, p.RefreshMinutes = form.MaxConnections, form.Priority, form.RefreshMinutes
 	if previous != nil && (p.URL != previous.URL || p.Kind != previous.Kind || p.Username != previous.Username || p.Password != previous.Password || p.EPG != previous.EPG) {
+		if p.URL != previous.URL || p.Kind != previous.Kind || p.Username != previous.Username || p.Password != previous.Password {
+			p.AccountStatus, p.AccountTrial, p.Expiry, p.Active, p.AccountMax = "", false, 0, 0, 0
+		}
 		p.LastGuideAttempt = time.Time{}
-		p.Guide, p.Streams = nil, nil
+		p.Guide, p.GuideLogos, p.Streams = nil, nil, nil
 		p.Error, p.GuideError = "", ""
 		p.Next = maxTime(time.Now(), p.LastAttempt.Add(30*time.Minute))
 	} else if previous != nil && p.RefreshMinutes != previous.RefreshMinutes && p.Failures == 0 {
@@ -335,8 +629,18 @@ func maxTime(a, b time.Time) time.Time {
 }
 
 func (a *App) readAPI(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/api/jobs/") {
+		a.adminJobStatus(w, r)
+		return
+	}
+	if r.URL.Path == "/api/markets" {
+		textJSON(w, 200, searchMarkets(r.URL.Query().Get("q")))
+		return
+	}
 	s, _ := a.store.snapshot()
 	switch r.URL.Path {
+	case "/api/accounts":
+		textJSON(w, 200, a.accounts(s))
 	case "/api/playback":
 		if engine, ok := a.tuner.(*StreamEngine); ok {
 			textJSON(w, 200, engine.activity())
@@ -358,20 +662,37 @@ func (a *App) readAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		settings := s.Settings
 		settings.NtfyURL = ""
-		devices := make([]map[string]string, 0, len(s.Devices))
+		devices := make([]map[string]any, 0, len(s.Devices))
 		for user := range s.Devices {
-			devices = append(devices, map[string]string{"Username": user, "Name": s.DeviceNames[user]})
+			active := 0
+			if engine, ok := a.tuner.(*StreamEngine); ok {
+				active = engine.deviceCount(user)
+			}
+			devices = append(devices, map[string]any{"Username": user, "Name": s.DeviceNames[user], "Categories": s.DeviceProfiles[user], "IncludeAdult": s.DeviceAdult[user], "IncludeIdleEventSlots": !s.DeviceHideIdleSlots[user], "VOD": s.DeviceVOD[user], "Playback": s.DevicePlayback[user], "ActiveStreams": active})
 		}
-		sort.Slice(devices, func(i, j int) bool { return devices[i]["Username"] < devices[j]["Username"] })
+		sort.Slice(devices, func(i, j int) bool { return devices[i]["Username"].(string) < devices[j]["Username"].(string) })
 		counts := map[string]int{}
 		for _, c := range s.Channels {
 			for _, k := range c.Categories {
 				counts[k]++
 			}
 		}
-		textJSON(w, 200, map[string]any{"providers": providers, "channels": len(s.Channels), "sources": totalSources, "review": len(s.Reviews),
-			"epg": epg, "categories": sortedCategories(s), "categoryCounts": counts, "settings": settings, "devices": devices,
-			"alerts": s.Alerts, "rules": s.Rules, "ruleLabels": s.RuleLabels, "market": zipMarket(settings.ZIP), "ntfy": s.Settings.NtfyURL != "", "base": baseURL(s, r)})
+		textJSON(w, 200, map[string]any{"providers": providers, "channels": len(s.Channels), "sources": totalSources, "review": len(s.Reviews) + len(a.vod.pendingReviews(s)),
+			"epg": epg, "categories": sortedCategories(s), "categoryCounts": counts, "categoryAliases": s.CategoryAliases,
+			"categoryMergeSuggestions": categoryMergeSuggestions(s), "settings": settings, "devices": devices,
+			"alerts": s.Alerts, "rules": s.Rules, "ruleLabels": s.RuleLabels, "lineupRules": s.LineupRules, "market": homeMarket(settings), "markets": availableMarkets(), "ntfy": s.Settings.NtfyURL != "", "base": baseURL(s, r), "vodCategories": vodCategories()})
+	case "/api/hidden":
+		items, err := hiddenSources(s, r, time.Now())
+		if err != nil {
+			textJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		start, end := page(r, len(items))
+		textJSON(w, 200, map[string]any{"total": len(items), "items": items[start:end]})
+	case "/api/review/sources":
+		a.readReviewSources(w, r, s)
+	case "/api/catalog/logo":
+		a.adminCatalogLogo(w, r, s)
 	case "/api/channels":
 		q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
 		var found []Channel
@@ -380,7 +701,7 @@ func (a *App) readAPI(w http.ResponseWriter, r *http.Request) {
 			if filter != "" {
 				matched := false
 				for _, k := range c.Categories {
-					if k == filter || filter == "locals:*" && (strings.HasPrefix(k, "us-local:") || k == "locals") {
+					if k == filter || filter == "locals:*" && localCategory(k) {
 						matched = true
 						break
 					}
@@ -393,25 +714,34 @@ func (a *App) readAPI(w http.ResponseWriter, r *http.Request) {
 				found = append(found, c)
 			}
 		}
+		if filter != "" && len(s.ChannelOrder) != 0 && !strings.HasPrefix(filter, "event-slots:") {
+			sort.SliceStable(found, func(i, j int) bool { return channelOrder(s, found[i]) < channelOrder(s, found[j]) })
+		}
 		start, end := page(r, len(found))
 		rows := make([]channelView, 0, end-start)
 		for _, c := range found[start:end] {
 			src := make([]sourceView, 0, len(c.Sources))
 			for _, s := range c.Sources {
-				src = append(src, sourceView{s.ID, s.Provider, s.Name, s.Group, s.TVG})
+				src = append(src, sourceView{s.ID, s.Provider, s.Name, s.Group, s.TVG, c.Matches[s.ID], c.Placements[s.ID]})
 			}
-			rows = append(rows, channelView{c.ID, c.Name, c.Categories, src, len(c.Guide)})
+			rows = append(rows, channelView{c.ID, c.Name, c.Categories, src, len(c.Guide), s.channelHidden(c), canMoveChannel(&c), channelOrder(s, c)})
 		}
 		textJSON(w, 200, map[string]any{"total": len(found), "items": rows})
 	case "/api/review":
 		q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
 		found := make([]Review, 0)
-		for _, v := range s.Reviews {
+		for _, v := range append(a.vod.pendingReviews(s), s.Reviews...) {
 			p := s.Providers[v.Provider]
 			if strings.Contains(strings.ToLower(v.Group), q) || p != nil && strings.Contains(strings.ToLower(p.Name), q) {
 				found = append(found, v)
 			}
 		}
+		sort.Slice(found, func(i, j int) bool {
+			if found[i].Count != found[j].Count {
+				return found[i].Count > found[j].Count
+			}
+			return found[i].ID < found[j].ID
+		})
 		start, end := page(r, len(found))
 		textJSON(w, 200, map[string]any{"total": len(found), "items": found[start:end]})
 	default:

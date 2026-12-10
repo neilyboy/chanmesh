@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -21,33 +20,12 @@ var event = regexp.MustCompile(`(?i)\b(ppv|pay per view|events?\s+only)\b`)
 var seasonal = regexp.MustCompile(`(?i)\b(christmas|holiday|halloween|playoffs|olympics|world cup|thanksgiving|seasonal)\b`)
 var stationPattern = regexp.MustCompile(`\b[KW][A-Z]{2,3}(?:-TV|-DT)?\b`)
 var localNetwork = regexp.MustCompile(`(?i)\b(abc|nbc|cbs|fox|pbs|cw|ion|telemundo|univision|unimas|estrellatv)\b`)
+var localSubservice = regexp.MustCompile(`\b(pbs kids|create|world|decades|me tv|metv)\b`)
 
 func normal(s string) string { return strings.Join(words.FindAllString(strings.ToLower(s), -1), " ") }
 
 func streamName(s string) string {
 	return strings.Join(strings.Fields(strings.TrimSpace(quality.ReplaceAllString(regionPrefix.ReplaceAllString(s, ""), " "))), " ")
-}
-
-type market struct{ State, Name string }
-
-var stations = map[string]market{
-	"WABC": {"NY", "New York"}, "WNBC": {"NY", "New York"}, "WCBS": {"NY", "New York"}, "WNYW": {"NY", "New York"}, "WXTV": {"NY", "New York"},
-	"KABC": {"CA", "Los Angeles"}, "KNBC": {"CA", "Los Angeles"}, "KCBS": {"CA", "Los Angeles"}, "KTTV": {"CA", "Los Angeles"}, "KMEX": {"CA", "Los Angeles"},
-	"WLS": {"IL", "Chicago"}, "WMAQ": {"IL", "Chicago"}, "WBBM": {"IL", "Chicago"}, "WFLD": {"IL", "Chicago"}, "WGBO": {"IL", "Chicago"},
-	"WEEK": {"IL", "Peoria–Bloomington"}, "WHOI": {"IL", "Peoria–Bloomington"}, "WMBD": {"IL", "Peoria–Bloomington"}, "WYZZ": {"IL", "Peoria–Bloomington"}, "WTVP": {"IL", "Peoria–Bloomington"},
-	"WAND": {"IL", "Champaign–Springfield–Decatur"}, "WCIA": {"IL", "Champaign–Springfield–Decatur"}, "WICS": {"IL", "Champaign–Springfield–Decatur"}, "WRSP": {"IL", "Champaign–Springfield–Decatur"}, "WILL": {"IL", "Champaign–Springfield–Decatur"},
-	"WREX": {"IL", "Rockford"}, "WIFR": {"IL", "Rockford"}, "WTVO": {"IL", "Rockford"}, "WQRF": {"IL", "Rockford"},
-	"WHBF": {"IL", "Quad Cities"}, "WQAD": {"IL", "Quad Cities"}, "KWQC": {"IA", "Quad Cities"}, "KLJB": {"IA", "Quad Cities"},
-	"KGO": {"CA", "San Francisco"}, "KNTV": {"CA", "San Francisco"}, "KPIX": {"CA", "San Francisco"}, "KTVU": {"CA", "San Francisco"},
-	"KTRK": {"TX", "Houston"}, "KPRC": {"TX", "Houston"}, "KHOU": {"TX", "Houston"}, "KRIV": {"TX", "Houston"},
-	"WFAA": {"TX", "Dallas–Fort Worth"}, "KXAS": {"TX", "Dallas–Fort Worth"}, "KTVT": {"TX", "Dallas–Fort Worth"}, "KDFW": {"TX", "Dallas–Fort Worth"},
-	"WPVI": {"PA", "Philadelphia"}, "WCAU": {"PA", "Philadelphia"}, "KYW": {"PA", "Philadelphia"}, "WTXF": {"PA", "Philadelphia"},
-	"WCVB": {"MA", "Boston"}, "WBTS": {"MA", "Boston"}, "WBZ": {"MA", "Boston"}, "WFXT": {"MA", "Boston"},
-	"WSB": {"GA", "Atlanta"}, "WXIA": {"GA", "Atlanta"}, "WANF": {"GA", "Atlanta"}, "WAGA": {"GA", "Atlanta"},
-	"WPLG": {"FL", "Miami"}, "WTVJ": {"FL", "Miami"}, "WFOR": {"FL", "Miami"}, "WSVN": {"FL", "Miami"},
-	"KOMO": {"WA", "Seattle"}, "KING": {"WA", "Seattle"}, "KIRO": {"WA", "Seattle"}, "KCPQ": {"WA", "Seattle"},
-	"KMGH": {"CO", "Denver"}, "KUSA": {"CO", "Denver"}, "KCNC": {"CO", "Denver"}, "KDVR": {"CO", "Denver"},
-	"WJLA": {"DC", "Washington"}, "WRC": {"DC", "Washington"}, "WUSA": {"DC", "Washington"}, "WTTG": {"DC", "Washington"},
 }
 
 func station(name string) string {
@@ -63,48 +41,11 @@ func station(name string) string {
 	return ""
 }
 
-func zipMarket(zip string) string {
-	if len(zip) != 5 {
-		return ""
+func homeMarket(settings Settings) string {
+	if settings.Market != "" {
+		return settings.Market
 	}
-	p, _ := strconv.Atoi(zip[:3])
-	switch {
-	case p >= 100 && p <= 104 || p >= 110 && p <= 116:
-		return "New York"
-	case p >= 900 && p <= 908:
-		return "Los Angeles"
-	case p == 606 || p == 607 || p == 608:
-		return "Chicago"
-	case p == 616 || p == 617:
-		return "Peoria–Bloomington"
-	case p == 618 || p == 625 || p == 627:
-		return "Champaign–Springfield–Decatur"
-	case p == 611:
-		return "Rockford"
-	case p == 528:
-		return "Quad Cities"
-	case p >= 940 && p <= 941 || p >= 944 && p <= 946:
-		return "San Francisco"
-	case p >= 770 && p <= 772:
-		return "Houston"
-	case p == 750 || p == 752 || p == 761:
-		return "Dallas–Fort Worth"
-	case p == 191:
-		return "Philadelphia"
-	case p >= 21 && p <= 22:
-		return "Boston"
-	case p == 303 || p == 311:
-		return "Atlanta"
-	case p == 331 || p == 332:
-		return "Miami"
-	case p == 981:
-		return "Seattle"
-	case p == 802:
-		return "Denver"
-	case p == 200 || p == 202 || p == 203 || p == 204 || p == 205:
-		return "Washington"
-	}
-	return ""
+	return zipMarket(settings.ZIP)
 }
 
 var states = map[string]string{
@@ -116,7 +57,32 @@ var states = map[string]string{
 	"sc": "South Carolina", "sd": "South Dakota", "tn": "Tennessee", "tx": "Texas", "ut": "Utah", "vt": "Vermont", "va": "Virginia", "wa": "Washington",
 	"wv": "West Virginia", "wi": "Wisconsin", "wy": "Wyoming",
 }
-var stateTag = regexp.MustCompile(`(?:\(([A-Z]{2})\)|,\s*([A-Z]{2})(?:\b|$))`)
+
+const nationalLocalPrefix = "national:"
+
+func localCategory(key string) bool {
+	return key == "locals" || strings.HasPrefix(key, nationalLocalPrefix)
+}
+
+var affiliateNetworks = map[string]string{
+	"WABC": "ABC", "KABC": "ABC", "WLS": "ABC", "WHOI": "ABC", "WQAD": "ABC", "KGO": "ABC", "KTRK": "ABC", "WFAA": "ABC", "WPVI": "ABC", "WCVB": "ABC", "WSB": "ABC", "WPLG": "ABC", "KOMO": "ABC", "KMGH": "ABC", "WJLA": "ABC", "WICS": "ABC", "WTVO": "ABC",
+	"WNBC": "NBC", "KNBC": "NBC", "WMAQ": "NBC", "WEEK": "NBC", "KWQC": "NBC", "KNTV": "NBC", "KPRC": "NBC", "KXAS": "NBC", "WCAU": "NBC", "WBTS": "NBC", "WXIA": "NBC", "WTVJ": "NBC", "KING": "NBC", "KUSA": "NBC", "WRC": "NBC", "WAND": "NBC", "WREX": "NBC",
+	"WCBS": "CBS", "KCBS": "CBS", "WBBM": "CBS", "WMBD": "CBS", "WHBF": "CBS", "KPIX": "CBS", "KHOU": "CBS", "KTVT": "CBS", "KYW": "CBS", "WBZ": "CBS", "WANF": "CBS", "WFOR": "CBS", "KIRO": "CBS", "KCNC": "CBS", "WUSA": "CBS", "WCIA": "CBS", "WIFR": "CBS",
+	"WNYW": "FOX", "KTTV": "FOX", "WFLD": "FOX", "WYZZ": "FOX", "KLJB": "FOX", "KTVU": "FOX", "KRIV": "FOX", "KDFW": "FOX", "WTXF": "FOX", "WFXT": "FOX", "WAGA": "FOX", "KCPQ": "FOX", "KDVR": "FOX", "WTTG": "FOX", "WRSP": "FOX", "WQRF": "FOX",
+	"WTVP": "PBS", "WILL": "PBS", "WXTV": "UNIVISION", "KMEX": "UNIVISION", "WGBO": "UNIVISION",
+}
+
+func affiliateNetwork(s Source, callsign string) string {
+	for _, label := range []string{s.Name, s.Group} {
+		if network := localNetwork.FindString(label); network != "" {
+			return strings.ToUpper(network)
+		}
+	}
+	if network := affiliateNetworks[callsign]; network != "" {
+		return network
+	}
+	return stations[callsign].Network
+}
 
 type family struct {
 	key, name string
@@ -136,41 +102,35 @@ func taxonomy(s Source, settings Settings) []family {
 		}
 		return false
 	}
-	if st := station(s.Name); st != "" || contains("local", "locals", "affiliate", "affiliates") {
-		m := stations[st]
-		state := states[strings.ToLower(m.State)]
-		namedState := stateTag.FindStringSubmatch(s.Name + " " + group)
-		if state == "" && len(namedState) > 0 {
-			state = states[strings.ToLower(namedState[1]+namedState[2])]
-		}
-		if state == "" {
-			state = "Unassigned"
-		}
-		net := strings.ToUpper(localNetwork.FindString(s.Name + " " + group))
-		if net == "" {
+	if adultSource(s) {
+		return []family{{"adult", "Adult", 95, false}}
+	}
+	if alwaysOn(s) {
+		return []family{{"247", "24/7", 65, false}}
+	}
+	if isEvent(s) {
+		return []family{{"events", "PPV / Events", 66, false}}
+	}
+	st := station(s.Name)
+	if near := homeMarket(settings); near != "" && sourceInMarket(s, st, near) {
+		return []family{{"locals", "Locals", 20, false}}
+	}
+	if st != "" || qualifiedLocal(s) != "" || contains("local", "locals", "affiliate", "affiliates") {
+		net := affiliateNetwork(s, st)
+		switch net {
+		case "ABC", "NBC", "CBS", "FOX", "PBS", "CW":
+		default:
 			net = "Other"
 		}
-		out := []family{{"us-local:" + normal(state) + ":" + normal(net), "US Locals / " + state + " / " + net, 40, false}}
-		if near := zipMarket(settings.ZIP); near != "" && near == m.Name {
-			out = append(out, family{"locals", "Locals", 20, false})
-		}
-		return out
+		return []family{{nationalLocalPrefix + strings.ToLower(net), "National " + net, 40, false}}
 	}
 	if label != "" && seasonal.MatchString(label) {
 		return []family{{"provider:" + label, regionPrefix.ReplaceAllString(group, ""), 80, true}}
 	}
 	switch {
-	case contains("adult", "xxx") || strings.HasPrefix(group, "18+"):
-		return []family{{"adult", "Adult", 95, false}}
-	case contains("24 7", "247"):
-		return []family{{"247", "24/7", 65, false}}
-	case isEvent(s):
-		return []family{{"events", "PPV / Events", 66, false}}
-	case contains("entertainment", "general", "variety"):
-		return []family{{"entertainment", "Entertainment", 10, false}}
-	case contains("news"):
+	case contains("news", "business news", "weather", "cspan", "c span", "bloomberg", "cnbc", "msnbc", "cnn"):
 		return []family{{"news", "News", 25, false}}
-	case contains("sports", "sport", "espn", "nfl", "nba", "mlb", "nhl", "mls", "premier league", "f1"):
+	case contains("sports", "sport", "espn", "nfl", "nba", "mlb", "nhl", "mls", "premier league", "f1", "football", "soccer", "cricket", "rugby", "racing", "hockey", "basketball", "baseball", "golf", "tennis", "motor sports", "motorsport", "bein", "dazn", "kayo", "flosports", "flo sports", "ifollow", "league pass", "triller", "nfhs") || label == "fite":
 		out := []family{{"sports", "Sports", 45, false}}
 		if settings.SportsSubgroups {
 			for _, league := range []string{"nfl", "nba", "mlb", "nhl", "mls", "premier league", "f1"} {
@@ -184,14 +144,16 @@ func taxonomy(s Source, settings Settings) []family {
 			}
 		}
 		return out
-	case contains("movie", "movies", "cinema", "films", "hbo"):
+	case contains("movie", "movies", "cinema", "films", "hbo", "cinemax", "starz", "showtime", "turner classic movies", "tcm"):
 		return []family{{"movies", "Movies", 30, false}}
-	case contains("kids", "children", "cartoons", "cbeebies", "nickelodeon"):
+	case contains("kids", "children", "cartoon", "cartoons", "cbeebies", "nickelodeon", "nick jr", "disney channel", "disney junior", "disney xd", "babytv", "pbs kids"):
 		return []family{{"kids", "Kids", 32, false}}
-	case contains("documentary", "documentaries", "discovery", "nature"):
+	case contains("documentary", "documentaries", "discovery", "nature", "national geographic", "nat geo", "animal planet", "smithsonian", "science channel", "history channel"):
 		return []family{{"documentary", "Documentary", 34, false}}
-	case contains("music"):
+	case contains("music", "radio", "mtv", "stingray", "vevo"):
 		return []family{{"music", "Music", 36, false}}
+	case contains("entertainment", "general", "variety", "lifestyle", "reality", "comedy", "drama", "talk shows", "food network", "hgtv", "travel channel", "game show"):
+		return []family{{"entertainment", "Entertainment", 10, false}}
 	case label != "" && !containsOnlyRegion(label):
 		return []family{{"provider:" + label, regionPrefix.ReplaceAllString(group, ""), 80, true}}
 	case contains("uk", "british", "united kingdom"):
@@ -201,8 +163,19 @@ func taxonomy(s Source, settings Settings) []family {
 	case contains("au", "australia"):
 		return []family{{"australia", "Australia", 52, false}}
 	default:
-		return []family{{"entertainment", "Entertainment", 10, false}}
+		return []family{{"unsorted", "Unsorted", 90, false}}
 	}
+}
+
+func adultSource(s Source) bool {
+	text := " " + normal(s.Group+" "+s.Name) + " "
+	group := strings.TrimSpace(regionPrefix.ReplaceAllString(s.Group, ""))
+	return strings.Contains(text, " adult ") || strings.Contains(text, " xxx ") || strings.HasPrefix(group, "18+")
+}
+
+func alwaysOn(s Source) bool {
+	text := " " + normal(s.Group+" "+s.Name) + " "
+	return strings.Contains(text, " 24 7 ") || strings.Contains(text, " 247 ") || strings.Contains(text, " always on ")
 }
 
 var teamLabel = regexp.MustCompile(`(?i)^(?:nfl|nba|mlb|nhl|mls)\s+.+`)
@@ -256,15 +229,113 @@ func guideKeys(guide []Programme, now time.Time) []string {
 }
 
 type candidate struct {
+	eventFromGuide         bool
+	eventLocalCutoff       bool
+	event                  Programme
+	untimedMatchup         string
+	idleSource             string
+	idleFamily             family
+	idleNumber             int
 	source                 Source
 	guide                  []Programme
 	aliases                []string
 	geo, variant, callsign string
 	forced                 int
+	placement              string
+	categories             []family
 }
 type cluster struct {
 	parent, size, forced   int
 	variant, callsign, geo string
+}
+
+func (c candidate) withForcedAlias() candidate {
+	if c.forced != 0 {
+		c.aliases = append(c.aliases, fmt.Sprintf("forced:%d", c.forced))
+	}
+	return c
+}
+
+func mergeArchiveGuide(s *State, members []candidate, selected int, guide []Programme, now time.Time) []Programme {
+	type listing struct {
+		Programme
+		source  int
+		archive bool
+		dropped bool
+	}
+	var merged []listing
+	for i, c := range members {
+		if i == selected || archiveProvider(s, c.source) == nil {
+			continue
+		}
+		earliest := now.Add(-time.Duration(c.source.ArchiveDays) * 24 * time.Hour)
+		for _, p := range c.guide {
+			if !p.Stop.After(now) && !p.Start.Truncate(time.Minute).Before(earliest) {
+				merged = append(merged, listing{Programme: p, source: i, archive: true})
+			}
+		}
+	}
+	if len(merged) == 0 {
+		return guide
+	}
+	var earliest time.Time
+	if selected >= 0 && archiveProvider(s, members[selected].source) != nil {
+		earliest = now.Add(-time.Duration(members[selected].source.ArchiveDays) * 24 * time.Hour)
+	}
+	for _, p := range guide {
+		archive := !earliest.IsZero() && !p.Stop.After(now) && !p.Start.Truncate(time.Minute).Before(earliest)
+		merged = append(merged, listing{Programme: p, source: selected, archive: archive})
+	}
+	sort.SliceStable(merged, func(i, j int) bool {
+		if merged[i].Start.Equal(merged[j].Start) {
+			return merged[i].source == selected && merged[j].source != selected
+		}
+		return merged[i].Start.Before(merged[j].Start)
+	})
+	out := make([]Programme, 0, len(merged))
+	for i := range merged {
+		a := &merged[i]
+		if a.dropped {
+			continue
+		}
+		for j := i + 1; j < len(merged) && merged[j].Start.Sub(a.Start) <= archiveListingTolerance; j++ {
+			b := &merged[j]
+			if b.dropped {
+				continue
+			}
+			if (a.archive || b.archive) && a.source != b.source && !a.Stop.After(now) && !b.Stop.After(now) &&
+				sameArchiveListing(a.Programme, b.Programme) {
+				if !a.archive && b.archive || a.archive == b.archive && b.source == selected {
+					a.dropped = true
+					break
+				}
+				b.dropped = true
+			}
+		}
+		if !a.dropped && (len(out) == 0 || !a.Start.Equal(out[len(out)-1].Start)) {
+			out = append(out, a.Programme)
+		}
+	}
+	return out
+}
+
+func (c candidate) idleSlot(service *eventService, synthetic bool, forced map[string]int) candidate {
+	c.idleSource = c.source.ID
+	var key string
+	c.idleFamily, c.idleNumber, key = idleSlotInfo(c.source, service)
+	c.event, c.guide, c.aliases = Programme{}, nil, nil
+	c.eventFromGuide, c.eventLocalCutoff = false, false
+	c.untimedMatchup = ""
+	c.geo = region(c.source)
+	id := c.source.ID + ":idle"
+	if assignment := forced[id]; synthetic || assignment != 0 {
+		c.source.ID = id
+		c.forced = assignment
+	}
+	if key != "" {
+		c.aliases = append(c.aliases, key)
+	}
+	return c.withForcedAlias()
 }
 
 var geography = regexp.MustCompile(`(?i)^\s*[|\[( ]*(us|usa|uk|gb|ca|can|au|ie|nz)(?:[|\]) :_-]|$)`)
@@ -293,7 +364,45 @@ func region(s Source) string {
 }
 
 func rebuild(s *State, now time.Time) {
+	aliases := s.categoryAliasIndex()
+	resolvedCategories := make(map[string]string)
+	legacyCutoffs := s.CatalogVersion == 11
 	s.CatalogVersion = catalogVersion
+	previousGuideEvents := map[string]Programme{}
+	previousGuideWindows := map[string]EventWindow{}
+	previousIdle := map[int]bool{}
+	previousPrimary := map[int]string{}
+	for _, c := range s.Channels {
+		if len(c.Sources) != 0 {
+			previousPrimary[c.ID] = c.Sources[0].ID
+		}
+		if c.IdleSlot != nil {
+			previousIdle[c.ID] = true
+		}
+		if len(c.EventWindows) == 0 && c.Event != nil && c.EventFromGuide {
+			previousGuideEvents[eventKey(*c.Event)] = *c.Event
+		}
+		for id, window := range c.EventWindows {
+			if window.FromGuide {
+				key := eventKey(window.Programme)
+				if !window.Inferred {
+					previousGuideWindows[id] = window
+					if old := previousGuideEvents[key]; !legacyCutoffs && !window.LocalCutoff && window.Stop.After(old.Stop) {
+						previousGuideEvents[key] = window.Programme
+					}
+				}
+			}
+		}
+		for _, source := range c.Sources {
+			base, _, synthetic := strings.Cut(source.ID, ":event:")
+			if synthetic && s.Forced[base] == c.ID {
+				if s.Forced[source.ID] == 0 {
+					s.Forced[source.ID] = c.ID
+				}
+				delete(s.Forced, base)
+			}
+		}
+	}
 	var providers []*Provider
 	for _, p := range s.Providers {
 		if p.Enabled {
@@ -307,31 +416,104 @@ func rebuild(s *State, now time.Time) {
 		return providers[i].ID < providers[j].ID
 	})
 	var list []candidate
+	legacyAssignments := map[int]int{}
+	eventsByAssignment := map[int][]Programme{}
 	s.Reviews = nil
+	rules := prepareLineupRules(s.LineupRules)
 	for _, p := range providers {
-		groups, decisions := providerLanguage(p, s.Rules, s.Settings.IncludeSpanish)
+		groups, decisions := liveSourceDecisions(s, p, rules)
 		for _, group := range groups {
 			if group.Decision == "review" {
 				s.Reviews = append(s.Reviews, Review{ID: group.ID, Provider: p.ID, Group: group.Label, Reason: group.Reason, Count: group.Count, English: group.English, NonEnglish: group.NonEnglish})
 			}
 		}
 		for _, source := range p.Streams {
-			if decisions[source.ID] != "keep" {
+			decision := decisions[source.ID]
+			if decision.action != "keep" {
 				continue
 			}
 			guide := p.Guide[strings.ToLower(strings.TrimSpace(source.TVG))]
-			isEventSource := isEvent(source)
-			if isEventSource && len(guide) == 0 && emptyEvent.MatchString(source.Name) {
-				continue
-			}
+			always := alwaysOn(source)
+			service := serviceForSlot(source)
+			explicitIdle := emptyEvent.MatchString(source.Name)
+			isEventSource := explicitIdle || !always && (isEvent(source) || eventSlotSource(source, service))
 			c := candidate{source: source, guide: guide, variant: strings.ReplaceAll(strings.ToLower(shift.FindString(source.Name)), " ", ""), callsign: station(source.Name), forced: s.Forced[source.ID], geo: region(source)}
-			if c.forced != 0 {
-				c.aliases = append(c.aliases, fmt.Sprintf("forced:%d", c.forced))
+			if decision.category != "" && !adultSource(source) {
+				if cat := s.Categories[decision.category]; cat != nil && cat.Key != "adult" && !strings.HasPrefix(cat.Key, "event-slots:") {
+					c.categories = []family{{cat.Key, cat.Name, cat.Order, cat.Dynamic}}
+				}
 			}
-			if knownEvent := scheduledEventKey(source); isEventSource && knownEvent != "" {
-				c.aliases = append(c.aliases, knownEvent)
+			c.placement = decision.rule
+			if always {
+				c.variant = "247:" + c.variant
 			}
-			if !isEventSource || len(guide) > 0 {
+			if isEventSource {
+				c.callsign, c.geo, c.variant = "", "", ""
+				if adultSource(source) {
+					c.variant = "adult:"
+				}
+				if explicitIdle {
+					list = append(list, c.idleSlot(service, false, s.Forced))
+					continue
+				}
+				event, schedule, fromGuide, localCutoff, finishedMatchup := scheduledEvent(source, guide, now)
+				c.event, c.eventFromGuide, c.eventLocalCutoff = event, fromGuide, localCutoff
+				if len(schedule) > 0 {
+					assigned := -1
+					for i, entry := range schedule {
+						if assigned == -1 || entry.Start.Before(schedule[assigned].Start) {
+							assigned = i
+						}
+					}
+					idle := c
+					idle.forced = 0
+					seen := map[string]bool{}
+					for i, entry := range schedule {
+						key := eventKey(entry)
+						if seen[key] {
+							continue
+						}
+						seen[key] = true
+						eventCandidate := c
+						eventCandidate.event, eventCandidate.eventFromGuide = entry, true
+						hash := sha256.Sum256([]byte(key))
+						eventCandidate.source.ID = fmt.Sprintf("%s:event:%x", source.ID, hash[:12])
+						eventCandidate.forced = s.Forced[eventCandidate.source.ID]
+						if i == assigned {
+							if eventCandidate.forced == 0 && c.forced != 0 {
+								legacyAssignments[len(list)] = c.forced
+							}
+							if id := s.Identities["source:"+source.ID]; previousIdle[id] && s.Identities["source:"+eventCandidate.source.ID] == 0 {
+								s.Identities["source:"+eventCandidate.source.ID] = id
+							}
+						}
+						eventCandidate.aliases = []string{key}
+						list = append(list, eventCandidate.withForcedAlias())
+					}
+					list = append(list, idle.idleSlot(service, false, s.Forced))
+					delete(s.Forced, source.ID)
+					continue
+				}
+				if !event.Start.IsZero() {
+					list = append(list, c.idleSlot(service, true, s.Forced))
+					key := eventKey(event)
+					c.aliases = append(c.aliases, key)
+					if c.forced != 0 {
+						if previous, ok := previousGuideEvents[key]; ok && !fromGuide {
+							event = previous
+						}
+						eventsByAssignment[c.forced] = append(eventsByAssignment[c.forced], event)
+					}
+				} else {
+					if title, key := untimedMatchup(source.Name); !localCutoff && !finishedMatchup && key != "" {
+						c.untimedMatchup = title
+						c.aliases = append(c.aliases, key)
+					} else {
+						list = append(list, c.idleSlot(service, false, s.Forced))
+						continue
+					}
+				}
+			} else {
 				c.aliases = append(c.aliases, guideKeys(guide, now)...)
 				tvg := normalizedTVG(source.TVG)
 				if tvg != "" {
@@ -343,12 +525,109 @@ func rebuild(s *State, now time.Time) {
 				if local := qualifiedLocal(source); local != "" {
 					c.aliases = append(c.aliases, "local:"+local)
 				}
+				if near := homeMarket(s.Settings); near != "" && sourceInMarket(source, c.callsign, near) {
+					if network := affiliateNetwork(source, c.callsign); network != "" && !localSubservice.MatchString(normal(source.Name)) {
+						c.aliases = append(c.aliases, "home-network:"+near+":"+network)
+					}
+				}
 				name := normalizedName(source.Name)
 				if len(name) >= 3 && (c.callsign != "" || !strings.Contains(normal(source.Group), "local")) {
 					c.aliases = append(c.aliases, "name:"+name)
 				}
 			}
-			list = append(list, c)
+			if !isEventSource && adultSource(source) {
+				c.variant = "adult:" + c.variant
+			}
+			list = append(list, c.withForcedAlias())
+		}
+	}
+	type matchupAlias struct {
+		key   string
+		clock []string
+	}
+	matchupKeys := map[string]matchupAlias{}
+	for _, c := range list {
+		if c.untimedMatchup == "" {
+			continue
+		}
+		base := untimedMatchupKey(c.untimedMatchup, "")
+		if key := c.aliases[0]; key != base {
+			clock := matchupClock(c.source.Name)
+			if old, ok := matchupKeys[base+c.variant]; !ok {
+				matchupKeys[base+c.variant] = matchupAlias{key, clock}
+			} else if old.key != key || old.clock[3] != "" && clock[3] != "" && !strings.EqualFold(old.clock[3], clock[3]) {
+				matchupKeys[base+c.variant] = matchupAlias{}
+			} else if old.clock[3] == "" && clock[3] != "" {
+				matchupKeys[base+c.variant] = matchupAlias{key, clock}
+			}
+		}
+	}
+	for i := range list {
+		c := &list[i]
+		if c.untimedMatchup != "" {
+			base := untimedMatchupKey(c.untimedMatchup, "")
+			if inherited := matchupKeys[base+c.variant]; inherited.key != "" && c.aliases[0] == base {
+				c.aliases[0] = inherited.key
+			}
+		}
+	}
+	timedMatchups := map[string][]candidate{}
+	for _, c := range list {
+		if !c.event.Start.IsZero() && c.event.Stop.After(now.Add(-24*time.Hour)) &&
+			!c.event.Start.After(now.Add(24*time.Hour)) && matchup.MatchString(c.event.Title) {
+			key := untimedMatchupKey(c.event.Title, "") + c.variant
+			timedMatchups[key] = append(timedMatchups[key], c)
+		}
+	}
+	var simulcastSlots []candidate
+	for i := range list {
+		c := &list[i]
+		if c.untimedMatchup == "" {
+			continue
+		}
+		base := untimedMatchupKey(c.untimedMatchup, "")
+		clock := strings.TrimPrefix(c.aliases[0], base+":")
+		if clock == base {
+			clock = ""
+		}
+		advertised := matchupClock(c.source.Name)
+		if advertised == nil && clock != "" {
+			advertised = matchupKeys[base+c.variant].clock
+		}
+		key := ""
+		for _, timed := range timedMatchups[base+c.variant] {
+			if timed.source.Provider == c.source.Provider {
+				continue
+			}
+			if !matchesKickoff(advertised, clock, timed.event.Start) {
+				continue
+			}
+			event := eventKey(timed.event)
+			if key != "" && key != event {
+				key = ""
+				break
+			}
+			key = event
+		}
+		if key != "" {
+			simulcastSlots = append(simulcastSlots, c.idleSlot(serviceForSlot(c.source), true, s.Forced))
+			c.aliases[0] = key
+		}
+	}
+	list = append(list, simulcastSlots...)
+	for i, id := range legacyAssignments {
+		events := eventsByAssignment[id]
+		apply := len(events) == 0
+		for _, event := range events {
+			if (!event.Start.After(now) && event.Stop.After(now)) || eventKey(event) == eventKey(list[i].event) {
+				apply = true
+				break
+			}
+		}
+		if apply {
+			s.Forced[list[i].source.ID] = id
+			list[i].forced = id
+			list[i] = list[i].withForcedAlias()
 		}
 	}
 	sort.Slice(s.Reviews, func(i, j int) bool {
@@ -358,6 +637,7 @@ func rebuild(s *State, now time.Time) {
 		return s.Reviews[i].ID < s.Reviews[j].ID
 	})
 	sets := make([]cluster, len(list))
+	matches := make(map[string]string)
 	for i, c := range list {
 		sets[i] = cluster{i, 1, c.forced, c.variant, c.callsign, c.geo}
 	}
@@ -370,6 +650,7 @@ func rebuild(s *State, now time.Time) {
 	}
 	compatible := func(x, y string) bool { return x == "" || y == "" || x == y }
 	join := func(i, j int, key string) bool {
+		left, right := list[i].source.ID, list[j].source.ID
 		i, j = root(i), root(j)
 		if i == j {
 			return true
@@ -387,6 +668,11 @@ func rebuild(s *State, now time.Time) {
 			i, j = j, i
 			a, b = b, a
 		}
+		for _, id := range []string{left, right} {
+			if matches[id] == "" {
+				matches[id] = strings.SplitN(key, ":", 2)[0]
+			}
+		}
 		a.size += b.size
 		if a.forced == 0 {
 			a.forced = b.forced
@@ -401,7 +687,7 @@ func rebuild(s *State, now time.Time) {
 		sets[j].parent = i
 		return true
 	}
-	for _, class := range []string{"forced:", "epg:", "tvg:", "station:", "local:", "event:", "name:"} {
+	for _, class := range []string{"forced:", "epg:", "tvg:", "station:", "local:", "home-network:", "event:", "slot:", "name:"} {
 		index := map[string][]int{}
 		for i, c := range list {
 			for _, key := range c.aliases {
@@ -431,6 +717,14 @@ func rebuild(s *State, now time.Time) {
 		groups[r] = append(groups[r], c)
 	}
 	used := map[int]bool{}
+	promoted := map[int]bool{}
+	for _, c := range list {
+		if !c.event.Start.IsZero() {
+			if id := s.Identities["source:"+c.source.ID]; previousIdle[id] {
+				promoted[id] = true
+			}
+		}
+	}
 	out := make([]Channel, 0, len(groups))
 	// Reserve explicit IDs before assigning automatic IDs.
 	for _, r := range order {
@@ -439,13 +733,18 @@ func rebuild(s *State, now time.Time) {
 		}
 	}
 	seenCategories := map[string]bool{}
+	idleSources := map[int][]string{}
+	slotEvents := map[string][]Programme{}
 	for _, r := range order {
 		members := groups[r]
 		id := sets[r].forced
 		if id == 0 {
+			idAvailable := func(id int) bool {
+				return id != 0 && !used[id] && !(members[0].idleSource != "" && promoted[id])
+			}
 			count := map[int]int{}
 			for _, c := range members {
-				if old := s.Identities["source:"+c.source.ID]; old != 0 && !used[old] {
+				if old := s.Identities["source:"+c.source.ID]; idAvailable(old) {
 					count[old]++
 				}
 			}
@@ -457,7 +756,7 @@ func rebuild(s *State, now time.Time) {
 			if id == 0 {
 				for _, c := range members {
 					for _, key := range c.aliases {
-						if old := s.Identities[key+":"+c.variant+":"+c.geo+":"+c.callsign]; old != 0 && !used[old] {
+						if old := s.Identities[key+":"+c.variant+":"+c.geo+":"+c.callsign]; idAvailable(old) {
 							id = old
 							break
 						}
@@ -473,14 +772,40 @@ func rebuild(s *State, now time.Time) {
 			s.NextChannel++
 		}
 		used[id] = true
+		if sets[r].forced != 0 {
+			primary := previousPrimary[id]
+			for i := 1; i < len(members); i++ {
+				if members[i].source.ID == primary {
+					c := members[i]
+					copy(members[1:i+1], members[:i])
+					members[0] = c
+					break
+				}
+			}
+		}
 		name := streamName(members[0].source.Name)
 		if name == "" {
 			name = members[0].source.Name
 		}
+		if strings.TrimSpace(name) == "" && members[0].idleFamily.key != "" {
+			name = members[0].idleFamily.name + " slot"
+		}
 		channel := Channel{ID: id, Name: name}
-		categories := map[string]bool{}
-		future := 0
+		guideEvents := map[string]Programme{}
+		var earliestStart, latestStop time.Time
 		for _, c := range members {
+			if c.eventFromGuide && !c.eventLocalCutoff {
+				key := eventKey(c.event)
+				if old := guideEvents[key]; c.event.Stop.After(old.Stop) {
+					guideEvents[key] = c.event
+				}
+			}
+		}
+		categories := map[string]bool{}
+		var assignedCategory string
+		schoolLabel := ""
+		future, selectedGuide := 0, -1
+		for memberIndex, c := range members {
 			s.Identities["source:"+c.source.ID] = id
 			for _, key := range c.aliases {
 				if !strings.HasPrefix(key, "epg:") {
@@ -488,21 +813,87 @@ func rebuild(s *State, now time.Time) {
 				}
 			}
 			channel.Sources = append(channel.Sources, c.source)
+			if reason := matches[c.source.ID]; reason != "" {
+				if channel.Matches == nil {
+					channel.Matches = map[string]string{}
+				}
+				channel.Matches[c.source.ID] = reason
+			}
+			if c.placement != "" {
+				if channel.Placements == nil {
+					channel.Placements = map[string]string{}
+				}
+				channel.Placements[c.source.ID] = c.placement
+			}
+			if c.idleSource != "" {
+				idleSources[id] = append(idleSources[id], c.idleSource)
+				if channel.IdleSlot == nil || channel.IdleSlot.Number < 0 && c.idleNumber >= 0 {
+					channel.IdleSlot = &IdleEventSlot{Number: c.idleNumber}
+				}
+			}
+			if channel.UntimedMatchup == "" {
+				channel.UntimedMatchup = c.untimedMatchup
+			}
+			if !c.event.Start.IsZero() || c.untimedMatchup != "" {
+				if nfhsLabel.MatchString(c.source.Group) || nfhsLabel.MatchString(c.source.Name) {
+					schoolLabel = "NFHS"
+				} else if schoolLabel == "" && schoolEventLabel.MatchString(c.source.Group) {
+					schoolLabel = "High School"
+				}
+			}
+			if !c.event.Start.IsZero() {
+				key := eventKey(c.event)
+				window := EventWindow{Programme: c.event, FromGuide: c.eventFromGuide, LocalCutoff: c.eventLocalCutoff}
+				if !window.FromGuide {
+					if previous, ok := previousGuideWindows[c.source.ID]; ok && eventKey(previous.Programme) == key {
+						window = previous
+					} else if current, ok := guideEvents[key]; ok {
+						window.Stop, window.FromGuide, window.Inferred = current.Stop, true, true
+					} else if previous, ok := previousGuideEvents[key]; ok {
+						window.Stop, window.FromGuide, window.Inferred = previous.Stop, true, true
+					}
+				}
+				if earliestStart.IsZero() || window.Start.Before(earliestStart) {
+					earliestStart = window.Start
+				}
+				if window.Stop.After(latestStop) {
+					latestStop = window.Stop
+				}
+				if channel.EventWindows == nil {
+					channel.EventWindows = make(map[string]EventWindow)
+				}
+				channel.EventWindows[c.source.ID] = window
+				if channel.Event == nil || window.FromGuide && !channel.EventFromGuide {
+					event := window.Programme
+					channel.Event = &event
+					channel.EventFromGuide = window.FromGuide
+				}
+			}
 			coverage := 0
 			for _, programme := range c.guide {
 				if programme.Stop.After(now) {
 					coverage++
 				}
 			}
-			if coverage > future {
+			if coverage > future || len(channel.Guide) == 0 && len(c.guide) > 0 && c.source.ArchiveDays > 0 {
 				future = coverage
 				channel.Guide = c.guide
+				selectedGuide = memberIndex
 			}
-			for _, f := range taxonomy(c.source, s.Settings) {
-				if !categories[f.key] {
-					categories[f.key] = true
-					channel.Categories = append(channel.Categories, f.key)
+			families := c.categories
+			if len(families) == 0 {
+				families = taxonomy(c.source, s.Settings)
+			}
+			if !adultSource(c.source) {
+				if c.idleFamily.key != "" {
+					families = []family{c.idleFamily}
+				} else if !c.event.Start.IsZero() || c.untimedMatchup != "" {
+					families = []family{{"events", "PPV / Events", 66, false}}
+				} else if len(c.categories) != 0 && assignedCategory == "" {
+					assignedCategory = families[0].key
 				}
+			}
+			for _, f := range families {
 				seenCategories[f.key] = true
 				cat := s.Categories[f.key]
 				if cat == nil {
@@ -514,12 +905,81 @@ func rebuild(s *State, now time.Time) {
 					}
 				}
 				cat.LastSeen = now
+				key := f.key
+				if len(s.CategoryAliases) != 0 {
+					if cached := resolvedCategories[key]; cached != "" {
+						key = cached
+					} else {
+						key = aliases.target(key)
+						resolvedCategories[f.key] = key
+					}
+				}
+				if !categories[key] {
+					categories[key] = true
+					channel.Categories = append(channel.Categories, key)
+				}
+			}
+		}
+		if channel.Event != nil {
+			channel.Event.Start = earliestStart
+			channel.Event.Stop = latestStop
+			channel.Name = channel.Event.Title
+			channel.Guide = []Programme{*channel.Event}
+			channel.UntimedMatchup = ""
+		} else if channel.UntimedMatchup != "" {
+			channel.Name = channel.UntimedMatchup
+		} else if channel.IdleSlot == nil && len(members) > 1 {
+			channel.Guide = mergeArchiveGuide(s, members, selectedGuide, channel.Guide, now)
+		}
+		if channel.Event != nil || channel.UntimedMatchup != "" {
+			channel.IdleSlot = nil
+			if channel.Event != nil {
+				for _, source := range channel.Sources {
+					base, _, _ := strings.Cut(source.ID, ":event:")
+					slotEvents[base] = append(slotEvents[base], *channel.Event)
+				}
+			}
+		}
+		if schoolLabel != "" && !schoolEventPrefix.MatchString(channel.Name) {
+			channel.Name = schoolLabel + ": " + channel.Name
+		}
+		if categories["adult"] {
+			channel.Categories = []string{"adult"}
+		} else if canMoveChannel(&channel) {
+			if key := s.ChannelCategories[id]; s.Categories[key] != nil {
+				assignedCategory = key
+			}
+			if assignedCategory != "" {
+				channel.Categories = []string{aliases.target(assignedCategory)}
 			}
 		}
 		out = append(out, channel)
 	}
+	for _, channel := range out {
+		if channel.IdleSlot != nil {
+			for _, source := range idleSources[channel.ID] {
+				channel.IdleSlot.Events = append(channel.IdleSlot.Events, slotEvents[source]...)
+			}
+		}
+	}
+	assignable := make(map[string]bool)
+	for _, rule := range rules {
+		if rule.Category != "" {
+			assignable[rule.Category] = true
+		}
+	}
+	for _, key := range s.SourceCategories {
+		assignable[key] = true
+	}
+	for _, key := range s.ChannelCategories {
+		assignable[key] = true
+	}
+	for _, rule := range s.CategoryAliases {
+		assignable[rule.Source], assignable[rule.Target] = true, true
+	}
 	for k, c := range s.Categories {
-		if c.Dynamic && !seenCategories[k] && now.Sub(c.LastSeen) >= 24*time.Hour {
+		if strings.HasPrefix(k, "us-local:") || k == "locals" && !seenCategories[k] && !assignable[k] ||
+			c.Dynamic && !seenCategories[k] && !assignable[k] && now.Sub(c.LastSeen) >= 24*time.Hour {
 			delete(s.Categories, k)
 		}
 	}

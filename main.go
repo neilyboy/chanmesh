@@ -13,9 +13,11 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/http/pprof"
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -24,12 +26,18 @@ import (
 var assets embed.FS
 
 type App struct {
-	store     *Store
-	scheduler *Scheduler
-	exports   GuideCache
-	admin     [32]byte
-	tuner     Tuner
-	hls       *HLS
+	store          *Store
+	scheduler      *Scheduler
+	exports        GuideCache
+	admin          [32]byte
+	tuner          Tuner
+	hls            *HLS
+	vod            *vodLibrary
+	logoOnce       sync.Once
+	logoCache      *vodImages
+	adminJobs      adminJobs
+	deviceReceipts deviceReceipts
+	deviceActivity deviceActivity
 }
 
 func main() {
@@ -37,14 +45,14 @@ func main() {
 	dir := flag.String("data", "data", "private database directory")
 	flag.Parse()
 	pass := os.Getenv("CHANMESH_ADMIN_PASSWORD")
-	if len(pass) < 12 {
-		log.Fatal("set CHANMESH_ADMIN_PASSWORD to at least 12 characters")
-	}
 	store, err := openStore(*dir)
 	if err != nil {
 		log.Fatal(err)
 	}
 	defer store.db.Close()
+	if state, _ := store.snapshot(); state.AdminPasswordHash == nil && len(pass) < 12 {
+		log.Fatal("set CHANMESH_ADMIN_PASSWORD to at least 12 characters")
+	}
 	if state, _ := store.snapshot(); state.CatalogVersion != catalogVersion && len(state.Providers) > 0 {
 		if err := store.update(func(s *State) error { rebuild(s, time.Now()); return nil }); err != nil {
 			log.Fatal(err)
@@ -53,13 +61,14 @@ func main() {
 	scheduler := &Scheduler{store: store, fetcher: newFetcher(), wake: make(chan struct{}, 1)}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	app := &App{store: store, scheduler: scheduler, admin: sha256.Sum256([]byte(pass)), tuner: DisabledTuner{}}
+	app := &App{store: store, scheduler: scheduler, admin: sha256.Sum256([]byte(pass)), tuner: DisabledTuner{}, vod: newVODLibrary()}
 	if os.Getenv("CHANMESH_DISABLE_PLAYBACK") != "1" {
 		engine := newStreamEngine(ctx, func() *State { s, _ := store.snapshot(); return s })
 		app.tuner = engine
 		app.hls = newHLS(engine, os.Getenv("CHANMESH_ENABLE_NVENC") == "1")
 	}
 	go scheduler.run(ctx)
+	go app.vod.run(ctx, store)
 	go app.watch(ctx)
 	srv := &http.Server{Addr: *addr, Handler: app.handler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, BaseContext: func(_ net.Listener) context.Context { return ctx }}
 	go func() {
@@ -83,11 +92,22 @@ func (a *App) handler() http.Handler {
 	m.Handle("GET /xmltv.php", http.HandlerFunc(a.epg))
 	m.Handle("GET /player_api.php", http.HandlerFunc(a.xtream))
 	m.Handle("GET /logo/{id}", http.HandlerFunc(a.logo))
+	m.HandleFunc("GET /channel-sources/{id}", a.channelSources)
+	m.HandleFunc("GET /adaptive-quality/{id}", a.adaptiveQuality)
+	m.HandleFunc("GET /img/{id}", a.vodImage)
 	m.Handle("GET /live/{user}/{pass}/{stream}", http.HandlerFunc(a.live))
+	m.HandleFunc("GET /timeshift/{user}/{pass}/{duration}/{start}/{stream}", a.timeshift)
+	m.HandleFunc("GET /movie/{user}/{pass}/{stream}", a.vodPlayback)
+	m.HandleFunc("GET /series/{user}/{pass}/{stream}", a.vodPlayback)
 	m.Handle("GET /stream/{stream}", http.HandlerFunc(a.live))
 	m.Handle("GET /hls/{user}/{pass}/{channel}/{profile}/{file}", http.HandlerFunc(a.hlsOutput))
 	m.Handle("GET /api/events", a.authorize(http.HandlerFunc(a.events)))
 	m.Handle("/api/", a.authorize(http.HandlerFunc(a.api)))
+	m.Handle("GET /debug/pprof/", a.authorize(http.HandlerFunc(pprof.Index)))
+	m.Handle("GET /debug/pprof/cmdline", a.authorize(http.HandlerFunc(pprof.Cmdline)))
+	m.Handle("GET /debug/pprof/profile", a.authorize(http.HandlerFunc(pprof.Profile)))
+	m.Handle("GET /debug/pprof/symbol", a.authorize(http.HandlerFunc(pprof.Symbol)))
+	m.Handle("GET /debug/pprof/trace", a.authorize(http.HandlerFunc(pprof.Trace)))
 	web, _ := fs.Sub(assets, "web/dist")
 	files := http.FileServer(http.FS(web))
 	m.Handle("/", a.authorize(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -115,8 +135,8 @@ func (a *App) authorize(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		name, pass, ok := r.BasicAuth()
-		hash := sha256.Sum256([]byte(pass))
-		if !ok || name != "admin" || subtle.ConstantTimeCompare(hash[:], a.admin[:]) != 1 {
+		state, _ := a.store.snapshot()
+		if !ok || name != "admin" || !a.validAdminPassword(state, pass) {
 			w.Header().Set("WWW-Authenticate", `Basic realm="ChanMesh Admin", charset="UTF-8"`)
 			textJSON(w, 401, map[string]string{"error": "Admin authentication required"})
 			return
@@ -128,6 +148,15 @@ func (a *App) authorize(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func (a *App) validAdminPassword(state *State, pass string) bool {
+	want := a.admin
+	if state.AdminPasswordHash != nil {
+		want = *state.AdminPasswordHash
+	}
+	hash := sha256.Sum256([]byte(pass))
+	return subtle.ConstantTimeCompare(hash[:], want[:]) == 1
 }
 
 func textJSON(w http.ResponseWriter, status int, v any) {
@@ -156,7 +185,11 @@ func (a *App) events(w http.ResponseWriter, r *http.Request) {
 	ticker := time.NewTicker(20 * time.Second)
 	defer ticker.Stop()
 	for {
-		_, changed := a.store.snapshot()
+		state, changed := a.store.snapshot()
+		_, pass, _ := r.BasicAuth()
+		if !a.validAdminPassword(state, pass) {
+			return
+		}
 		if _, err := io.WriteString(w, "data: state\n\n"); err != nil {
 			return
 		}
@@ -171,13 +204,10 @@ func (a *App) events(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) watch(ctx context.Context) {
-	ticker := time.NewTicker(15 * time.Minute)
-	defer ticker.Stop()
 	var lastAlert time.Time
 	first := true
 	for {
 		state, changed := a.store.snapshot()
-		a.exports.get(state, time.Now())
 		threshold := lastAlert
 		for _, alert := range state.Alerts {
 			if alert.Time.After(lastAlert) {
@@ -199,7 +229,6 @@ func (a *App) watch(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-changed:
-		case <-ticker.C:
 		}
 	}
 }
