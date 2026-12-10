@@ -160,24 +160,32 @@ func matchupKickoff(name string) string {
 	return at.Format("15:04")
 }
 
-func matchesKickoff(clock []string, localClock string, start time.Time) bool {
-	if localClock == "" {
-		return true
-	}
+func kickoffLocation(clock []string, fallback *time.Location) *time.Location {
 	if len(clock) == 0 || clock[3] == "" {
-		return start.Format("15:04") == localClock
+		return fallback
 	}
 	zone := strings.ToUpper(clock[3])
 	switch zone {
 	case "ET", "CT", "MT", "PT":
-		loc, err := time.LoadLocation(map[string]string{
+		loc, _ := time.LoadLocation(map[string]string{
 			"ET": "America/New_York", "CT": "America/Chicago", "MT": "America/Denver", "PT": "America/Los_Angeles",
 		}[zone])
-		return err == nil && start.In(loc).Format("15:04") == localClock
+		return loc
 	default:
-		at, err := eventTime(start.Format("2006-01-02"), clock)
-		return err == nil && at.UTC().Format("15:04") == start.UTC().Format("15:04")
+		at, err := eventTime("2000-01-01", clock)
+		if err != nil {
+			return nil
+		}
+		return at.Location()
 	}
+}
+
+func matchesKickoff(clock []string, localClock string, start time.Time) bool {
+	if localClock == "" {
+		return true
+	}
+	loc := kickoffLocation(clock, start.Location())
+	return loc != nil && start.In(loc).Format("15:04") == localClock
 }
 
 func untimedMatchupKey(title, clock string) string {
@@ -338,8 +346,16 @@ func scheduledEvent(source Source, guide []Programme, now time.Time) (Programme,
 			}
 		} else if p.Stop.After(now) {
 			schedule = append(schedule, p)
-		} else if untimedKey != "" && eventTitleKey(p.Title) == untimedKey && matchesKickoff(clockParts, clock, p.Start) {
-			finishedMatchup = true
+		} else if untimedKey != "" && eventTitleKey(p.Title) == untimedKey {
+			loc := kickoffLocation(clockParts, p.Start.Location())
+			if loc != nil {
+				year, month, day := now.In(loc).Date()
+				start := p.Start.In(loc)
+				y, m, d := start.Date()
+				if y == year && m == month && d == day && (clock == "" || start.Format("15:04") == clock) {
+					finishedMatchup = true
+				}
+			}
 		}
 	}
 	if !idleUntil.IsZero() {
