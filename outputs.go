@@ -602,12 +602,8 @@ func (a *App) xtream(w http.ResponseWriter, r *http.Request) {
 					earliest = now.Add(-time.Duration(days) * 24 * time.Hour)
 				}
 			}
-			for _, p := range lineup.programmes(*c) {
-				ended := !p.Stop.After(now)
-				archived := ended && !earliest.IsZero() && !p.Start.Truncate(time.Minute).Before(earliest)
-				if ended && !archived || p.Start.After(to) {
-					continue
-				}
+			programmes := lineup.programmes(*c)
+			appendListing := func(p Programme, archived bool) {
 				entry := map[string]any{"id": fmt.Sprintf("%d-%d", id, p.Start.Unix()), "epg_id": tvgID(id), "channel_id": tvgID(id), "title": base64.StdEncoding.EncodeToString([]byte(p.Title)), "description": "", "lang": p.Language, "start": p.Start.UTC().Format("2006-01-02 15:04:05"), "end": p.Stop.UTC().Format("2006-01-02 15:04:05"), "start_timestamp": strconv.FormatInt(p.Start.Unix(), 10), "stop_timestamp": strconv.FormatInt(p.Stop.Unix(), 10)}
 				if action == "get_simple_data_table" {
 					entry["has_archive"] = 0
@@ -616,9 +612,28 @@ func (a *App) xtream(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 				result = append(result, entry)
+			}
+			for _, p := range programmes {
+				if p.Stop.After(now) && !p.Start.After(to) {
+					appendListing(p, false)
+				}
 				if len(result) >= lim {
 					break
 				}
+			}
+			if !earliest.IsZero() && len(result) < lim {
+				live := len(result)
+				for i := len(programmes) - 1; i >= 0 && len(result) < lim; i-- {
+					p := programmes[i]
+					if p.Start.Truncate(time.Minute).Before(earliest) {
+						break
+					}
+					if !p.Stop.After(now) && !p.Start.After(to) {
+						appendListing(p, true)
+					}
+				}
+				slices.Reverse(result)
+				slices.Reverse(result[len(result)-live:])
 			}
 		}
 		textJSON(w, 200, map[string]any{"epg_listings": result})

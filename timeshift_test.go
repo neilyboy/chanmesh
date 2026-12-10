@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -64,32 +65,42 @@ func TestXtreamArchiveProgrammeListings(t *testing.T) {
 		Sources: []Source{{ID: "p:17", Provider: "p", ArchiveDays: 2}},
 		Guide: []Programme{
 			{Start: now.Add(-72 * time.Hour), Stop: now.Add(-71 * time.Hour), Title: "Too old"},
+			{Start: now.Add(-36 * time.Hour), Stop: now.Add(-35 * time.Hour), Title: "Older archive"},
 			{Start: now.Add(-25 * time.Hour), Stop: now.Add(-24 * time.Hour), Title: "Archived"},
 			{Start: now.Add(-time.Hour), Stop: now.Add(time.Hour), Title: "Current"},
 			{Start: now.Add(time.Hour), Stop: now.Add(2 * time.Hour), Title: "Future"},
 		}}}
 	for _, tc := range []struct {
 		action string
-		want   []int
+		limit  string
+		want   []string
 	}{
-		{"get_simple_data_table", []int{1, 0, 0}},
-		{"get_short_epg", []int{0, 0}},
+		{"get_simple_data_table", "", []string{"Older archive", "Archived", "Current", "Future"}},
+		{"get_short_epg", "", []string{"Current", "Future"}},
+		{"get_simple_data_table", "&limit=2", []string{"Current", "Future"}},
+		{"get_simple_data_table", "&limit=3", []string{"Archived", "Current", "Future"}},
 	} {
 		t.Run(tc.action, func(t *testing.T) {
 			w := httptest.NewRecorder()
-			r := httptest.NewRequest("GET", "/player_api.php?username=tv&password=device-fixture&stream_id=28&action="+tc.action, nil)
+			r := httptest.NewRequest("GET", "/player_api.php?username=tv&password=device-fixture&stream_id=28&action="+tc.action+tc.limit, nil)
 			app.handler().ServeHTTP(w, r)
 			var response struct {
 				Listings []struct {
-					HasArchive int `json:"has_archive"`
+					Title      string `json:"title"`
+					HasArchive int    `json:"has_archive"`
 				} `json:"epg_listings"`
 			}
 			if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil || w.Code != 200 || len(response.Listings) != len(tc.want) {
 				t.Fatalf("status=%d body=%s error=%v", w.Code, w.Body.String(), err)
 			}
 			for i, want := range tc.want {
-				if response.Listings[i].HasArchive != want {
-					t.Fatalf("listing %d: has_archive=%d, want %d", i, response.Listings[i].HasArchive, want)
+				row := response.Listings[i]
+				archive := 0
+				if want == "Archived" || want == "Older archive" {
+					archive = 1
+				}
+				if row.Title != base64.StdEncoding.EncodeToString([]byte(want)) || row.HasArchive != archive {
+					t.Fatalf("listing %d: %+v, want %q with has_archive=%d", i, row, want, archive)
 				}
 			}
 		})
