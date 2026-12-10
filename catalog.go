@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"regexp"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -258,7 +257,13 @@ func (c candidate) withForcedAlias() candidate {
 }
 
 func mergeArchiveGuide(s *State, members []candidate, selected int, guide []Programme, now time.Time) []Programme {
-	var extra []Programme
+	type listing struct {
+		Programme
+		source  int
+		archive bool
+		dropped bool
+	}
+	var merged []listing
 	for i, c := range members {
 		if i == selected || archiveProvider(s, c.source) == nil {
 			continue
@@ -266,16 +271,52 @@ func mergeArchiveGuide(s *State, members []candidate, selected int, guide []Prog
 		earliest := now.Add(-time.Duration(c.source.ArchiveDays) * 24 * time.Hour)
 		for _, p := range c.guide {
 			if !p.Stop.After(now) && !p.Start.Truncate(time.Minute).Before(earliest) {
-				extra = append(extra, p)
+				merged = append(merged, listing{Programme: p, source: i, archive: true})
 			}
 		}
 	}
-	if len(extra) == 0 {
+	if len(merged) == 0 {
 		return guide
 	}
-	merged := append(slices.Clone(guide), extra...)
-	sort.SliceStable(merged, func(i, j int) bool { return merged[i].Start.Before(merged[j].Start) })
-	return slices.CompactFunc(merged, func(a, b Programme) bool { return a.Start.Equal(b.Start) })
+	var earliest time.Time
+	if selected >= 0 && archiveProvider(s, members[selected].source) != nil {
+		earliest = now.Add(-time.Duration(members[selected].source.ArchiveDays) * 24 * time.Hour)
+	}
+	for _, p := range guide {
+		archive := !earliest.IsZero() && !p.Stop.After(now) && !p.Start.Truncate(time.Minute).Before(earliest)
+		merged = append(merged, listing{Programme: p, source: selected, archive: archive})
+	}
+	sort.SliceStable(merged, func(i, j int) bool {
+		if merged[i].Start.Equal(merged[j].Start) {
+			return merged[i].source == selected && merged[j].source != selected
+		}
+		return merged[i].Start.Before(merged[j].Start)
+	})
+	out := make([]Programme, 0, len(merged))
+	for i := range merged {
+		a := &merged[i]
+		if a.dropped {
+			continue
+		}
+		for j := i + 1; j < len(merged) && merged[j].Start.Sub(a.Start) <= 5*time.Minute; j++ {
+			b := &merged[j]
+			if b.dropped {
+				continue
+			}
+			if (a.archive || b.archive) && a.source != b.source && !a.Stop.After(now) && !b.Stop.After(now) &&
+				b.Start.Before(a.Stop) && normal(fold(a.Title)) == normal(fold(b.Title)) {
+				if !a.archive && b.archive || a.archive == b.archive && b.source == selected {
+					a.dropped = true
+					break
+				}
+				b.dropped = true
+			}
+		}
+		if !a.dropped && (len(out) == 0 || !a.Start.Equal(out[len(out)-1].Start)) {
+			out = append(out, a.Programme)
+		}
+	}
+	return out
 }
 
 func (c candidate) idleSlot(service *eventService, synthetic bool, forced map[string]int) candidate {
