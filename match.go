@@ -351,8 +351,8 @@ func scheduledEvent(source Source, guide []Programme, now time.Time) (Programme,
 			if loc != nil {
 				year, month, day := now.In(loc).Date()
 				start := p.Start.In(loc)
-				y, m, d := start.Date()
-				if y == year && m == month && d == day && (clock == "" || start.Format("15:04") == clock) {
+				midnight := time.Date(year, month, day, 0, 0, 0, 0, loc)
+				if p.Stop.After(midnight) && (clock == "" || start.Format("15:04") == clock) {
 					finishedMatchup = true
 				}
 			}
