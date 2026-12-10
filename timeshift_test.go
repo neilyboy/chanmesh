@@ -95,9 +95,11 @@ func TestMergedArchivePlaybackUsesGuideSource(t *testing.T) {
 		name         string
 		backupStatus int
 		wantStatus   int
+		withoutGuide bool
 	}{
-		{"correct archive", 200, 200},
-		{"correct archive unavailable", 404, 503},
+		{"correct archive", 200, 200, false},
+		{"correct archive unavailable", 404, 503, false},
+		{"archive feed has no guide", 200, 200, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			app, state, _ := vodPlaybackFixture(t, func(w http.ResponseWriter, r *http.Request) {
@@ -121,6 +123,11 @@ func TestMergedArchivePlaybackUsesGuideSource(t *testing.T) {
 			state.Providers["backup"] = &Provider{ID: "backup", Enabled: true, Kind: "xtream", URL: primary.URL, Username: primary.Username, Password: primary.Password,
 				Streams: []Source{{ID: "backup:18", Provider: "backup", Group: "US News", Name: "US: Archive News HD", TVG: "backup", ArchiveDays: 2}},
 				Guide:   map[string][]Programme{"backup": {{Start: start, Stop: start.Add(30 * time.Minute), Title: "Requested show"}}}}
+			if tc.withoutGuide {
+				primary.Streams[0].ArchiveDays = 0
+				primary.Guide["primary"][0] = state.Providers["backup"].Guide["backup"][0]
+				state.Providers["backup"].Guide = nil
+			}
 			state.Forced["p:17"], state.Forced["backup:18"] = 42, 42
 			rebuild(state, time.Now())
 			ch := findChannel(state, 42)

@@ -38,6 +38,39 @@ func archiveProgrammeAt(guide []Programme, start time.Time) *Programme {
 	return nil
 }
 
+type archiveTune struct {
+	source   Source
+	provider *Provider
+}
+
+func archiveTunes(s *State, ch *Channel, start, now time.Time) []archiveTune {
+	var listing *Programme
+	if len(ch.Sources) > 1 && ch.Event == nil && ch.IdleSlot == nil && ch.UntimedMatchup == "" {
+		listing = archiveProgrammeAt(ch.Guide, start)
+	}
+	var matches, noGuide []archiveTune
+	for _, source := range ch.Sources {
+		p := archiveProvider(s, source)
+		if p == nil || now.Sub(start) > time.Duration(source.ArchiveDays)*24*time.Hour {
+			continue
+		}
+		tune := archiveTune{source, p}
+		if listing != nil {
+			guide := p.Guide[strings.ToLower(strings.TrimSpace(source.TVG))]
+			if len(guide) == 0 {
+				noGuide = append(noGuide, tune)
+				continue
+			}
+			show := archiveProgrammeAt(guide, start)
+			if show == nil || normal(fold(show.Title)) != normal(fold(listing.Title)) {
+				continue
+			}
+		}
+		matches = append(matches, tune)
+	}
+	return append(matches, noGuide...)
+}
+
 func (a *App) timeshift(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -87,22 +120,11 @@ func (a *App) timeshift(w http.ResponseWriter, r *http.Request) {
 	activity.active = true
 	a.deviceActivity.mu.Unlock()
 	ranged := r.Header.Get("Range") != ""
-	var listing *Programme
-	if len(ch.Sources) > 1 && ch.Event == nil && ch.IdleSlot == nil && ch.UntimedMatchup == "" {
-		listing = archiveProgrammeAt(ch.Guide, start)
-	}
-	for _, source := range ch.Sources {
-		p := archiveProvider(s, source)
-		if p == nil || now.Sub(start) > time.Duration(source.ArchiveDays)*24*time.Hour || r.Context().Err() != nil {
-			continue
+	for _, tune := range archiveTunes(s, ch, start, now) {
+		if r.Context().Err() != nil {
+			break
 		}
-		if listing != nil {
-			guide := p.Guide[strings.ToLower(strings.TrimSpace(source.TVG))]
-			show := archiveProgrammeAt(guide, start)
-			if show == nil || normal(fold(show.Title)) != normal(fold(listing.Title)) {
-				continue
-			}
-		}
+		source, p := tune.source, tune.provider
 		upstreamID, ok := strings.CutPrefix(source.ID, p.ID+":")
 		if !ok {
 			continue
