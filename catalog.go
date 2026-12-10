@@ -815,7 +815,7 @@ func rebuild(s *State, now time.Time) {
 					coverage++
 				}
 			}
-			if coverage > future {
+			if coverage > future || len(channel.Guide) == 0 && len(c.guide) > 0 && c.source.ArchiveDays > 0 {
 				future = coverage
 				channel.Guide = c.guide
 			}

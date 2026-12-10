@@ -367,7 +367,7 @@ func xmlTime(value string) time.Time {
 	return time.Time{}
 }
 
-func parseXMLTV(raw io.Reader, wanted map[string]bool, now time.Time, logos map[string]string) (map[string][]Programme, error) {
+func parseXMLTV(raw io.Reader, wanted map[string]bool, now time.Time, logos map[string]string, archiveHistory map[string]int) (map[string][]Programme, error) {
 	d := xml.NewDecoder(raw)
 	d.CharsetReader = func(charset string, r io.Reader) (io.Reader, error) {
 		switch strings.ToLower(charset) {
@@ -435,7 +435,11 @@ func parseXMLTV(raw io.Reader, wanted map[string]bool, now time.Time, logos map[
 				programme.Stop = xmlTime(a.Value)
 			}
 		}
-		if !wanted[key] || programme.Start.IsZero() || programme.Stop.IsZero() || !programme.Stop.After(programme.Start) || !programme.Stop.After(from) || !programme.Start.Before(to) {
+		history := from
+		if days := archiveHistory[key]; days > 0 {
+			history = now.Add(-time.Duration(days) * 24 * time.Hour)
+		}
+		if !wanted[key] || programme.Start.IsZero() || programme.Stop.IsZero() || !programme.Stop.After(programme.Start) || !programme.Stop.After(history) || !programme.Start.Before(to) {
 			if d.Skip() != nil {
 				return nil, errors.New("invalid XMLTV programme")
 			}
@@ -609,12 +613,28 @@ func guideRedirectStep(request *url.URL, response *http.Response) string {
 }
 
 func (f *Fetcher) getGuide(ctx context.Context, raw string, p *Provider, wanted map[string]bool, now time.Time) (result error) {
+	archiveHistory := map[string]int{}
+	if p.Kind == "xtream" {
+		for _, stream := range p.Streams {
+			if id := strings.ToLower(strings.TrimSpace(stream.TVG)); wanted[id] && stream.ArchiveDays > archiveHistory[id] {
+				archiveHistory[id] = stream.ArchiveDays
+			}
+		}
+	}
 	ids := make([]string, 0, len(wanted))
 	for id := range wanted {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
-	key := sha256.Sum256([]byte(raw + "\x00" + strings.Join(ids, "\x00")))
+	var identity strings.Builder
+	identity.WriteString(raw)
+	for _, id := range ids {
+		identity.WriteByte(0)
+		identity.WriteString(id)
+		identity.WriteByte(0)
+		identity.WriteString(strconv.Itoa(archiveHistory[id]))
+	}
+	key := sha256.Sum256([]byte(identity.String()))
 	prior := f.guides[p.ID]
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 	if err != nil {
@@ -740,7 +760,7 @@ func (f *Fetcher) getGuide(ctx context.Context, raw string, p *Provider, wanted 
 	}
 	limit := &io.LimitedReader{R: reader, N: 512 << 20}
 	logos := map[string]string{}
-	guide, err := parseXMLTV(limit, wanted, now, logos)
+	guide, err := parseXMLTV(limit, wanted, now, logos, archiveHistory)
 	if limit.N == 0 {
 		return errors.New("guide exceeds decompressed size limit")
 	}

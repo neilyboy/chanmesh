@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -9,6 +10,51 @@ import (
 	"testing"
 	"time"
 )
+
+func TestXMLTVMultiDayArchiveHistory(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Minute)
+	app, state, _ := vodPlaybackFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/player_api.php" && r.URL.Query().Get("action") == "" {
+			fmt.Fprint(w, `{"user_info":{"auth":1,"status":"Active"}}`)
+			return
+		}
+		switch r.URL.Query().Get("action") {
+		case "get_live_categories":
+			fmt.Fprint(w, `[{"category_id":"1","category_name":"US News"}]`)
+		case "get_live_streams":
+			fmt.Fprint(w, `[{"stream_id":17,"name":"US: Archive News","category_id":"1","epg_channel_id":"archive","tv_archive":1,"tv_archive_duration":2},{"stream_id":18,"name":"US: Other News","category_id":"1","epg_channel_id":"other"}]`)
+		default:
+			fmt.Fprint(w, "<tv>")
+			for _, row := range []struct {
+				id, title string
+				age       time.Duration
+			}{
+				{"archive", "ArchiveTooOld", 60 * time.Hour},
+				{"archive", "ArchiveYesterday", 25 * time.Hour},
+				{"other", "NoneYesterday", 25 * time.Hour},
+				{"other", "NoneRecent", time.Hour},
+				{"other", "NoneCurrent", 0},
+			} {
+				start := now.Add(-row.age)
+				fmt.Fprintf(w, `<programme channel="%s" start="%s" stop="%s"><title>%s</title></programme>`,
+					row.id, start.Format("20060102150405 -0700"), start.Add(30*time.Minute).Format("20060102150405 -0700"), row.title)
+			}
+			fmt.Fprint(w, "</tv>")
+		}
+	})
+	p := state.Providers["p"]
+	if err := newFetcher().ingest(context.Background(), p, now); err != nil || p.GuideError != "" {
+		t.Fatalf("ingest: %v, guide: %q", err, p.GuideError)
+	}
+	rebuild(state, now)
+	w := httptest.NewRecorder()
+	app.handler().ServeHTTP(w, httptest.NewRequest("GET", "/xmltv.php?username=tv&password=device-fixture", nil))
+	body := w.Body.String()
+	if w.Code != 200 || !strings.Contains(body, "ArchiveYesterday") || !strings.Contains(body, "NoneRecent") ||
+		strings.Contains(body, "ArchiveTooOld") || strings.Contains(body, "NoneYesterday") {
+		t.Fatalf("XMLTV history: %d %s; archive guide after ingest: %v", w.Code, body, p.Guide["archive"])
+	}
+}
 
 func TestXtreamArchiveProgrammeListings(t *testing.T) {
 	app, state, _ := vodPlaybackFixture(t, http.NotFound)

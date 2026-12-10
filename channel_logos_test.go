@@ -19,7 +19,7 @@ func TestChannelLogosUseRasterProxyAndGuideFallback(t *testing.T) {
 	s.Channels[0].Sources[0].Logo = "/private/logo?token=fixture"
 	s.Channels[0].Sources[0].TVG = "fixture"
 	logos := map[string]string{}
-	_, err := parseXMLTV(strings.NewReader(`<tv><channel id="Fixture"><icon src="https://guide.invalid/logo.png"/></channel></tv>`), map[string]bool{"fixture": true}, time.Now(), logos)
+	_, err := parseXMLTV(strings.NewReader(`<tv><channel id="Fixture"><icon src="https://guide.invalid/logo.png"/></channel></tv>`), map[string]bool{"fixture": true}, time.Now(), logos, nil)
 	if err != nil || logos["fixture"] == "" {
 		t.Fatalf("XMLTV icon missing: %v", err)
 	}

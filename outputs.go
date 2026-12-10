@@ -93,8 +93,8 @@ func (g *GuideCache) guideFor(l lineup, profile []string) guidePayload {
 	from, to := bucket.Add(-2*time.Hour), bucket.Add(time.Duration(s.Settings.GuideDays)*24*time.Hour)
 	for _, c := range channels {
 		history := from
-		if archiveDays(s, c) > 0 {
-			history = bucket.Add(-14 * time.Hour)
+		if days := archiveDays(s, c); days > 0 {
+			history = bucket.Add(-time.Duration(days) * 24 * time.Hour)
 		}
 		seen := map[time.Time]bool{}
 		for _, p := range l.programmes(c) {
