@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -254,6 +255,27 @@ func (c candidate) withForcedAlias() candidate {
 		c.aliases = append(c.aliases, fmt.Sprintf("forced:%d", c.forced))
 	}
 	return c
+}
+
+func mergeArchiveGuide(s *State, members []candidate, selected int, guide []Programme, now time.Time) []Programme {
+	var extra []Programme
+	for i, c := range members {
+		if i == selected || archiveProvider(s, c.source) == nil {
+			continue
+		}
+		earliest := now.Add(-time.Duration(c.source.ArchiveDays) * 24 * time.Hour)
+		for _, p := range c.guide {
+			if !p.Stop.After(now) && !p.Start.Truncate(time.Minute).Before(earliest) {
+				extra = append(extra, p)
+			}
+		}
+	}
+	if len(extra) == 0 {
+		return guide
+	}
+	merged := append(slices.Clone(guide), extra...)
+	sort.SliceStable(merged, func(i, j int) bool { return merged[i].Start.Before(merged[j].Start) })
+	return slices.CompactFunc(merged, func(a, b Programme) bool { return a.Start.Equal(b.Start) })
 }
 
 func (c candidate) idleSlot(service *eventService, synthetic bool, forced map[string]int) candidate {
@@ -744,8 +766,8 @@ func rebuild(s *State, now time.Time) {
 		categories := map[string]bool{}
 		var assignedCategory string
 		schoolLabel := ""
-		future := 0
-		for _, c := range members {
+		future, selectedGuide := 0, -1
+		for memberIndex, c := range members {
 			s.Identities["source:"+c.source.ID] = id
 			for _, key := range c.aliases {
 				if !strings.HasPrefix(key, "epg:") {
@@ -818,6 +840,7 @@ func rebuild(s *State, now time.Time) {
 			if coverage > future || len(channel.Guide) == 0 && len(c.guide) > 0 && c.source.ArchiveDays > 0 {
 				future = coverage
 				channel.Guide = c.guide
+				selectedGuide = memberIndex
 			}
 			families := c.categories
 			if len(families) == 0 {
@@ -867,6 +890,8 @@ func rebuild(s *State, now time.Time) {
 			channel.UntimedMatchup = ""
 		} else if channel.UntimedMatchup != "" {
 			channel.Name = channel.UntimedMatchup
+		} else if channel.IdleSlot == nil && len(members) > 1 {
+			channel.Guide = mergeArchiveGuide(s, members, selectedGuide, channel.Guide, now)
 		}
 		if channel.Event != nil || channel.UntimedMatchup != "" {
 			channel.IdleSlot = nil

@@ -57,6 +57,37 @@ func TestXMLTVMultiDayArchiveHistory(t *testing.T) {
 	}
 }
 
+func TestMergedChannelExportsArchiveHistoryAndBestUpcomingGuide(t *testing.T) {
+	app, state, _ := vodPlaybackFixture(t, http.NotFound)
+	now := time.Now().UTC()
+	archived := Programme{Start: now.Add(-25 * time.Hour), Stop: now.Add(-24 * time.Hour), Title: "FromArchive"}
+	current := Programme{Start: now.Add(-time.Hour), Stop: now.Add(time.Hour), Title: "Now"}
+	state.Providers["p"].Streams = []Source{{ID: "p:17", Provider: "p", Group: "US News", Name: "US: Archive News", TVG: "archive", ArchiveDays: 2}}
+	state.Providers["p"].Guide = map[string][]Programme{"archive": {archived, current}}
+	state.Providers["backup"] = &Provider{ID: "backup", Enabled: true, Kind: "xtream",
+		Streams: []Source{{ID: "backup:18", Provider: "backup", Group: "US News", Name: "US: Archive News HD", TVG: "upcoming"}},
+		Guide:   map[string][]Programme{"upcoming": {current, {Start: now.Add(time.Hour), Stop: now.Add(2 * time.Hour), Title: "FromBestUpcoming"}}}}
+	state.Forced["p:17"], state.Forced["backup:18"] = 42, 42
+	rebuild(state, now)
+	ch := findChannel(state, 42)
+	if ch == nil || len(ch.Sources) != 2 {
+		t.Fatalf("expected a merged channel: %+v", ch)
+	}
+	for _, tc := range []struct{ path, past, upcoming string }{
+		{"/xmltv.php?username=tv&password=device-fixture", "FromArchive", "FromBestUpcoming"},
+		{"/player_api.php?username=tv&password=device-fixture&action=get_simple_data_table&stream_id=42",
+			base64.StdEncoding.EncodeToString([]byte("FromArchive")), base64.StdEncoding.EncodeToString([]byte("FromBestUpcoming"))},
+	} {
+		w := httptest.NewRecorder()
+		app.handler().ServeHTTP(w, httptest.NewRequest("GET", tc.path, nil))
+		body := w.Body.String()
+		past, upcoming := strings.Index(body, tc.past), strings.Index(body, tc.upcoming)
+		if w.Code != 200 || past < 0 || upcoming <= past {
+			t.Errorf("could not find archive and upcoming shows in order: %d %s", w.Code, body)
+		}
+	}
+}
+
 func TestXtreamArchiveProgrammeListings(t *testing.T) {
 	app, state, _ := vodPlaybackFixture(t, http.NotFound)
 	now := time.Now().UTC()
