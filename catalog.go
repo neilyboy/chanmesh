@@ -420,7 +420,7 @@ func rebuild(s *State, now time.Time) {
 				if len(schedule) > 0 {
 					assigned := -1
 					for i, entry := range schedule {
-						if entry.Stop.After(now) && (assigned == -1 || entry.Start.Before(schedule[assigned].Start)) {
+						if assigned == -1 || entry.Start.Before(schedule[assigned].Start) {
 							assigned = i
 						}
 					}
@@ -428,9 +428,6 @@ func rebuild(s *State, now time.Time) {
 					idle.forced = 0
 					seen := map[string]bool{}
 					for i, entry := range schedule {
-						if !entry.Stop.After(now) {
-							continue
-						}
 						key := eventKey(entry)
 						if seen[key] {
 							continue

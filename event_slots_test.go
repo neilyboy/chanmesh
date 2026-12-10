@@ -43,6 +43,33 @@ func TestScheduledSlotKeepsIdlePlaybackID(t *testing.T) {
 	}
 }
 
+func TestArchivedGuideDoesNotHideUntimedMatchup(t *testing.T) {
+	now := time.Date(2026, 6, 2, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name string
+		live bool
+	}{
+		{"archive only", false},
+		{"archive and live", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newState()
+			guide := []Programme{{Start: now.Add(-24 * time.Hour), Stop: now.Add(-23 * time.Hour), Title: "Eagles vs Foxes"}}
+			if tc.live {
+				guide = append(guide, Programme{Start: now, Stop: now.Add(time.Hour), Title: "Hawks vs Owls"})
+			}
+			s.Providers["p"] = &Provider{ID: "p", Enabled: true, Kind: "xtream", Streams: []Source{
+				{ID: "p:17", Provider: "p", Group: "US NFHS", Name: "NFHS 2: Hawks vs Owls", TVG: "slot", ArchiveDays: 2},
+			}, Guide: map[string][]Programme{"slot": guide}}
+			rebuild(s, now)
+			channels := newLineup(s, nil, now).channels()
+			if len(channels) != 1 || channels[0].IdleSlot != nil || !strings.Contains(channels[0].Name, "Hawks vs Owls") || (channels[0].Event != nil) != tc.live {
+				t.Fatalf("expected one visible matchup (scheduled=%t), got %+v", tc.live, channels)
+			}
+		})
+	}
+}
+
 func TestIdleSlotsExportAndDeviceOptOut(t *testing.T) {
 	store, err := openStore(t.TempDir())
 	if err != nil {

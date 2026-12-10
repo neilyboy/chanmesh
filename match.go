@@ -327,7 +327,7 @@ func scheduledEvent(source Source, guide []Programme, now time.Time) (Programme,
 			if p.Start.After(named.Start) && !p.Start.After(delayLimit) && eventTitleKey(p.Title) == eventTitleKey(named.Title) {
 				matching = append(matching, p)
 			}
-		} else {
+		} else if p.Stop.After(now) {
 			schedule = append(schedule, p)
 		}
 	}
