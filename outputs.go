@@ -595,11 +595,27 @@ func (a *App) xtream(w http.ResponseWriter, r *http.Request) {
 		lim = min(lim, 500)
 		if c := findChannel(s, id); c != nil && lineup.category(*c) != nil {
 			now := lineup.now
+			to := now.Add(time.Duration(s.Settings.GuideDays) * 24 * time.Hour)
+			var earliest time.Time
+			if action == "get_simple_data_table" {
+				if days := archiveDays(s, *c); days > 0 {
+					earliest = now.Add(-time.Duration(days) * 24 * time.Hour)
+				}
+			}
 			for _, p := range lineup.programmes(*c) {
-				if !p.Stop.After(now) || p.Start.After(now.Add(time.Duration(s.Settings.GuideDays)*24*time.Hour)) {
+				ended := !p.Stop.After(now)
+				archived := ended && !earliest.IsZero() && !p.Start.Truncate(time.Minute).Before(earliest)
+				if ended && !archived || p.Start.After(to) {
 					continue
 				}
-				result = append(result, map[string]any{"id": fmt.Sprintf("%d-%d", id, p.Start.Unix()), "epg_id": tvgID(id), "channel_id": tvgID(id), "title": base64.StdEncoding.EncodeToString([]byte(p.Title)), "description": "", "lang": p.Language, "start": p.Start.UTC().Format("2006-01-02 15:04:05"), "end": p.Stop.UTC().Format("2006-01-02 15:04:05"), "start_timestamp": strconv.FormatInt(p.Start.Unix(), 10), "stop_timestamp": strconv.FormatInt(p.Stop.Unix(), 10)})
+				entry := map[string]any{"id": fmt.Sprintf("%d-%d", id, p.Start.Unix()), "epg_id": tvgID(id), "channel_id": tvgID(id), "title": base64.StdEncoding.EncodeToString([]byte(p.Title)), "description": "", "lang": p.Language, "start": p.Start.UTC().Format("2006-01-02 15:04:05"), "end": p.Stop.UTC().Format("2006-01-02 15:04:05"), "start_timestamp": strconv.FormatInt(p.Start.Unix(), 10), "stop_timestamp": strconv.FormatInt(p.Stop.Unix(), 10)}
+				if action == "get_simple_data_table" {
+					entry["has_archive"] = 0
+					if archived {
+						entry["has_archive"] = 1
+					}
+				}
+				result = append(result, entry)
 				if len(result) >= lim {
 					break
 				}

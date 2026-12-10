@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -8,6 +9,46 @@ import (
 	"testing"
 	"time"
 )
+
+func TestXtreamArchiveProgrammeListings(t *testing.T) {
+	app, state, _ := vodPlaybackFixture(t, http.NotFound)
+	now := time.Now().UTC()
+	state.Categories["news"] = &Category{Key: "news", Name: "News", Number: 8}
+	state.Channels = []Channel{{ID: 28, Categories: []string{"news"},
+		Sources: []Source{{ID: "p:17", Provider: "p", ArchiveDays: 2}},
+		Guide: []Programme{
+			{Start: now.Add(-72 * time.Hour), Stop: now.Add(-71 * time.Hour), Title: "Too old"},
+			{Start: now.Add(-25 * time.Hour), Stop: now.Add(-24 * time.Hour), Title: "Archived"},
+			{Start: now.Add(-time.Hour), Stop: now.Add(time.Hour), Title: "Current"},
+			{Start: now.Add(time.Hour), Stop: now.Add(2 * time.Hour), Title: "Future"},
+		}}}
+	for _, tc := range []struct {
+		action string
+		want   []int
+	}{
+		{"get_simple_data_table", []int{1, 0, 0}},
+		{"get_short_epg", []int{0, 0}},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest("GET", "/player_api.php?username=tv&password=device-fixture&stream_id=28&action="+tc.action, nil)
+			app.handler().ServeHTTP(w, r)
+			var response struct {
+				Listings []struct {
+					HasArchive int `json:"has_archive"`
+				} `json:"epg_listings"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil || w.Code != 200 || len(response.Listings) != len(tc.want) {
+				t.Fatalf("status=%d body=%s error=%v", w.Code, w.Body.String(), err)
+			}
+			for i, want := range tc.want {
+				if response.Listings[i].HasArchive != want {
+					t.Fatalf("listing %d: has_archive=%d, want %d", i, response.Listings[i].HasArchive, want)
+				}
+			}
+		})
+	}
+}
 
 func TestXtreamArchiveExportAndPlayback(t *testing.T) {
 	start := time.Now().UTC().Add(-3 * time.Hour).Truncate(time.Minute)
