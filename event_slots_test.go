@@ -120,6 +120,20 @@ func TestOvernightFinishedGuideMatchupDoesNotReturnAsUntimed(t *testing.T) {
 	}
 }
 
+func TestOvernightGuideListingDoesNotHideNextRematch(t *testing.T) {
+	start := time.Date(2026, 6, 2, 3, 30, 0, 0, time.UTC) // 11:30 PM ET on June 1
+	now := time.Date(2026, 6, 3, 3, 0, 0, 0, time.UTC)    // 11:00 PM ET on June 2
+	s := newState()
+	s.Providers["p"] = &Provider{ID: "p", Enabled: true, Kind: "xtream", Streams: []Source{
+		{ID: "p:17", Provider: "p", Group: "US NFHS", Name: "NFHS 2: Hawks vs Owls 11:30 PM ET", TVG: "slot", ArchiveDays: 2},
+	}, Guide: map[string][]Programme{"slot": {{Start: start, Stop: start.Add(time.Hour), Title: "Owls vs Hawks"}}}}
+	rebuild(s, now)
+	channels := newLineup(s, nil, now).channels()
+	if len(channels) != 1 || channels[0].UntimedMatchup != "Hawks vs Owls" || channels[0].IdleSlot != nil {
+		t.Fatalf("the previous night's game hid today's rematch: %+v", channels)
+	}
+}
+
 func TestIdleSlotsExportAndDeviceOptOut(t *testing.T) {
 	store, err := openStore(t.TempDir())
 	if err != nil {

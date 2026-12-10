@@ -306,6 +306,25 @@ func namedEvent(name string, now time.Time) Programme {
 	return Programme{}
 }
 
+func sameFinishedOccurrence(p Programme, clock string, clockParts []string, now time.Time) bool {
+	loc := kickoffLocation(clockParts, p.Start.Location())
+	if loc == nil {
+		return false
+	}
+	start, localNow := p.Start.In(loc), now.In(loc)
+	if clock != "" && start.Format("15:04") != clock {
+		return false
+	}
+	year, month, day := localNow.Date()
+	midnight := time.Date(year, month, day, 0, 0, 0, 0, loc)
+	if !start.Before(midnight) {
+		return true
+	}
+	const overnightGrace = 2 * time.Hour
+	return !start.Before(midnight.AddDate(0, 0, -1)) && p.Stop.After(midnight) &&
+		localNow.Before(midnight.Add(overnightGrace)) && (clock == "" || localNow.Format("15:04") < clock)
+}
+
 func scheduledEvent(source Source, guide []Programme, now time.Time) (Programme, []Programme, bool, bool, bool) {
 	named := namedEvent(source.Name, now)
 	var untimedKey, clock string
@@ -347,16 +366,8 @@ func scheduledEvent(source Source, guide []Programme, now time.Time) (Programme,
 			}
 		} else if p.Stop.After(now) {
 			schedule = append(schedule, p)
-		} else if untimedKey != "" && eventTitleKey(p.Title) == untimedKey {
-			loc := kickoffLocation(clockParts, p.Start.Location())
-			if loc != nil {
-				year, month, day := now.In(loc).Date()
-				start := p.Start.In(loc)
-				midnight := time.Date(year, month, day, 0, 0, 0, 0, loc)
-				if p.Stop.After(midnight) && (clock == "" || start.Format("15:04") == clock) {
-					finishedMatchup = true
-				}
-			}
+		} else if untimedKey != "" && eventTitleKey(p.Title) == untimedKey && sameFinishedOccurrence(p, clock, clockParts, now) {
+			finishedMatchup = true
 		}
 	}
 	if !idleUntil.IsZero() {
