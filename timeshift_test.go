@@ -88,6 +88,55 @@ func TestMergedChannelExportsArchiveHistoryAndBestUpcomingGuide(t *testing.T) {
 	}
 }
 
+func TestMergedArchivePlaybackUsesGuideSource(t *testing.T) {
+	start := time.Now().UTC().Add(-25 * time.Hour).Truncate(time.Minute)
+	prefix := "/timeshift/primary/fixture/30/" + start.Format(archiveTimeFormat)
+	for _, tc := range []struct {
+		name         string
+		backupStatus int
+		wantStatus   int
+	}{
+		{"correct archive", 200, 200},
+		{"correct archive unavailable", 404, 503},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, state, _ := vodPlaybackFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "video/mp2t")
+				switch r.URL.Path {
+				case prefix + "/17.ts":
+					fmt.Fprint(w, "wrong show")
+				case prefix + "/18.ts":
+					w.WriteHeader(tc.backupStatus)
+					fmt.Fprint(w, "requested show")
+				default:
+					http.NotFound(w, r)
+				}
+			})
+			primary := state.Providers["p"]
+			primary.Streams = []Source{{ID: "p:17", Provider: "p", Group: "US News", Name: "US: Archive News", TVG: "primary", ArchiveDays: 2}}
+			primary.Guide = map[string][]Programme{"primary": {
+				{Start: start.Add(-15 * time.Minute), Stop: start.Add(time.Hour), Title: "Wrong show"},
+				{Start: time.Now(), Stop: time.Now().Add(time.Hour), Title: "Current"},
+			}}
+			state.Providers["backup"] = &Provider{ID: "backup", Enabled: true, Kind: "xtream", URL: primary.URL, Username: primary.Username, Password: primary.Password,
+				Streams: []Source{{ID: "backup:18", Provider: "backup", Group: "US News", Name: "US: Archive News HD", TVG: "backup", ArchiveDays: 2}},
+				Guide:   map[string][]Programme{"backup": {{Start: start, Stop: start.Add(30 * time.Minute), Title: "Requested show"}}}}
+			state.Forced["p:17"], state.Forced["backup:18"] = 42, 42
+			rebuild(state, time.Now())
+			ch := findChannel(state, 42)
+			if ch == nil || len(ch.Sources) != 2 || ch.Sources[0].ID != "p:17" {
+				t.Fatalf("expected merged channel with p:17 first: %+v", ch)
+			}
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest("GET", "/timeshift/tv/device-fixture/30/"+start.Format(archiveTimeFormat)+"/42.ts", nil)
+			app.handler().ServeHTTP(w, r)
+			if w.Code != tc.wantStatus || w.Code == 200 && w.Body.String() != "requested show" {
+				t.Fatalf("archive playback: %d %s", w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
 func TestXtreamArchiveProgrammeListings(t *testing.T) {
 	app, state, _ := vodPlaybackFixture(t, http.NotFound)
 	now := time.Now().UTC()

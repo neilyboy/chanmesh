@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -27,6 +28,14 @@ func archiveDays(s *State, ch Channel) int {
 		}
 	}
 	return days
+}
+
+func archiveProgrammeAt(guide []Programme, start time.Time) *Programme {
+	i := sort.Search(len(guide), func(i int) bool { return !guide[i].Start.Before(start) })
+	if i < len(guide) && guide[i].Start.Before(start.Add(time.Minute)) {
+		return &guide[i]
+	}
+	return nil
 }
 
 func (a *App) timeshift(w http.ResponseWriter, r *http.Request) {
@@ -78,10 +87,21 @@ func (a *App) timeshift(w http.ResponseWriter, r *http.Request) {
 	activity.active = true
 	a.deviceActivity.mu.Unlock()
 	ranged := r.Header.Get("Range") != ""
+	var listing *Programme
+	if len(ch.Sources) > 1 && ch.Event == nil && ch.IdleSlot == nil && ch.UntimedMatchup == "" {
+		listing = archiveProgrammeAt(ch.Guide, start)
+	}
 	for _, source := range ch.Sources {
 		p := archiveProvider(s, source)
 		if p == nil || now.Sub(start) > time.Duration(source.ArchiveDays)*24*time.Hour || r.Context().Err() != nil {
 			continue
+		}
+		if listing != nil {
+			guide := p.Guide[strings.ToLower(strings.TrimSpace(source.TVG))]
+			show := archiveProgrammeAt(guide, start)
+			if show == nil || normal(fold(show.Title)) != normal(fold(listing.Title)) {
+				continue
+			}
 		}
 		upstreamID, ok := strings.CutPrefix(source.ID, p.ID+":")
 		if !ok {
