@@ -297,13 +297,22 @@ func namedEvent(name string, now time.Time) Programme {
 	return Programme{}
 }
 
-func scheduledEvent(source Source, guide []Programme, now time.Time) (Programme, []Programme, bool, bool) {
+func scheduledEvent(source Source, guide []Programme, now time.Time) (Programme, []Programme, bool, bool, bool) {
 	named := namedEvent(source.Name, now)
+	var untimedKey, clock string
+	var clockParts []string
+	if named.Start.IsZero() && len(guide) > 0 {
+		if title, key := untimedMatchup(source.Name); key != "" {
+			untimedKey = eventTitleKey(title)
+			clock, clockParts = matchupKickoff(source.Name), matchupClock(source.Name)
+		}
+	}
 	delayLimit := named.Stop
 	var schedule []Programme
 	var idleUntil time.Time
 	var matching []Programme
 	cutoff := false
+	finishedMatchup := false
 	for _, p := range guide {
 		if !named.Start.IsZero() && p.Stop.After(p.Start) && emptyEvent.MatchString(p.Title) {
 			if !p.Start.After(named.Start) && p.Stop.After(named.Start) {
@@ -322,13 +331,15 @@ func scheduledEvent(source Source, guide []Programme, now time.Time) (Programme,
 		}
 		if !named.Start.IsZero() {
 			if eventKey(p) == eventKey(named) {
-				return p, nil, true, false
+				return p, nil, true, false, false
 			}
 			if p.Start.After(named.Start) && !p.Start.After(delayLimit) && eventTitleKey(p.Title) == eventTitleKey(named.Title) {
 				matching = append(matching, p)
 			}
 		} else if p.Stop.After(now) {
 			schedule = append(schedule, p)
+		} else if untimedKey != "" && eventTitleKey(p.Title) == untimedKey && matchesKickoff(clockParts, clock, p.Start) {
+			finishedMatchup = true
 		}
 	}
 	if !idleUntil.IsZero() {
@@ -339,11 +350,11 @@ func scheduledEvent(source Source, guide []Programme, now time.Time) (Programme,
 			}
 		}
 		if !delayed.Start.IsZero() {
-			return delayed, nil, true, false
+			return delayed, nil, true, false, false
 		}
-		return Programme{}, schedule, false, true
+		return Programme{}, schedule, false, true, false
 	}
-	return named, schedule, cutoff, cutoff
+	return named, schedule, cutoff, cutoff, finishedMatchup
 }
 
 func qualifiedLocal(s Source) string {

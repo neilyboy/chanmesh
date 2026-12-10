@@ -415,7 +415,7 @@ func rebuild(s *State, now time.Time) {
 					list = append(list, c.idleSlot(service, false, s.Forced))
 					continue
 				}
-				event, schedule, fromGuide, localCutoff := scheduledEvent(source, guide, now)
+				event, schedule, fromGuide, localCutoff, finishedMatchup := scheduledEvent(source, guide, now)
 				c.event, c.eventFromGuide, c.eventLocalCutoff = event, fromGuide, localCutoff
 				if len(schedule) > 0 {
 					assigned := -1
@@ -464,7 +464,7 @@ func rebuild(s *State, now time.Time) {
 						eventsByAssignment[c.forced] = append(eventsByAssignment[c.forced], event)
 					}
 				} else {
-					if title, key := untimedMatchup(source.Name); !localCutoff && key != "" {
+					if title, key := untimedMatchup(source.Name); !localCutoff && !finishedMatchup && key != "" {
 						c.untimedMatchup = title
 						c.aliases = append(c.aliases, key)
 					} else {

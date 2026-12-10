@@ -70,6 +70,25 @@ func TestArchivedGuideDoesNotHideUntimedMatchup(t *testing.T) {
 	}
 }
 
+func TestFinishedGuideMatchupDoesNotReturnAsUntimed(t *testing.T) {
+	now := time.Date(2026, 6, 2, 12, 0, 0, 0, time.UTC)
+	s := newState()
+	s.Providers["p"] = &Provider{ID: "p", Enabled: true, Kind: "xtream", Streams: []Source{
+		{ID: "p:17", Provider: "p", Group: "US NFHS", Name: "NFHS 2: Hawks vs Owls", TVG: "slot", ArchiveDays: 2},
+	}, Guide: map[string][]Programme{"slot": {{Start: now, Stop: now.Add(time.Hour), Title: "Owls vs Hawks"}}}}
+	rebuild(s, now)
+	if channels := newLineup(s, nil, now).channels(); len(channels) != 1 || channels[0].Event == nil {
+		t.Fatalf("expected the matchup to be live: %+v", channels)
+	}
+	now = now.Add(time.Hour)
+	rebuild(s, now)
+	for _, ch := range newLineup(s, nil, now).channels() {
+		if ch.IdleSlot == nil {
+			t.Fatalf("finished matchup resurfaced: %+v", ch)
+		}
+	}
+}
+
 func TestIdleSlotsExportAndDeviceOptOut(t *testing.T) {
 	store, err := openStore(t.TempDir())
 	if err != nil {
