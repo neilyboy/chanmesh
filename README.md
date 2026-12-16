@@ -1,6 +1,85 @@
 # ChanMesh
 
-ChanMesh is a self-hosted IPTV catalog and guide manager. It combines authorized Xtream or M3U accounts into stable channel identities, retains alternative sources, and publishes a single M3U or Xtream login per device. The web UI is embedded in a single Go binary.
+**Self-hosted IPTV catalog control: many authorized sources in, one clean device-ready lineup out.**
+
+ChanMesh combines permitted Xtream or M3U accounts into stable channel identities, retains backup sources, organizes categories/locals, publishes per-device M3U or Xtream credentials, proxies live playback, and keeps the whole system independent of any particular player or fleet manager. The web UI is embedded in a single Go binary.
+
+[![CI](https://img.shields.io/badge/build-go%201.22%2B-green.svg)](#verify-locally)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+
+<details open>
+<summary><strong>Control-plane overview</strong></summary>
+
+![ChanMesh overview](docs/assets/chanmesh-overview.png)
+</details>
+
+## Contents
+
+- [Feature tour](#feature-tour)
+- [Architecture](#architecture)
+- [Start](#start)
+- [Workflow](#workflow)
+- [Live playback](#live-playback)
+- [Security boundaries](#security-boundaries)
+- [Verify locally](#verify-locally)
+
+## Feature tour
+
+<details>
+<summary><strong>Provider health and refresh policy</strong></summary>
+
+![Providers](docs/assets/chanmesh-providers.png)
+
+- Connect only sources you are authorized to use.
+- Keep provider credentials out of browser reads after saving.
+- Set priority, connection limits, and jittered refresh intervals per provider.
+- Preserve the last good catalog when a metadata refresh fails.
+</details>
+
+<details>
+<summary><strong>Canonical channels and source matching</strong></summary>
+
+![Channels](docs/assets/chanmesh-channels.png)
+
+- Deduplicate matching stations without throwing away fallback streams.
+- Split mistaken matches or merge confirmed duplicates.
+- Review ambiguous language groups once per provider group.
+</details>
+
+<details>
+<summary><strong>Category and local-channel organization</strong></summary>
+
+![Categories](docs/assets/chanmesh-categories.png)
+
+- Preserve the curated upstream category model instead of forcing sports first.
+- Organize recognizable US locals by market/state/network.
+- Keep optional dynamic groups time-bounded so stale event clutter expires.
+</details>
+
+<details>
+<summary><strong>Per-device credentials</strong></summary>
+
+![Devices](docs/assets/chanmesh-devices.png)
+
+- Create one revocable login per TV, or share one login when your household does not need separate policies.
+- Publish Xtream, M3U, and XMLTV endpoints without exposing upstream provider credentials.
+- Keep the admin interface separate from player/device routes when reverse-proxying.
+</details>
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Providers[Authorized Xtream/M3U providers] --> Ingest[Metadata ingest and matching]
+    Ingest --> Catalog[(Encrypted local catalog)]
+    Catalog --> Admin[ChanMesh admin UI]
+    Catalog --> Devices[Per-device Xtream/M3U/XMLTV output]
+    Devices --> Players[TumbleTV or any compatible player]
+    Players -->|playback request| Tuner[ChanMesh live tuner]
+    Tuner --> Providers
+```
+
+ChanMesh does not require Gander, TumbleTV, Dispatcharr, or a particular player. Gander can optionally automate device-credential creation and player configuration, but that integration is explicit and user-configured.
 
 ## Start
 
@@ -63,6 +142,15 @@ go tool pprof -top -inuse_space chanmesh.heap
 ```
 
 `/debug/pprof/` requires admin Basic authentication. Keep it off public reverse-proxy routes and treat downloaded profiles as private.
+
+## Security boundaries
+
+- Use a unique `CHANMESH_ADMIN_PASSWORD` of at least 12 characters.
+- Keep the admin UI/API private; publish only device/player endpoints through a reverse proxy when needed.
+- Use HTTPS outside a trusted LAN. Device Xtream/M3U URLs carry credentials in the path/query because those protocols require it, so reverse-proxy logs must redact or disable access logging for those routes.
+- Provider credentials are write-only to the browser after saving. Device passwords are generated once and stored only as hashes.
+- The SQLite payload is encrypted at rest, but the key is stored beside it for unattended operation; back up both together and treat the data directory as private.
+- Never commit exported household catalogs, provider credentials, device credentials, or private sample data.
 
 ## Verify locally
 
