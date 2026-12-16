@@ -240,6 +240,7 @@ type candidate struct {
 	guide                  []Programme
 	aliases                []string
 	geo, variant, callsign string
+	network                string
 	forced                 int
 	placement              string
 	categories             []family
@@ -247,6 +248,7 @@ type candidate struct {
 type cluster struct {
 	parent, size, forced   int
 	variant, callsign, geo string
+	network                string
 }
 
 func (c candidate) withForcedAlias() candidate {
@@ -437,7 +439,8 @@ func rebuild(s *State, now time.Time) {
 			service := serviceForSlot(source)
 			explicitIdle := emptyEvent.MatchString(source.Name)
 			isEventSource := explicitIdle || !always && (isEvent(source) || eventSlotSource(source, service))
-			c := candidate{source: source, guide: guide, variant: strings.ReplaceAll(strings.ToLower(shift.FindString(source.Name)), " ", ""), callsign: station(source.Name), forced: s.Forced[source.ID], geo: region(source)}
+			callsign := station(source.Name)
+			c := candidate{source: source, guide: guide, variant: strings.ReplaceAll(strings.ToLower(shift.FindString(source.Name)), " ", ""), callsign: callsign, network: strings.ToLower(affiliateNetwork(source, callsign)), forced: s.Forced[source.ID], geo: region(source)}
 			if decision.category != "" && !adultSource(source) {
 				if cat := s.Categories[decision.category]; cat != nil && cat.Key != "adult" && !strings.HasPrefix(cat.Key, "event-slots:") {
 					c.categories = []family{{cat.Key, cat.Name, cat.Order, cat.Dynamic}}
@@ -448,7 +451,7 @@ func rebuild(s *State, now time.Time) {
 				c.variant = "247:" + c.variant
 			}
 			if isEventSource {
-				c.callsign, c.geo, c.variant = "", "", ""
+				c.callsign, c.geo, c.variant, c.network = "", "", "", ""
 				if adultSource(source) {
 					c.variant = "adult:"
 				}
@@ -639,7 +642,7 @@ func rebuild(s *State, now time.Time) {
 	sets := make([]cluster, len(list))
 	matches := make(map[string]string)
 	for i, c := range list {
-		sets[i] = cluster{i, 1, c.forced, c.variant, c.callsign, c.geo}
+		sets[i] = cluster{parent: i, size: 1, forced: c.forced, variant: c.variant, callsign: c.callsign, geo: c.geo, network: c.network}
 	}
 	var root func(int) int
 	root = func(i int) int {
@@ -660,7 +663,7 @@ func rebuild(s *State, now time.Time) {
 			if a.forced != 0 && b.forced != 0 && a.forced != b.forced {
 				return false
 			}
-			if a.variant != b.variant || !compatible(a.callsign, b.callsign) || !compatible(a.geo, b.geo) {
+			if a.variant != b.variant || !compatible(a.callsign, b.callsign) || !compatible(a.geo, b.geo) || !compatible(a.network, b.network) {
 				return false
 			}
 		}
@@ -682,6 +685,9 @@ func rebuild(s *State, now time.Time) {
 		}
 		if a.geo == "" {
 			a.geo = b.geo
+		}
+		if a.network == "" {
+			a.network = b.network
 		}
 		sets[i] = a
 		sets[j].parent = i

@@ -101,6 +101,24 @@ func TestLocalNetworkDoesNotMergeSubservice(t *testing.T) {
 	}
 }
 
+func TestSharedCallsignDoesNotMergeDifferentNetworks(t *testing.T) {
+	s := newState()
+	s.Providers["p"] = &Provider{ID: "p", Enabled: true, Streams: []Source{
+		{ID: "abc", Provider: "p", Name: "US ABC 25 (WEEK-DT2) Peoria", Group: "USA | ABC Locals", TVG: "ABCWEEKDT2.us"},
+		{ID: "nbc", Provider: "p", Name: "US NBC 25 (WEEK) Peoria", Group: "USA | NBC Locals", TVG: "NBCWEEK.us"},
+		{ID: "cw", Provider: "p", Name: "US CW (WEEK) Peoria", Group: "USA | CW Locals", TVG: "CWWEEKDT3.us"},
+	}}
+	rebuild(s, time.Now())
+	if len(s.Channels) != 3 {
+		t.Fatalf("shared WEEK callsign merged different networks: %+v", s.Channels)
+	}
+	for _, ch := range s.Channels {
+		if len(ch.Sources) != 1 {
+			t.Fatalf("network subchannel has %d sources in %+v", len(ch.Sources), ch)
+		}
+	}
+}
+
 func TestUntimedMatchupsInEvents(t *testing.T) {
 	now := time.Date(2026, 6, 2, 15, 0, 0, 0, time.UTC)
 	s := newState()
