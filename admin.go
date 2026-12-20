@@ -116,17 +116,15 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 		if err = decode(w, r, &form); err != nil {
 			break
 		}
-		err = mutate(func(s *State) error {
-			if !a.validAdminPassword(s, form.CurrentPassword) {
-				return errors.New("current password is incorrect")
-			}
-			if len(form.NewPassword) < 12 {
-				return errors.New("new password must be at least 12 characters")
-			}
-			hash := sha256.Sum256([]byte(form.NewPassword))
-			s.AdminPasswordHash = &hash
-			return nil
-		})
+		state, _ := a.store.snapshot()
+		switch {
+		case !a.validAdminPassword(state, form.CurrentPassword):
+			err = errors.New("current password is incorrect")
+		case len(form.NewPassword) < 12:
+			err = errors.New("new password must be at least 12 characters")
+		default:
+			err = a.store.updateAdminPasswordHash(sha256.Sum256([]byte(form.NewPassword)))
+		}
 	case r.Method == "PUT" && r.URL.Path == "/api/settings":
 		var form struct {
 			Settings

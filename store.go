@@ -202,6 +202,10 @@ type Store struct {
 	changed chan struct{}
 }
 
+type adminState struct {
+	PasswordHash *[32]byte
+}
+
 func openStore(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
@@ -252,7 +256,7 @@ func openStore(dir string) (*Store, error) {
 }
 
 func (s *Store) load() error {
-	if _, err := s.db.Exec("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY CHECK(id=1), payload BLOB NOT NULL); CREATE TABLE IF NOT EXISTS device_state (id INTEGER PRIMARY KEY CHECK(id=1), payload BLOB NOT NULL)"); err != nil {
+	if _, err := s.db.Exec("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY CHECK(id=1), payload BLOB NOT NULL); CREATE TABLE IF NOT EXISTS device_state (id INTEGER PRIMARY KEY CHECK(id=1), payload BLOB NOT NULL); CREATE TABLE IF NOT EXISTS admin_state (id INTEGER PRIMARY KEY CHECK(id=1), payload BLOB NOT NULL)"); err != nil {
 		return err
 	}
 	if err := s.readPayload(s.db.QueryRow("SELECT payload FROM state WHERE id=1"), s.state); err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -261,6 +265,14 @@ func (s *Store) load() error {
 	devices := newDeviceState()
 	if err := s.readPayload(s.db.QueryRow("SELECT payload FROM device_state WHERE id=1"), &devices); err == nil {
 		s.state.deviceState = devices
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	admin := adminState{}
+	if err := s.readPayload(s.db.QueryRow("SELECT payload FROM admin_state WHERE id=1"), &admin); err == nil {
+		if admin.PasswordHash != nil {
+			s.state.AdminPasswordHash = admin.PasswordHash
+		}
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -298,6 +310,28 @@ func (s *Store) encrypt(value any) ([]byte, error) {
 		return nil, err
 	}
 	return s.box.Seal(nonce, nonce, raw, nil), nil
+}
+
+func (s *Store) updateAdminPasswordHash(hash [32]byte) error {
+	s.writer.Lock()
+	defer s.writer.Unlock()
+	payload, err := s.encrypt(adminState{PasswordHash: &hash})
+	if err != nil {
+		return err
+	}
+	s.commit.Lock()
+	defer s.commit.Unlock()
+	if _, err := s.db.Exec("INSERT INTO admin_state VALUES(1,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload", payload); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	next := *s.state
+	next.AdminPasswordHash = &hash
+	s.state = &next
+	close(s.changed)
+	s.changed = make(chan struct{})
+	s.mu.Unlock()
+	return nil
 }
 
 func (s *State) copyForUpdate() *State {

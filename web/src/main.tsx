@@ -611,6 +611,7 @@ function ConfigForm({data,run,locals}:{data:State;run:Run;locals?:boolean}) {
   const [market,setMarket]=useState(data.settings.Market)
   const [spanish,setSpanish]=useState(data.settings.IncludeSpanish)
   const [passwordError,setPasswordError]=useState('')
+  const [passwordNotice,setPasswordNotice]=useState('')
   const [changingPassword,setChangingPassword]=useState(false)
   const values=data.settings
   return <>
@@ -637,9 +638,10 @@ function ConfigForm({data,run,locals}:{data:State;run:Run;locals?:boolean}) {
       </form>
     </Card>
     {!locals&&<Card title="Admin password" caption="You’ll be asked to sign in again after changing your password.">
-      <form className="form" onSubmit={async e=>{
+      <form className="form" aria-busy={changingPassword} onSubmit={async e=>{
         e.preventDefault()
         setPasswordError('')
+        setPasswordNotice('')
         const fd=new FormData(e.currentTarget)
         const CurrentPassword=String(fd.get('current'))
         const NewPassword=String(fd.get('new'))
@@ -647,7 +649,8 @@ function ConfigForm({data,run,locals}:{data:State;run:Run;locals?:boolean}) {
         setChangingPassword(true)
         try{
           await request('settings/password','PUT',{CurrentPassword,NewPassword})
-          location.reload()
+          setPasswordNotice('Password changed. Sign in with the new password when prompted; this page will reload.')
+          window.setTimeout(()=>location.reload(),2500)
         }catch(e){setPasswordError((e as Error).message);setChangingPassword(false)}
       }}>
         <div className="form-grid">
@@ -656,7 +659,8 @@ function ConfigForm({data,run,locals}:{data:State;run:Run;locals?:boolean}) {
           <Field label="Confirm new password"><input type="password" name="confirm" autoComplete="new-password" minLength={12} required/></Field>
         </div>
         {passwordError&&<div className="banner error" role="alert">{passwordError}</div>}
-        <button className="primary" disabled={changingPassword}><ShieldCheck size={16}/> Change password</button>
+        {passwordNotice&&<div className="banner" role="status">{passwordNotice}</div>}
+        <button className="primary" disabled={changingPassword}><ShieldCheck size={16}/> {changingPassword?'Changing…':'Change password'}</button>
       </form>
     </Card>}
   </>
