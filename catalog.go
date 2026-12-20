@@ -276,6 +276,29 @@ func (c candidate) identityKey(alias string) string {
 	return key
 }
 
+func (c candidate) withLinearAliases(settings Settings) candidate {
+	source := c.source
+	if tvg := normalizedTVG(source.TVG); tvg != "" {
+		c.aliases = append(c.aliases, "tvg:"+tvg)
+	}
+	if c.callsign != "" && (c.network != "" || !isLocalSubchannel(source)) {
+		c.aliases = append(c.aliases, "station:"+c.callsign)
+	}
+	if local := qualifiedLocal(source); local != "" {
+		c.aliases = append(c.aliases, "local:"+local)
+	}
+	if near := homeMarket(settings); near != "" && sourceInMarket(source, c.callsign, near) {
+		if c.network != "" && !localSubservice.MatchString(normal(source.Name)) {
+			c.aliases = append(c.aliases, "home-network:"+near+":"+strings.ToUpper(c.network))
+		}
+	}
+	name := normalizedName(source.Name)
+	if len(name) >= 3 && (c.callsign != "" || !strings.Contains(normal(source.Group), "local")) {
+		c.aliases = append(c.aliases, "name:"+name)
+	}
+	return c
+}
+
 func (c candidate) withForcedAlias() candidate {
 	if c.forced != 0 {
 		c.aliases = append(c.aliases, fmt.Sprintf("forced:%d", c.forced))
@@ -399,7 +422,7 @@ func rebuild(s *State, now time.Time) {
 	previousGuideWindows := map[string]EventWindow{}
 	previousIdle := map[int]bool{}
 	previousPrimary := map[int]string{}
-	previousStations := map[string]int{}
+	previousAffiliateIDs := map[string]int{}
 	for _, c := range s.Channels {
 		if len(c.Sources) != 0 {
 			previousPrimary[c.ID] = c.Sources[0].ID
@@ -422,17 +445,17 @@ func rebuild(s *State, now time.Time) {
 			}
 		}
 		for _, source := range c.Sources {
-			if c.Event == nil && c.IdleSlot == nil && c.UntimedMatchup == "" {
-				affiliate := sourceCandidate(source)
-				if affiliate.callsign != "" {
-					if adultSource(source) {
-						affiliate.variant = "adult:" + affiliate.variant
-					}
-					key := affiliate.identityKey("station:" + affiliate.callsign)
-					if old, exists := previousStations[key]; !exists || old == c.ID {
-						previousStations[key] = c.ID
+			if c.Event == nil && c.IdleSlot == nil && c.UntimedMatchup == "" && station(source.Name) != "" {
+				affiliate := sourceCandidate(source).withLinearAliases(s.Settings)
+				if adultSource(source) {
+					affiliate.variant = "adult:" + affiliate.variant
+				}
+				for _, alias := range affiliate.aliases {
+					key := affiliate.identityKey(alias)
+					if old, exists := previousAffiliateIDs[key]; !exists || old == c.ID {
+						previousAffiliateIDs[key] = c.ID
 					} else {
-						previousStations[key] = 0
+						previousAffiliateIDs[key] = 0
 					}
 				}
 			}
@@ -555,25 +578,7 @@ func rebuild(s *State, now time.Time) {
 				}
 			} else {
 				c.aliases = append(c.aliases, guideKeys(guide, now)...)
-				tvg := normalizedTVG(source.TVG)
-				if tvg != "" {
-					c.aliases = append(c.aliases, "tvg:"+tvg)
-				}
-				if c.callsign != "" && (c.network != "" || !isLocalSubchannel(source)) {
-					c.aliases = append(c.aliases, "station:"+c.callsign)
-				}
-				if local := qualifiedLocal(source); local != "" {
-					c.aliases = append(c.aliases, "local:"+local)
-				}
-				if near := homeMarket(s.Settings); near != "" && sourceInMarket(source, c.callsign, near) {
-					if network := affiliateNetwork(source, c.callsign); network != "" && !localSubservice.MatchString(normal(source.Name)) {
-						c.aliases = append(c.aliases, "home-network:"+near+":"+network)
-					}
-				}
-				name := normalizedName(source.Name)
-				if len(name) >= 3 && (c.callsign != "" || !strings.Contains(normal(source.Group), "local")) {
-					c.aliases = append(c.aliases, "name:"+name)
-				}
+				c = c.withLinearAliases(s.Settings)
 			}
 			if !isEventSource && adultSource(source) {
 				c.variant = "adult:" + c.variant
@@ -801,7 +806,7 @@ func rebuild(s *State, now time.Time) {
 					for _, key := range c.aliases {
 						identity := c.identityKey(key)
 						old := s.Identities[identity]
-						if id, exists := previousStations[identity]; exists {
+						if id, exists := previousAffiliateIDs[identity]; exists {
 							old = id
 						}
 						if idAvailable(old) {

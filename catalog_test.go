@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -161,6 +162,33 @@ func TestSubchannelWithoutNetworkMatchesExactTVGNotParentStation(t *testing.T) {
 	backup, unrelated := s.Identities["source:b:1"], s.Identities["source:b:2"]
 	if parent == 0 || affiliate == 0 || unrelated == 0 || backup != affiliate || affiliate == parent || unrelated == parent || unrelated == affiliate {
 		t.Fatalf("expected only matching TVG sources to merge, got parent=%d affiliate=%d backup=%d unrelated=%d", parent, affiliate, backup, unrelated)
+	}
+}
+
+func TestLegacySubchannelKeepsIDWhenSourceRenumbers(t *testing.T) {
+	s := newState()
+	src := Source{ID: "p:1", Provider: "p", Name: "US WTVP-DT2 Peoria", Group: "USA | Locals", TVG: "WTVPDT2.us"}
+	const oldID, parentID = 37, 38
+	parent := Source{ID: "p:2", Provider: "p", Name: "US PBS WTVP Peoria", Group: "USA | PBS Locals", TVG: "WTVP.us"}
+	s.Channels = []Channel{{ID: oldID, Sources: []Source{src}}, {ID: parentID, Sources: []Source{parent}}}
+	s.Identities = map[string]int{
+		"source:p:1": oldID, "source:p:2": parentID,
+		"tvg:wtvpdt2us:::WTVP": oldID, "station:WTVP:::WTVP": parentID,
+	}
+	s.NextChannel = parentID + 1
+	s.HiddenChannels[oldID] = true
+	s.Categories["reviewed"] = &Category{Key: "reviewed", Name: "Reviewed"}
+	s.ChannelCategories[oldID] = "reviewed"
+	src.ID = "p:3"
+	s.Providers["p"] = &Provider{ID: "p", Enabled: true, Streams: []Source{src, parent}}
+
+	rebuild(s, time.Now())
+	ch := findChannel(s, oldID)
+	if ch == nil || len(ch.Sources) != 1 || ch.Sources[0].ID != src.ID {
+		t.Fatalf("legacy subchannel ID %d not retained; new source got %d", oldID, s.Identities["source:p:3"])
+	}
+	if !s.channelHidden(*ch) || !slices.Contains(ch.Categories, "reviewed") || s.Identities["source:p:2"] != parentID {
+		t.Fatalf("saved placement or visibility was lost, or the parent ID changed: %+v", ch)
 	}
 }
 
