@@ -146,6 +146,24 @@ func TestSharedCallsignKeepsIDsWhenFirstAffiliateRenumbers(t *testing.T) {
 	}
 }
 
+func TestSubchannelWithoutNetworkMatchesExactTVGNotParentStation(t *testing.T) {
+	s := newState()
+	s.Providers["a"] = &Provider{ID: "a", Enabled: true, Priority: 10, Streams: []Source{
+		{ID: "a:1", Provider: "a", Name: "US PBS WTVP Peoria", Group: "USA | PBS Locals", TVG: "WTVP.us"},
+		{ID: "a:2", Provider: "a", Name: "US ABC (WTVP-DT2) Peoria", Group: "USA | ABC Locals", TVG: "WTVPDT2.us"},
+	}}
+	s.Providers["b"] = &Provider{ID: "b", Enabled: true, Streams: []Source{
+		{ID: "b:1", Provider: "b", Name: "US WTVP-DT2 Peoria", Group: "USA | Locals", TVG: "WTVPDT2.us"},
+		{ID: "b:2", Provider: "b", Name: "US WTVP-DT3 Peoria", Group: "USA | Locals"},
+	}}
+	rebuild(s, time.Now())
+	parent, affiliate := s.Identities["source:a:1"], s.Identities["source:a:2"]
+	backup, unrelated := s.Identities["source:b:1"], s.Identities["source:b:2"]
+	if parent == 0 || affiliate == 0 || unrelated == 0 || backup != affiliate || affiliate == parent || unrelated == parent || unrelated == affiliate {
+		t.Fatalf("expected only matching TVG sources to merge, got parent=%d affiliate=%d backup=%d unrelated=%d", parent, affiliate, backup, unrelated)
+	}
+}
+
 func TestUntimedMatchupsInEvents(t *testing.T) {
 	now := time.Date(2026, 6, 2, 15, 0, 0, 0, time.UTC)
 	s := newState()

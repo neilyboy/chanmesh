@@ -19,6 +19,7 @@ var english = regexp.MustCompile(`(?i)\b(uk|usa|united kingdom|united states|eng
 var event = regexp.MustCompile(`(?i)\b(ppv|pay per view|events?\s+only)\b`)
 var seasonal = regexp.MustCompile(`(?i)\b(christmas|holiday|halloween|playoffs|olympics|world cup|thanksgiving|seasonal)\b`)
 var stationPattern = regexp.MustCompile(`\b[KW][A-Z]{2,3}(?:-TV|-DT)?\b`)
+var stationSubchannel = regexp.MustCompile(`(?i)\b[KW][A-Z]{2,3}(?:-?DT[ -]*|[.-])(?:[2-9]|[1-9][0-9]+)\b`)
 var localNetwork = regexp.MustCompile(`(?i)\b(abc|nbc|cbs|fox|pbs|cw|ion|telemundo|univision|unimas|estrellatv)\b`)
 var localSubservice = regexp.MustCompile(`\b(pbs kids|create|world|decades|me tv|metv)\b`)
 
@@ -72,11 +73,18 @@ var affiliateNetworks = map[string]string{
 	"WTVP": "PBS", "WILL": "PBS", "WXTV": "UNIVISION", "KMEX": "UNIVISION", "WGBO": "UNIVISION",
 }
 
+func isLocalSubchannel(s Source) bool {
+	return stationSubchannel.MatchString(s.Name) || stationSubchannel.MatchString(s.TVG) || localSubservice.MatchString(normal(s.Name))
+}
+
 func affiliateNetwork(s Source, callsign string) string {
 	for _, label := range []string{s.Name, s.Group} {
 		if network := localNetwork.FindString(label); network != "" {
 			return strings.ToUpper(network)
 		}
+	}
+	if callsign == "" || isLocalSubchannel(s) {
+		return ""
 	}
 	if network := affiliateNetworks[callsign]; network != "" {
 		return network
@@ -551,7 +559,7 @@ func rebuild(s *State, now time.Time) {
 				if tvg != "" {
 					c.aliases = append(c.aliases, "tvg:"+tvg)
 				}
-				if c.callsign != "" {
+				if c.callsign != "" && (c.network != "" || !isLocalSubchannel(source)) {
 					c.aliases = append(c.aliases, "station:"+c.callsign)
 				}
 				if local := qualifiedLocal(source); local != "" {
