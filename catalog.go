@@ -19,7 +19,7 @@ var english = regexp.MustCompile(`(?i)\b(uk|usa|united kingdom|united states|eng
 var event = regexp.MustCompile(`(?i)\b(ppv|pay per view|events?\s+only)\b`)
 var seasonal = regexp.MustCompile(`(?i)\b(christmas|holiday|halloween|playoffs|olympics|world cup|thanksgiving|seasonal)\b`)
 var stationPattern = regexp.MustCompile(`\b[KW][A-Z]{2,3}(?:-TV|-DT)?\b`)
-var stationSubchannel = regexp.MustCompile(`(?i)\b[KW][A-Z]{2,3}(?:-?DT[ -]*|[.-])(?:[2-9]|[1-9][0-9]+)\b`)
+var stationSubchannel = regexp.MustCompile(`(?i)\b([KW][A-Z]{2,3})(?:-?DT[ -]*|[.-])([2-9]|[1-9][0-9]+)\b`)
 var localNetwork = regexp.MustCompile(`(?i)\b(abc|nbc|cbs|fox|pbs|cw|ion|telemundo|univision|unimas|estrellatv)\b`)
 var localSubservice = regexp.MustCompile(`\b(pbs kids|create|world|decades|me tv|metv)\b`)
 
@@ -292,7 +292,7 @@ func (c candidate) withLinearAliases(settings Settings) candidate {
 			c.aliases = append(c.aliases, "home-network:"+near+":"+strings.ToUpper(c.network))
 		}
 	}
-	name := normalizedName(source.Name)
+	name := normalizedName(stationSubchannel.ReplaceAllString(source.Name, "${1}.${2}"))
 	if len(name) >= 3 && (c.callsign != "" || !strings.Contains(normal(source.Group), "local")) {
 		c.aliases = append(c.aliases, "name:"+name)
 	}

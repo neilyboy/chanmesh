@@ -192,6 +192,31 @@ func TestLegacySubchannelKeepsIDWhenSourceRenumbers(t *testing.T) {
 	}
 }
 
+func TestUnlabeledSubchannelNameFormatsMerge(t *testing.T) {
+	s := newState()
+	s.Providers["a"] = &Provider{ID: "a", Enabled: true, Streams: []Source{
+		{ID: "a:1", Provider: "a", Name: "US WTVP-DT2 Peoria", Group: "USA | Locals"},
+	}}
+	s.Providers["b"] = &Provider{ID: "b", Enabled: true, Streams: []Source{
+		{ID: "b:1", Provider: "b", Name: "US WTVP.2 Peoria", Group: "USA | Locals"},
+	}}
+	now := time.Now()
+	rebuild(s, now)
+	if len(s.Channels) != 1 || len(s.Channels[0].Sources) != 2 {
+		t.Fatalf("expected one channel with two sources, got %d channels", len(s.Channels))
+	}
+	id := s.Channels[0].ID
+	s.Providers["b"].Streams = append(s.Providers["b"].Streams,
+		Source{ID: "b:2", Provider: "b", Name: "US WTVP Peoria", Group: "USA | Locals"},
+		Source{ID: "b:3", Provider: "b", Name: "US WTVP-DT3 Peoria", Group: "USA | Locals"},
+	)
+	rebuild(s, now)
+	ch := findChannel(s, id)
+	if len(s.Channels) != 3 || ch == nil || len(ch.Sources) != 2 {
+		t.Fatalf("expected subchannel 2 to remain separate from the parent and subchannel 3; got %+v", s.Channels)
+	}
+}
+
 func TestUntimedMatchupsInEvents(t *testing.T) {
 	now := time.Date(2026, 6, 2, 15, 0, 0, 0, time.UTC)
 	s := newState()
