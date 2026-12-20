@@ -119,6 +119,33 @@ func TestSharedCallsignDoesNotMergeDifferentNetworks(t *testing.T) {
 	}
 }
 
+func TestSharedCallsignKeepsIDsWhenFirstAffiliateRenumbers(t *testing.T) {
+	s := newState()
+	p := &Provider{ID: "p", Enabled: true, Streams: []Source{
+		{ID: "p:1", Provider: "p", Name: "US ABC 25 (WEEK-DT2) Peoria", Group: "USA | ABC Locals"},
+		{ID: "p:2", Provider: "p", Name: "US NBC 25 (WEEK) Peoria", Group: "USA | NBC Locals"},
+	}}
+	s.Providers[p.ID] = p
+	now := time.Now()
+	rebuild(s, now)
+	abc, nbc := s.Identities["source:p:1"], s.Identities["source:p:2"]
+	if abc == 0 || nbc == 0 || abc == nbc {
+		t.Fatalf("expected distinct affiliate IDs, got ABC=%d NBC=%d", abc, nbc)
+	}
+	// Preserve only the identity keys written by older builds.
+	for key := range s.Identities {
+		if strings.HasPrefix(key, "affiliate:") {
+			delete(s.Identities, key)
+		}
+	}
+	s.Identities["station:WEEK:::WEEK"] = nbc
+	p.Streams[0].ID = "p:3"
+	rebuild(s, now)
+	if gotABC, gotNBC := s.Identities["source:p:3"], s.Identities["source:p:2"]; gotABC != abc || gotNBC != nbc {
+		t.Fatalf("affiliate IDs changed after renumbering: ABC %d -> %d, NBC %d -> %d", abc, gotABC, nbc, gotNBC)
+	}
+}
+
 func TestUntimedMatchupsInEvents(t *testing.T) {
 	now := time.Date(2026, 6, 2, 15, 0, 0, 0, time.UTC)
 	s := newState()

@@ -251,6 +251,23 @@ type cluster struct {
 	network                string
 }
 
+func sourceCandidate(source Source) candidate {
+	callsign := station(source.Name)
+	variant := strings.ReplaceAll(strings.ToLower(shift.FindString(source.Name)), " ", "")
+	if alwaysOn(source) {
+		variant = "247:" + variant
+	}
+	return candidate{source: source, variant: variant, callsign: callsign, network: strings.ToLower(affiliateNetwork(source, callsign)), geo: region(source)}
+}
+
+func (c candidate) identityKey(alias string) string {
+	key := alias + ":" + c.variant + ":" + c.geo + ":" + c.callsign
+	if c.callsign != "" {
+		return "affiliate:" + c.network + ":" + key
+	}
+	return key
+}
+
 func (c candidate) withForcedAlias() candidate {
 	if c.forced != 0 {
 		c.aliases = append(c.aliases, fmt.Sprintf("forced:%d", c.forced))
@@ -374,6 +391,7 @@ func rebuild(s *State, now time.Time) {
 	previousGuideWindows := map[string]EventWindow{}
 	previousIdle := map[int]bool{}
 	previousPrimary := map[int]string{}
+	previousStations := map[string]int{}
 	for _, c := range s.Channels {
 		if len(c.Sources) != 0 {
 			previousPrimary[c.ID] = c.Sources[0].ID
@@ -396,6 +414,20 @@ func rebuild(s *State, now time.Time) {
 			}
 		}
 		for _, source := range c.Sources {
+			if c.Event == nil && c.IdleSlot == nil && c.UntimedMatchup == "" {
+				affiliate := sourceCandidate(source)
+				if affiliate.callsign != "" {
+					if adultSource(source) {
+						affiliate.variant = "adult:" + affiliate.variant
+					}
+					key := affiliate.identityKey("station:" + affiliate.callsign)
+					if old, exists := previousStations[key]; !exists || old == c.ID {
+						previousStations[key] = c.ID
+					} else {
+						previousStations[key] = 0
+					}
+				}
+			}
 			base, _, synthetic := strings.Cut(source.ID, ":event:")
 			if synthetic && s.Forced[base] == c.ID {
 				if s.Forced[source.ID] == 0 {
@@ -439,17 +471,14 @@ func rebuild(s *State, now time.Time) {
 			service := serviceForSlot(source)
 			explicitIdle := emptyEvent.MatchString(source.Name)
 			isEventSource := explicitIdle || !always && (isEvent(source) || eventSlotSource(source, service))
-			callsign := station(source.Name)
-			c := candidate{source: source, guide: guide, variant: strings.ReplaceAll(strings.ToLower(shift.FindString(source.Name)), " ", ""), callsign: callsign, network: strings.ToLower(affiliateNetwork(source, callsign)), forced: s.Forced[source.ID], geo: region(source)}
+			c := sourceCandidate(source)
+			c.guide, c.forced = guide, s.Forced[source.ID]
 			if decision.category != "" && !adultSource(source) {
 				if cat := s.Categories[decision.category]; cat != nil && cat.Key != "adult" && !strings.HasPrefix(cat.Key, "event-slots:") {
 					c.categories = []family{{cat.Key, cat.Name, cat.Order, cat.Dynamic}}
 				}
 			}
 			c.placement = decision.rule
-			if always {
-				c.variant = "247:" + c.variant
-			}
 			if isEventSource {
 				c.callsign, c.geo, c.variant, c.network = "", "", "", ""
 				if adultSource(source) {
@@ -762,7 +791,12 @@ func rebuild(s *State, now time.Time) {
 			if id == 0 {
 				for _, c := range members {
 					for _, key := range c.aliases {
-						if old := s.Identities[key+":"+c.variant+":"+c.geo+":"+c.callsign]; idAvailable(old) {
+						identity := c.identityKey(key)
+						old := s.Identities[identity]
+						if id, exists := previousStations[identity]; exists {
+							old = id
+						}
+						if idAvailable(old) {
 							id = old
 							break
 						}
@@ -815,7 +849,7 @@ func rebuild(s *State, now time.Time) {
 			s.Identities["source:"+c.source.ID] = id
 			for _, key := range c.aliases {
 				if !strings.HasPrefix(key, "epg:") {
-					s.Identities[key+":"+c.variant+":"+c.geo+":"+c.callsign] = id
+					s.Identities[c.identityKey(key)] = id
 				}
 			}
 			channel.Sources = append(channel.Sources, c.source)
