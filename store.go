@@ -312,9 +312,13 @@ func (s *Store) encrypt(value any) ([]byte, error) {
 	return s.box.Seal(nonce, nonce, raw, nil), nil
 }
 
-func (s *Store) updateAdminPasswordHash(hash [32]byte) error {
+func (s *Store) updateAdminPasswordHash(hash [32]byte, matchesCurrent func(*State) bool) error {
 	s.writer.Lock()
 	defer s.writer.Unlock()
+	current, _ := s.snapshot()
+	if !matchesCurrent(current) {
+		return errors.New("current password is incorrect")
+	}
 	payload, err := s.encrypt(adminState{PasswordHash: &hash})
 	if err != nil {
 		return err

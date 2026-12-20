@@ -101,6 +101,25 @@ func TestSettingsHomeMarket(t *testing.T) {
 	}
 }
 
+func TestAdminPasswordStoreRejectsMismatchedCurrentState(t *testing.T) {
+	store, err := openStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.db.Close()
+	hash := sha256.Sum256([]byte("fixture-password"))
+	if err := store.updateAdminPasswordHash(hash, func(s *State) bool { return s.AdminPasswordHash == nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.updateAdminPasswordHash([32]byte{}, func(s *State) bool { return s.AdminPasswordHash == nil }); err == nil {
+		t.Fatal("expected update to reject a mismatched current state")
+	}
+	state, _ := store.snapshot()
+	if state.AdminPasswordHash == nil || *state.AdminPasswordHash != hash {
+		t.Fatal("rejected update changed the stored hash")
+	}
+}
+
 func TestAdminPasswordChangeSurvivesRestart(t *testing.T) {
 	dir := t.TempDir()
 	store, err := openStore(dir)
