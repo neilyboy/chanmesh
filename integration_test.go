@@ -109,6 +109,13 @@ func TestAdminPasswordChangeSurvivesRestart(t *testing.T) {
 	}
 	const original, updated = "fictional-test-admin", "updated-fixture-admin"
 	app := &App{store: store, admin: sha256.Sum256([]byte(original))}
+	if err := store.update(func(s *State) error { s.Settings.PublicURL = "https://example.invalid"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	var catalogBefore []byte
+	if err := store.db.QueryRow("SELECT payload FROM state WHERE id=1").Scan(&catalogBefore); err != nil {
+		t.Fatal(err)
+	}
 	request := func(method, path, password, body string) int {
 		t.Helper()
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -124,6 +131,13 @@ func TestAdminPasswordChangeSurvivesRestart(t *testing.T) {
 	}
 	if code := request("PUT", path, original, `{"CurrentPassword":"fictional-test-admin","NewPassword":"updated-fixture-admin"}`); code != 200 {
 		t.Fatalf("password change: HTTP %d", code)
+	}
+	var catalogAfter []byte
+	if err := store.db.QueryRow("SELECT payload FROM state WHERE id=1").Scan(&catalogAfter); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(catalogBefore, catalogAfter) {
+		t.Fatal("password change rewrote the catalog state payload")
 	}
 	verify := func() {
 		if code := request("GET", "/api/state", original, ""); code != 401 {
