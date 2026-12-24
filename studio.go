@@ -14,6 +14,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -22,7 +23,7 @@ import (
 // Studio deliberately starts upstream of rebuild(), using only the providers'
 // original listings, XMLTV and the admin sign-in of this isolated snapshot.
 var studioShelves = []string{"Local TV", "News", "Sports", "Entertainment", "Movies", "Kids", "Discovery", "Lifestyle", "Music"}
-var studioOff = []string{"Review", "Other markets", "International", "Events", "24/7", "Hidden"}
+var studioOff = []string{"Review", "Filtered", "Other markets", "International", "Events", "24/7", "Hidden"}
 var studioGenres = []struct {
 	name    string
 	pattern *regexp.Regexp
@@ -57,6 +58,12 @@ func studioCategory(s Source, market string) (string, string) {
 	if r := region(s); r != "" && r != "us" || labelLanguage(s.Group) == "drop" || explicitLanguage(s.Language) == "drop" || nonLatin(s.Name) {
 		return "International", "Region or language"
 	}
+	if x := networkAliases[normalizedName(s.Name)]; x != "" {
+		name = x
+	}
+	if cat := moreNetworks[name]; cat != "" {
+		return cat, "Channel name"
+	}
 	for _, g := range studioGenres {
 		if g.pattern.MatchString(name) {
 			return g.name, "Channel name"
@@ -87,11 +94,13 @@ type studioGroup struct {
 }
 type studioSource struct{ Group, Name, Suggestion, Why, Evidence string }
 type studioChannel struct {
+	flags               int
 	ID, Name, Now, Next string
 	Sources             []studioSource
 	search              string
 }
 type studioDraft struct {
+	Focus    int
 	Manual   bool
 	Revision int
 	Routes   map[string]string
@@ -177,6 +186,10 @@ func makeStudio(s *State, at time.Time, market string) *studioIndex {
 				key = pr.ID + "|" + src.ID
 			}
 			oldKey := key
+			flags := sourceFlags(src, guide, cat)
+			if !slices.Contains(studioOff, cat) && cat != "Local TV" && len(name) >= 3 && !slotPatternStudio(name) {
+				key = canonicalNetwork(name) + "|" + region(src) + "|" + strings.ToLower(shift.FindString(src.Name)) + "|" + strconv.Itoa(flags&3)
+			}
 			identity, label := "", ""
 			if cat == "Local TV" {
 				identity, label = localIdentity(src, market, home)
@@ -191,7 +204,7 @@ func makeStudio(s *State, at time.Time, market string) *studioIndex {
 					continue
 				}
 				check := compareGuides(other.guide, guide, at)
-				if check.conflict() || identity != "" && check.Compared >= 2 && check.Same*2 < check.Compared {
+				if check.conflict() || check.Compared >= 2 && check.Same*2 < check.Compared {
 					evidence = "Schedule mismatch · kept separate"
 					continue
 				}
@@ -226,7 +239,12 @@ func makeStudio(s *State, at time.Time, market string) *studioIndex {
 				ref.row.Sources[0].Evidence = "Reference listing"
 			}
 			row := ref.row
-			if identity != "" {
+			if len(row.Sources) == 0 {
+				row.flags = flags
+			} else {
+				row.flags &= flags
+			}
+			if key != oldKey {
 				idx.aliases[studioID("c", oldKey+"\x00"+pr.ID+"\x00"+src.ID)] = row.ID
 				if len(ref.guide) == 0 && len(guide) > 0 {
 					ref.guide = guide
@@ -249,6 +267,7 @@ func makeStudio(s *State, at time.Time, market string) *studioIndex {
 	}
 	sort.SliceStable(idx.rows, func(i, j int) bool { return idx.rows[i].search < idx.rows[j].search })
 	sort.SliceStable(idx.ordered, func(i, j int) bool { return idx.ordered[i].search < idx.ordered[j].search })
+	idx.finishFocus()
 	return idx
 }
 
@@ -257,6 +276,10 @@ func slotPatternStudio(name string) bool {
 }
 
 func (i *studioIndex) placement(c *studioChannel) (string, string) {
+	cat, why := i.basePlacement(c)
+	return i.filtered(c, cat, why, i.draft.Focus)
+}
+func (i *studioIndex) basePlacement(c *studioChannel) (string, string) {
 	if v := i.draft.Routes[c.ID]; v != "" {
 		return v, "Your channel choice"
 	}
@@ -291,6 +314,13 @@ func (i *studioIndex) list(w http.ResponseWriter, r *http.Request) {
 	pages := params.Get("view")
 	coverage := params.Get("coverage")
 	counts := map[string]int{}
+	mask := i.draft.Focus
+	if v, err := strconv.Atoi(params.Get("preview")); err == nil && v >= 0 && v < 1<<17 {
+		mask = v
+	}
+	before := map[string]int{}
+	impact := make([]int, len(focusLabels))
+	baseTotal := 0
 	type listing struct {
 		*studioChannel
 		Category, Why string
@@ -303,7 +333,19 @@ func (i *studioIndex) list(w http.ResponseWriter, r *http.Request) {
 	visible := []listing{}
 	total := 0
 	for _, row := range i.rows {
-		section, why := i.placement(row)
+		section, why := i.basePlacement(row)
+		if !slices.Contains(studioOff, section) {
+			before[section]++
+			baseTotal++
+			if i.draft.Routes[row.ID] == "" {
+				for k := range impact {
+					if row.flags&(1<<k) != 0 && (section != "Local TV" || k < 5) {
+						impact[k]++
+					}
+				}
+			}
+		}
+		section, why = i.filtered(row, section, why, mask)
 		counts[section]++
 		on := !slices.Contains(studioOff, section)
 		if on {
@@ -352,7 +394,7 @@ func (i *studioIndex) list(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	textJSON(w, 200, map[string]any{"manual": i.draft.Manual, "rows": visible, "groups": groups, "names": names, "providers": i.providers, "found": found, "raw": i.raw, "stations": len(i.rows), "on": total, "groupCount": len(i.groups), "counts": counts, "shelves": append(slices.Clone(studioShelves), i.draft.Custom...), "outside": studioOff, "at": i.at, "revision": i.draft.Revision, "undo": i.previous != nil, "changes": len(i.draft.Routes)})
+	textJSON(w, 200, map[string]any{"focus": i.draft.Focus, "preview": mask, "before": before, "base": baseTotal, "impact": impact, "filters": focusLabels, "manual": i.draft.Manual, "rows": visible, "groups": groups, "names": names, "providers": i.providers, "found": found, "raw": i.raw, "stations": len(i.rows), "on": total, "groupCount": len(i.groups), "counts": counts, "shelves": append(slices.Clone(studioShelves), i.draft.Custom...), "outside": studioOff, "at": i.at, "revision": i.draft.Revision, "undo": i.previous != nil, "changes": len(i.draft.Routes)})
 }
 
 func (i *studioIndex) edit(w http.ResponseWriter, r *http.Request) {
@@ -372,9 +414,16 @@ func (i *studioIndex) edit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	prev := i.draft
-	next := studioDraft{prev.Manual, prev.Revision + 1, maps.Clone(prev.Routes), slices.Clone(prev.Custom)}
+	next := studioDraft{prev.Focus, prev.Manual, prev.Revision + 1, maps.Clone(prev.Routes), slices.Clone(prev.Custom)}
 	v := strings.TrimSpace(f.To)
 	switch f.Action {
+	case "focus":
+		mask, err := strconv.Atoi(v)
+		if err != nil || mask < 0 || mask >= 1<<17 {
+			http.Error(w, "Invalid filters", 400)
+			return
+		}
+		next.Focus = mask
 	case "mode":
 		next.Manual = !prev.Manual
 	case "undo":
@@ -385,6 +434,7 @@ func (i *studioIndex) edit(w http.ResponseWriter, r *http.Request) {
 		next = *i.previous
 		next.Revision = prev.Revision + 1
 	case "clear":
+		next.Focus = 0
 		next.Manual = false
 		next.Routes = map[string]string{}
 		next.Custom = nil
@@ -457,6 +507,7 @@ func runStudio(db *Store, addr, pass string) {
 	}
 	debug.FreeOSMemory()
 	idx.restoreChoices()
+	idx.logFocus()
 	for _, row := range idx.rows {
 		if row.Sources[0].Suggestion == "Local TV" {
 			providers := map[string]bool{}

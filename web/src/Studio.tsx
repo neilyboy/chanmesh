@@ -2,7 +2,7 @@ import {useEffect,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
 import {Tv,Layers,Inbox,Search,Undo2,RotateCcw,ChevronRight,ChevronLeft,ChevronDown,RadioTower,Newspaper,Trophy,Clapperboard,Film,Baby,Globe2,House,Music,Folder,EyeOff,Check,X,Info,MoveRight,ArrowLeft,ListFilter,CalendarDays,Clock,MapPin,Plus} from 'lucide-react'
 import './studio.css'
-import {Sun,Moon} from 'lucide-react'
+import {Sun,Moon,SlidersHorizontal} from 'lucide-react'
 
 function setTheme(dark:boolean){
  document.documentElement.dataset.theme=dark?'dark':'light'
@@ -13,7 +13,7 @@ try{setTheme(localStorage.getItem('studio.theme')!=='light')}catch{setTheme(true
 type Group={ID:string;Provider:string;Name:string;Count:number;Examples:string[];Route:string}
 type Source={Group:string;Name:string;Suggestion:string;Why:string;Evidence:string}
 type Station={ID:string;Name:string;Category:string;Now:string;Next:string;Sources:Source[];Why:string}
-type Result={rows:Station[];groups:Group[];providers:{ID:string;Name:string;Count:number;Enabled:boolean;At:string}[];names:Record<string,Group>;found:number;raw:number;stations:number;on:number;groupCount:number;counts:Record<string,number>;shelves:string[];outside:string[];at:string;revision:number;undo:boolean;changes:number}
+type Result={focus:number;preview:number;base:number;impact:number[];filters:string[];before:Record<string,number>;rows:Station[];groups:Group[];providers:{ID:string;Name:string;Count:number;Enabled:boolean;At:string}[];names:Record<string,Group>;found:number;raw:number;stations:number;on:number;groupCount:number;counts:Record<string,number>;shelves:string[];outside:string[];at:string;revision:number;undo:boolean;changes:number}
 const icons:Record<string,typeof Tv>={'Local TV':RadioTower,News:Newspaper,Sports:Trophy,Entertainment:Clapperboard,Movies:Film,Kids:Baby,Discovery:Globe2,Lifestyle:House,Music,Review:Inbox,Hidden:EyeOff,International:Globe2,Events:CalendarDays,'24/7':Clock,'Other markets':MapPin}
 const views=[['guide','My guide',Tv],['outside','Set aside',Inbox],['groups','Provider groups',Layers]] as const
 type View=typeof views[number][0]|'group'
@@ -25,6 +25,7 @@ function Studio(){
  const [dark,setDark]=useState(document.documentElement.dataset.theme==='dark')
  const [data,setData]=useState<Result & {manual:boolean}>()
  const [coverage,quality]=useState('')
+ const [preview,previewMask]=useState<number|null>(null)
  const [view,setView]=useState<View>('guide')
  const [category,setCategory]=useState('')
  const [provider,setProvider]=useState('')
@@ -42,7 +43,7 @@ function Studio(){
  const [refresh,reload]=useState(0)
  const [info,explain]=useState(false)
  const input=useRef<HTMLInputElement>(null)
- const request=new URLSearchParams({view,category,provider,coverage,group:group?.ID||'',q,offset:String(page*50)}).toString()
+ const request=new URLSearchParams({view,category,provider,coverage,preview:preview===null?'':String(preview),group:group?.ID||'',q,offset:String(page*50)}).toString()
  useEffect(()=>{
   const controller=new AbortController()
   load(true)
@@ -62,14 +63,14 @@ function Studio(){
  useEffect(()=>{if(!message)return;const id=setTimeout(()=>notify(''),4000);return()=>clearTimeout(id)},[message])
  useEffect(()=>{
   function key(e:KeyboardEvent){
-   if(e.key==='Escape'){select([]);expand('');explain(false)}
+   if(e.key==='Escape'){select([]);expand('');explain(false);previewMask(null)}
    if(e.key==='/'&&!(e.target instanceof HTMLInputElement)){e.preventDefault();input.current?.focus()}
   }
   window.addEventListener('keydown',key);return()=>window.removeEventListener('keydown',key)
  },[])
  function clear(){select([]);choose('');name('');expand('')}
  function reset(){clear();setPage(0)}
- function go(next:View,c='',g?:Group){setView(next);setGroup(g);setCategory(c);search('');quality('');reset();window.scrollTo(0,0)}
+ function go(next:View,c='',g?:Group){previewMask(null);setView(next);setGroup(g);setCategory(c);search('');quality('');reset();window.scrollTo(0,0)}
  function toggle(id:string){select(old=>old.includes(id)?old.filter(x=>x!==id):[...old,id])}
  async function edit(action:string,ids=selected,to=target){
   if(!data||saving||loading)return
@@ -79,6 +80,7 @@ function Studio(){
    const r=await fetch('/studio/edit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({Action:action,IDs:ids,To:value,Revision:data.revision})})
    if(!r.ok)throw Error(await r.text())
    clear();reload(x=>x+1)
+   if(action==='focus'){previewMask(null);notify(value==='0'?'Filters cleared':'Guide filters saved');return}
    notify(action==='mode'?(data.manual?'Suggestions included':'Only your picks are included'):action==='undo'?'Last change undone':action==='clear'?'Original suggestions restored':value?'Saved to '+value:'Automatic sorting restored')
   }catch(e){fail((e as Error).message)}finally{save(false)}
  }
@@ -92,7 +94,7 @@ function Studio(){
  const metrics={guide:data.on,outside:data.stations-data.on,groups:data.groupCount}
  const heading=group?.Name||category||(inside?'My guide':raw?'Provider groups':'Set aside')
  const tally=inside?data.on:data.stations-data.on
- const blocked=saving||loading
+ const blocked=saving||loading||preview!==null
  return <>
   <header><div className="brand"><img src="/mesh.svg" width="34" height="34" alt=""/>ChanMesh<span>Studio</span></div>
    <nav>{views.map(([key,label,Icon])=><button key={key} aria-pressed={key===view||key==='groups'&&!!group} onClick={()=>{setProvider('');go(key)}}><Icon size={17}/>{label}<small>{fmt(metrics[key])}</small></button>)}</nav>
@@ -117,10 +119,22 @@ function Studio(){
     {group&&<button className="back" onClick={()=>go('groups')}><ArrowLeft size={15}/> Provider groups</button>}
     <div className="heading"><div><h1>{heading}</h1>
      <p>{group?providerName(group.Provider)+' · '+fmt(group.Count)+' original listings':inside?(data.manual?'My picks only':'Suggested lineup')+' · Program snapshot '+when(data.at):raw?'Original provider labels, before ChanMesh sorting. Open a group or select several to move together.':'Not in your guide. Nothing has been deleted.'}</p></div>
-     <div className="buttons"><button disabled={!data.undo||blocked} onClick={()=>edit('undo')}><Undo2/>Undo</button>
-      <button disabled={blocked||(!data.manual&&!data.changes&&!data.shelves.slice(9).length)} onClick={()=>{if(confirm('Remove your draft choices and return to the original suggestions?'))void edit('clear')}}><RotateCcw/>Reset draft</button></div>
+     <div className="buttons">{inside&&<button className="slim" aria-expanded={preview!==null} disabled={saving} onClick={()=>{reset();previewMask(preview===null?data.focus:null)}}><SlidersHorizontal/>Slim guide{data.focus!==0?' · On':''}</button>}<button disabled={!data.undo||blocked} onClick={()=>edit('undo')}><Undo2/>Undo</button>
+      <button disabled={blocked||(!data.focus&&!data.manual&&!data.changes&&!data.shelves.slice(9).length)} onClick={()=>{if(confirm('Remove your draft choices and return to the original suggestions?'))void edit('clear')}}><RotateCcw/>Reset draft</button></div>
     </div>
     {inside&&<div className="mode"><label><input type="checkbox" checked={data.manual} disabled={blocked} onChange={()=>{reset();void edit('mode')}}/>My picks only</label><span>{data.manual?'Pick channels or groups from Set aside and Provider groups.':'Switch on to exclude suggestions without losing your edits.'}</span></div>}
+    {inside&&preview!==null&&<section className="focusbox" aria-label="Slim guide">
+     <div className="focushead"><div><b>Preview your full guide</b><p aria-live="polite">{loading||preview!==data.preview?'Recounting…':fmt(data.base)+' → '+fmt(data.on)+' channels · '+fmt(data.base-data.on)+' set aside'}</p></div><button aria-label="Close preview" onClick={()=>previewMask(null)}><X size={18}/></button></div>
+     <div className="presets">{([['No filters',0],['US & English',3],['Everyday',63],['Multiple providers',95],['With listings',159]] as const).map(([label,m])=><button key={m} aria-pressed={preview===m} onClick={()=>previewMask(m)}>{label}</button>)}</div>
+     <div className="focusgrid"><div><h2>Hide channels matching any rule</h2>
+     {data.filters.map((label,k)=><label key={k}><input type="checkbox" checked={!!(preview&(1<<k))} onChange={()=>previewMask(preview^(1<<k))}/>{label}<small>{fmt(data.impact[k])}</small></label>)}
+     </div><div><h2>Keep categories · before → after</h2>
+     {data.shelves.slice(0,9).map((label,k)=><label key={label}><input type="checkbox" checked={!(preview&(256<<k))} onChange={()=>previewMask(preview^(256<<k))}/>{label}<small>{fmt(data.before[label]||0)} → {fmt(data.counts[label]||0)}</small></label>)}</div></div>
+     <p>Rule counts overlap. Unknown regions and languages stay unless another rule matches. Local TV skips provider and schedule rules. Individual picks always stay put.</p>
+     <p>{fmt(data.counts.International||0)} already in International. New exclusions go to Set aside → Filtered. Nothing is deleted.</p>
+     <div className="buttons"><button className="slim" disabled={saving||loading||preview!==data.preview} onClick={()=>edit('focus',[],String(preview))}>Save filters</button><button disabled={saving} onClick={()=>previewMask(null)}>Cancel</button></div>
+    </section>}
+    {inside&&preview===null&&data.focus!==0&&<div className="mode"><button onClick={()=>{setProvider('');go('outside','Filtered')}}>{fmt(data.counts.Filtered||0)} filtered · Review exclusions <MoveRight size={15}/></button><button disabled={blocked} onClick={()=>edit('focus',[],'0')}>Clear filters</button></div>}
     <section className="table">
      <div className="tools"><label><Search size={17}/><input ref={input} type="search" placeholder={raw?'Search original groups':'Find a channel or programme'} aria-label="Search" value={q} onChange={e=>{search(e.target.value);reset()}}/><kbd>/</kbd></label>
       {!group&&<label className="filter"><ListFilter size={16}/><select aria-label="Filter by provider" value={provider} onChange={e=>{setProvider(e.target.value);reset()}}><option value="">All providers</option>{data.providers.map(p=><option key={p.ID} value={p.ID}>{p.Name}</option>)}</select></label>}
@@ -128,7 +142,7 @@ function Studio(){
       <span className="found">{loading?'Updating…':fmt(data.found)+(raw?' group':' channel')+(data.found===1?'':'s')}</span>
      </div>
      {failure&&<div role="alert">{failure}<button onClick={()=>{clear();reload(x=>x+1)}}>Refresh</button></div>}
-     {selected.length>0&&<div className="batch"><button aria-label="Deselect all" onClick={clear}><X size={16}/></button><b>{selected.length} selected</b>
+     {preview===null&&selected.length>0&&<div className="batch"><button aria-label="Deselect all" onClick={clear}><X size={16}/></button><b>{selected.length} selected</b>
       <select value={target} aria-label="Destination" onChange={e=>choose(e.target.value)}><option value="">Move to…</option><optgroup label="My guide">{data.shelves.map(x=><option key={x}>{x}</option>)}</optgroup><option value="@create">+ New category</option><optgroup label="Set aside">{data.outside.map(x=><option key={x}>{x}</option>)}</optgroup><option value="@auto">Use suggestions</option></select>
       {target==='@create'&&<input autoFocus value={custom} maxLength={48} onChange={e=>name(e.target.value)} placeholder="Category name"/>}
       <button disabled={!target||blocked||target==='@create'&&!custom.trim()} onClick={()=>edit('route')} className="primary">Apply</button>

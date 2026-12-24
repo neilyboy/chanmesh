@@ -1,5 +1,21 @@
 :root{font:14px/1.45 Inter,ui-sans-serif,system-ui,sans-serif;color:#1d2c37;background:#f6f8f9;--muted:#667580;--border:#dfe6e8;--teal:#096957;--mint:#e2f3ed}
 *{box-sizing:border-box}
+.focusbox{border:1px solid var(--border);border-radius:14px;padding:20px;margin-bottom:18px;background:color-mix(in srgb,var(--mint) 32%,transparent);font-size:13px}
+.focusbox p{color:var(--muted);margin:5px 0}
+.focushead,.presets,.focusgrid label{display:flex;align-items:center;gap:9px}
+.focushead{justify-content:space-between;font-size:16px}
+.focushead p{color:var(--teal);font-size:14px}
+.presets{flex-wrap:wrap;margin:12px 0}
+.presets button{border:1px solid var(--border);border-radius:20px;padding:6px 12px}
+.presets button[aria-pressed=true]{color:var(--teal);background:var(--mint);border-color:var(--teal)}
+.focusgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(270px,100%),1fr));gap:12px 36px;margin-bottom:12px}
+.focusgrid h2{margin:10px 0}
+.focusgrid label{padding:6px 0;cursor:pointer;border-top:1px solid var(--border)}
+.focusgrid small{margin-left:auto;font-variant-numeric:tabular-nums;color:var(--muted);font-size:12px;white-space:nowrap}
+.focusbox .buttons{margin-top:14px}
+.buttons button.slim,[data-theme=dark] .buttons button.slim{color:white;background:#087562;border-color:#148a76}
+.mode button{color:var(--teal)}
+article:has(.focusbox) .table input[type=checkbox]{visibility:hidden}
 .prefs{display:flex;align-items:center;gap:12px}
 .theme{width:34px;height:34px;border:1px solid var(--border);border-radius:50%}
 @media(max-width:440px){.prefs .draft{font-size:0;gap:0}.prefs .draft span{display:none}}

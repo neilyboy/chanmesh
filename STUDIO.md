@@ -1,5 +1,18 @@
 # Guide Studio
 
+## Slim guide
+
+Open My guide → Slim guide. Preview counts apply to the whole draft, not only the current search. Nothing changes until Save filters. The nine category toggles control built-in categories; individual assignments override filtering. Filters persist in the private draft. Use Set aside → Filtered to inspect reasons and move individual exceptions back. Clear filters keeps your edits. Undo reverses the last save until restart.
+
+- US & English: remove likely overseas and non-English feeds, including language signals from schedule metadata. Unknowns remain. Already excluded groups remain under International.
+- Everyday: also suppress likely events and replays, radio, shopping, and single-provider channels without a current program in the snapshot.
+- Multiple providers: apply the same content rules and require more than one provider, not just two video encodings. This is not a playback test.
+- With listings: apply the same content rules but require a current schedule entry instead of multiple providers.
+
+Local TV bypasses schedule and provider-count rules. Rule counts can overlap. A missing snapshot entry does not mean a stream is broken. Use individual rules to keep English international channels or US Spanish programming. All filters are reversible and do not edit the upstream catalog.
+
+## Deployment
+
 This optional preview reads the provider streams and schedules saved in a separate ChanMesh snapshot. It does not reuse the assembled lineup, fetch provider updates, serve playlists, or play video. The program timestamp is the latest provider success in the snapshot, not the current time.
 
 Use an independent Docker volume named chanmesh-studio-data containing a consistent offline copy of chanmesh.db and its key, accessible only to UID 10001. Never mount the production volume. Supply CHANMESH_ADMIN_PASSWORD and optionally STUDIO_ZIP, STUDIO_BIND (default loopback) and STUDIO_PORT (default 18081). Run docker compose -p chanmesh-studio -f compose.studio.yaml up -d --build. Keep this admin service private and use HTTPS for remote access.
