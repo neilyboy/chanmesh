@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os/exec"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -44,6 +45,8 @@ type SourceHealth struct {
 }
 
 type StreamEngine struct {
+	history        []trafficSample
+	incidents      []relayIncident
 	root           context.Context
 	state          func() *State
 	client         *http.Client
@@ -61,6 +64,7 @@ type StreamEngine struct {
 }
 
 type broadcast struct {
+	providerID  string // guarded by engine.mu
 	channel     Channel
 	ctx         context.Context
 	cancel      context.CancelFunc
@@ -378,7 +382,11 @@ func (e *StreamEngine) run(b *broadcast) {
 			}
 		}
 		tried[source.ID] = true
-		stalled := e.relay(b, source)
+		e.mu.Lock()
+		b.providerID = source.Provider
+		e.mu.Unlock()
+		start := time.Now()
+		stalled, reason := e.relay(b, source)
 		b.mu.Lock()
 		var watched time.Duration
 		if !b.sourceSince.IsZero() {
@@ -388,9 +396,11 @@ func (e *StreamEngine) run(b *broadcast) {
 		b.mu.Unlock()
 		e.mu.Lock()
 		e.releaseProvider(source.Provider)
+		b.providerID = ""
 		health := e.health[source.ID]
 		health.Watched += watched
-		if b.ctx.Err() == nil {
+		failed := b.ctx.Err() == nil
+		if failed {
 			now := time.Now()
 			health.Failures++
 			if stalled {
@@ -402,6 +412,9 @@ func (e *StreamEngine) run(b *broadcast) {
 		}
 		e.health[source.ID] = health
 		e.mu.Unlock()
+		if failed {
+			e.recordIncident(b, source, reason, time.Since(start))
+		}
 	}
 }
 
@@ -427,8 +440,31 @@ func (e *StreamEngine) reserveOrRetry(original Channel, tried map[string]bool, p
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	candidates := append([]Source(nil), ch.Sources...)
+	// Apply a consistent total ordering even when a provider disappeared.
+	if state.LiveRouting != "" {
+		candidates = slices.DeleteFunc(candidates, func(s Source) bool { return state.Providers[s.Provider] == nil })
+	}
 	sort.SliceStable(candidates, func(i, j int) bool {
 		a, b := e.health[candidates[i].ID], e.health[candidates[j].ID]
+		if state.LiveRouting != "" {
+			x, y := state.Providers[candidates[i].Provider], state.Providers[candidates[j].Provider]
+			if state.LiveRouting == "priority" && x.Priority != y.Priority {
+				return x.Priority > y.Priority
+			}
+			if state.LiveRouting == "balanced" {
+				// Avoid recently failing sources before comparing fractional utilization.
+				if badA, badB := now.Sub(a.lastFailure) < 10*time.Minute, now.Sub(b.lastFailure) < 10*time.Minute; badA != badB {
+					return !badA
+				}
+				lx, ly := float64(e.inUse[x.ID])/float64(providerLimit(x)), float64(e.inUse[y.ID])/float64(providerLimit(y))
+				if lx != ly {
+					return lx < ly
+				}
+				if x.Priority != y.Priority {
+					return x.Priority > y.Priority
+				}
+			}
+		}
 		stability := func(h SourceHealth) float64 {
 			return (1 + h.Watched.Minutes()) / (1 + 10*h.recentFailures(now))
 		}
@@ -473,12 +509,16 @@ func (e *StreamEngine) reserveOrRetry(original Channel, tried map[string]bool, p
 	return Source{}, earliestRetry, false
 }
 
-func (e *StreamEngine) reserveProvider(p *Provider) bool {
+func providerLimit(p *Provider) int {
 	limit := p.MaxConnections
 	if p.AccountMax > 0 && (limit == 0 || limit > p.AccountMax) {
 		limit = p.AccountMax
 	}
-	if e.inUse[p.ID] >= max(1, limit) {
+	return max(1, limit)
+}
+
+func (e *StreamEngine) reserveProvider(p *Provider) bool {
+	if p.Draining || e.inUse[p.ID] >= providerLimit(p) {
 		return false
 	}
 	e.inUse[p.ID]++
@@ -493,13 +533,19 @@ func (e *StreamEngine) releaseProvider(id string) {
 	}
 }
 
-func (e *StreamEngine) relay(b *broadcast, source Source) (stalled bool) {
+func (e *StreamEngine) relay(b *broadcast, source Source) (stalled bool, reason string) {
+	reason = "Request failed"
 	ctx, cancel := context.WithCancel(b.ctx)
 	defer cancel()
 	var expired atomic.Bool
 	timer := time.AfterFunc(e.stall, func() { expired.Store(true); cancel() })
 	defer timer.Stop()
-	defer func() { stalled = stalled || expired.Load() }()
+	defer func() {
+		if expired.Load() {
+			stalled = true
+			reason = "Packet timeout"
+		}
+	}()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, source.URL, nil)
 	if err != nil {
 		return
@@ -508,12 +554,18 @@ func (e *StreamEngine) relay(b *broadcast, source Source) (stalled bool) {
 	start := time.Now()
 	resp, err := e.client.Do(req)
 	if err != nil {
+		if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
+			reason = "Connect or header timeout"
+		}
 		return
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
+		reason = "HTTP " + strconv.Itoa(resp.StatusCode)
 		return
 	}
+	reason = "No usable TS"
+	var lastPacket time.Time
 	var aligned bool
 	var sample, pending []byte
 	e.mu.Lock()
@@ -572,6 +624,12 @@ func (e *StreamEngine) relay(b *broadcast, source Source) (stalled bool) {
 						e.mu.Unlock()
 						started = true
 					}
+					now := time.Now()
+					if !lastPacket.IsZero() && now.Sub(lastPacket) >= 3*time.Second && b.ctx.Err() == nil {
+						e.recordIncident(b, source, "Recovered packet gap", now.Sub(lastPacket))
+					}
+					lastPacket = now
+					reason = "Stream ended"
 					timer.Reset(e.stall)
 					b.publish(data, source.ID)
 					recent += int64(end)

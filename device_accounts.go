@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ type deviceCredentials struct {
 }
 
 type createDeviceForm struct {
+	CopyAccessFrom                      string
 	Name, Username, Password, RequestID string
 	deviceSubscription
 	MaxStreams, Months int
@@ -97,6 +99,16 @@ func (a *App) createDevice(f createDeviceForm) (deviceCredentials, error) {
 	err := a.store.updateDevices(func(s *State) error {
 		if _, ok := s.Devices[f.Username]; ok {
 			return errors.New("device username already exists")
+		}
+		if from := f.CopyAccessFrom; from != "" {
+			if _, ok := s.Devices[from]; !ok {
+				return errors.New("access template no longer exists")
+			}
+			s.DeviceProfiles[f.Username] = slices.Clone(s.DeviceProfiles[from])
+			s.DeviceHideIdleSlots[f.Username] = s.DeviceHideIdleSlots[from]
+			vod := s.DeviceVOD[from]
+			vod.Hidden = slices.Clone(vod.Hidden)
+			s.DeviceVOD[f.Username] = vod
 		}
 		s.Devices[f.Username] = sha256.Sum256([]byte(pass))
 		s.DeviceNames[f.Username] = f.Name

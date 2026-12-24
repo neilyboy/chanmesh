@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -129,6 +130,71 @@ func removeCategoryAlias(s *State, source string) error {
 type categoryMergeSuggestion struct {
 	Sources []string
 	Target  string
+}
+
+type overlapSuggestion struct {
+	Source, Target          string
+	Shared, Total, Combined int
+}
+
+// Use canonical channels, not stream copies. Suggest at most one stable
+// larger destination per group. Keep suggestions advisory and reversible.
+func categoryOverlap(s *State) []overlapSuggestion {
+	index := s.categoryAliasIndex()
+	destinations := map[string]bool{}
+	for _, a := range s.CategoryAliases {
+		destinations[a.Target] = true
+	}
+	count := map[string]int{}
+	pairs := map[[2]string]int{}
+	for _, ch := range s.Channels {
+		if !canMoveChannel(&ch) || s.channelHidden(ch) {
+			continue
+		}
+		var keys []string
+		for _, k := range ch.Categories {
+			if !canMergeCategory(s, k) || s.Categories[k].Hidden || index.target(k) != k || slices.Contains(keys, k) {
+				continue
+			}
+			keys = append(keys, k)
+			count[k]++
+		}
+		// Broadly tagged channels are not useful overlap evidence.
+		if len(keys) > 20 {
+			continue
+		}
+		slices.Sort(keys)
+		for i, a := range keys {
+			for _, b := range keys[i+1:] {
+				pairs[[2]string{a, b}]++
+			}
+		}
+	}
+	best := map[string]overlapSuggestion{}
+	for pair, n := range pairs {
+		a, b := pair[0], pair[1]
+		if count[a] > count[b] || count[a] == count[b] && (destinations[a] || !destinations[b] && s.Categories[a].Order < s.Categories[b].Order) {
+			a, b = b, a
+		}
+		if n < 3 || 5*n < 4*count[a] || destinations[a] {
+			continue
+		}
+		if prev, ok := best[a]; ok && (prev.Shared > n || prev.Shared == n && prev.Target < b) {
+			continue
+		}
+		best[a] = overlapSuggestion{a, b, n, count[a], count[a] + count[b] - n}
+	}
+	out := make([]overlapSuggestion, 0, len(best))
+	for _, v := range best {
+		out = append(out, v)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Shared != out[j].Shared {
+			return out[i].Shared > out[j].Shared
+		}
+		return out[i].Source < out[j].Source
+	})
+	return out
 }
 
 func categoryMergeSuggestions(s *State) []categoryMergeSuggestion {

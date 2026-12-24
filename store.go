@@ -19,6 +19,9 @@ import (
 )
 
 type Provider struct {
+	PendingStreams   []Source `json:",omitempty"`
+	PendingVersion   string   `json:",omitempty"`
+	Draining         bool
 	ID               string
 	Name             string
 	Kind             string
@@ -134,6 +137,12 @@ type Settings struct {
 }
 
 type State struct {
+	GroupMembers   map[string][]string `json:",omitempty"`
+	GroupReceipts  map[string]string   `json:",omitempty"`
+	GroupRoutes    map[string]string   `json:",omitempty"`
+	Discoveries    []discovery         `json:",omitempty"`
+	GuideConflicts []guideConflict     `json:",omitempty"`
+	LiveRouting    string
 	deviceState
 	AdminPasswordHash         *[32]byte
 	Providers                 map[string]*Provider
@@ -340,6 +349,9 @@ func (s *Store) updateAdminPasswordHash(hash [32]byte, matchesCurrent func(*Stat
 
 func (s *State) copyForUpdate() *State {
 	next := *s
+	next.GroupMembers = maps.Clone(s.GroupMembers)
+	next.GroupReceipts = maps.Clone(s.GroupReceipts)
+	next.GroupRoutes = maps.Clone(s.GroupRoutes)
 	// Published inventory and channel details are immutable; writers replace them.
 	next.Providers = make(map[string]*Provider, len(s.Providers))
 	for id, provider := range s.Providers {

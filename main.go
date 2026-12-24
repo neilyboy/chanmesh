@@ -64,6 +64,7 @@ func main() {
 	app := &App{store: store, scheduler: scheduler, admin: sha256.Sum256([]byte(pass)), tuner: DisabledTuner{}, vod: newVODLibrary()}
 	if os.Getenv("CHANMESH_DISABLE_PLAYBACK") != "1" {
 		engine := newStreamEngine(ctx, func() *State { s, _ := store.snapshot(); return s })
+		go engine.trackTraffic()
 		app.tuner = engine
 		app.hls = newHLS(engine, os.Getenv("CHANMESH_ENABLE_NVENC") == "1")
 	}

@@ -1,5 +1,7 @@
 # ChanMesh
 
+**Operations edition:** Start with the [five-provider setup, migration and rollback guide](OPERATIONS.md). The home screen is now a live operations console. Use Guide inbox to review provider changes, Categories to consolidate the guide, and Users & devices to provision viewers. Older screenshots below illustrate the original workflows.
+
 **Self-hosted IPTV catalog control: many authorized sources in, one clean device-ready lineup out.**
 
 ChanMesh combines permitted Xtream or M3U accounts into stable channel identities, retains backup sources, organizes categories/locals, publishes per-device M3U or Xtream credentials, proxies live playback, and keeps the whole system independent of any particular player or fleet manager. The web UI is embedded in a single Go binary.

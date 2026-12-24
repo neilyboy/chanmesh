@@ -905,10 +905,22 @@ func (s *Scheduler) refresh(ctx context.Context, id string, manual bool) error {
 	next := *before
 	next.LastAttempt = now
 	err := s.fetcher.ingest(ctx, &next, now)
+	if err == nil {
+		next.PendingStreams, next.PendingVersion = nil, ""
+		if len(before.Streams) >= 20 && len(next.Streams)*2 <= len(before.Streams) {
+			next.PendingStreams, next.PendingVersion = next.Streams, randomID(12)
+			next.Streams, next.Guide, next.GuideLogos = before.Streams, before.Guide, before.GuideLogos
+			next.LastGuideAttempt, next.GuideError = before.LastGuideAttempt, before.GuideError
+			err = fmt.Errorf("Catalog held for review: %d → %d sources", len(before.Streams), len(next.PendingStreams))
+		}
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	if err != nil {
+		if before.PendingVersion != "" && next.PendingVersion == before.PendingVersion {
+			next.PendingVersion, next.PendingStreams = "", nil
+		}
 		next.Failures++
 		next.Error = err.Error()
 		backoff := max(before.RefreshMinutes, 30) * (1 << min(next.Failures, 5))
@@ -921,10 +933,11 @@ func (s *Scheduler) refresh(ctx context.Context, id string, manual bool) error {
 	}
 	if saveErr := s.store.update(func(state *State) error {
 		current := state.Providers[id]
-		if current == nil || !current.Enabled || current.Kind != before.Kind || current.URL != before.URL || current.EPG != before.EPG ||
+		if current == nil || current.PendingVersion != before.PendingVersion || !current.Enabled || current.Kind != before.Kind || current.URL != before.URL || current.EPG != before.EPG ||
 			current.Username != before.Username || current.Password != before.Password {
 			return errors.New("provider changed during refresh")
 		}
+		next.Draining = current.Draining
 		next.Name, next.Priority, next.RefreshMinutes, next.MaxConnections = current.Name, current.Priority, current.RefreshMinutes, current.MaxConnections
 		if before.Error != next.Error && next.Error != "" {
 			state.alert(now, next.Name+": "+next.Error)
