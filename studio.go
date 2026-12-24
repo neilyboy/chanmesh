@@ -50,7 +50,7 @@ func studioCategory(s Source, market string) (string, string) {
 	if isEvent(s) || emptyEvent.MatchString(s.Name) || studioSlot.MatchString(name) {
 		return "Events", "Event or numbered feed"
 	}
-	call := station(strings.ToUpper(s.Name))
+	call := studioCall(s.Name)
 	if market != "" && sourceInMarket(s, call, market) {
 		return "Local TV", "Home market"
 	}
@@ -98,6 +98,7 @@ type studioDraft struct {
 	Custom   []string
 }
 type studioIndex struct {
+	aliases   map[string]string
 	lock      sync.RWMutex
 	store     *Store
 	providers []studioProvider
@@ -116,6 +117,18 @@ func studioID(prefix, key string) string {
 }
 
 func makeStudio(s *State, at time.Time, market string) *studioIndex {
+	home := map[string]string{}
+	for call, st := range stations {
+		if st.Name != market || st.Network == "" {
+			continue
+		}
+		net := strings.ToUpper(st.Network)
+		if _, ok := home[net]; ok {
+			home[net] = ""
+		} else {
+			home[net] = call
+		}
+	}
 	idx := &studioIndex{groups: map[string]*studioGroup{}, keys: map[string]bool{}, at: at, draft: studioDraft{Routes: map[string]string{}}}
 	for _, p := range s.Providers {
 		idx.providers = append(idx.providers, studioProvider{p.ID, p.Name, len(p.Streams), p.Enabled, p.LastSuccess})
@@ -132,6 +145,7 @@ func makeStudio(s *State, at time.Time, market string) *studioIndex {
 		guide []Programme
 		tvg   string
 	}
+	idx.aliases = map[string]string{}
 	matched := map[string][]*reference{}
 	for _, pr := range idx.providers {
 		p := s.Providers[pr.ID]
@@ -162,6 +176,14 @@ func makeStudio(s *State, at time.Time, market string) *studioIndex {
 			if len(name) < 3 || slices.Contains(studioOff, cat) && cat != "Review" || slotPrefix.MatchString(name) || slotPatternStudio(name) {
 				key = pr.ID + "|" + src.ID
 			}
+			oldKey := key
+			identity, label := "", ""
+			if cat == "Local TV" {
+				identity, label = localIdentity(src, market, home)
+				if identity != "" {
+					key = "local:" + identity
+				}
+			}
 			evidence := "Single source"
 			var ref *reference
 			for _, other := range matched[key] {
@@ -169,11 +191,14 @@ func makeStudio(s *State, at time.Time, market string) *studioIndex {
 					continue
 				}
 				check := compareGuides(other.guide, guide, at)
-				if check.conflict() {
+				if check.conflict() || identity != "" && check.Compared >= 2 && check.Same*2 < check.Compared {
+					evidence = "Schedule mismatch · kept separate"
 					continue
 				}
 				if check.Same >= 3 && check.Same*4 >= check.Compared*3 {
 					evidence = check.label()
+				} else if identity != "" {
+					evidence = "Station + network · " + check.label()
 				} else if tvg != "" && tvg == other.tvg {
 					evidence = "Name and guide ID"
 				} else {
@@ -187,7 +212,10 @@ func makeStudio(s *State, at time.Time, market string) *studioIndex {
 				if display == "" {
 					display = src.Name
 				}
-				row := &studioChannel{ID: studioID("c", key+"\x00"+pr.ID+"\x00"+src.ID), Name: display, search: strings.ToLower(display)}
+				if label != "" {
+					display = label
+				}
+				row := &studioChannel{ID: studioID("c", oldKey+"\x00"+pr.ID+"\x00"+src.ID), Name: display, search: strings.ToLower(display)}
 				idx.rows = append(idx.rows, row)
 				idx.keys[row.ID] = true
 				ref = &reference{row, guide, tvg}
@@ -198,6 +226,12 @@ func makeStudio(s *State, at time.Time, market string) *studioIndex {
 				ref.row.Sources[0].Evidence = "Reference listing"
 			}
 			row := ref.row
+			if identity != "" {
+				idx.aliases[studioID("c", oldKey+"\x00"+pr.ID+"\x00"+src.ID)] = row.ID
+				if len(ref.guide) == 0 && len(guide) > 0 {
+					ref.guide = guide
+				}
+			}
 			row.Sources = append(row.Sources, studioSource{g.ID, src.Name, cat, why, evidence})
 			if row.Now == "" {
 				for _, show := range guide {
@@ -422,6 +456,16 @@ func runStudio(db *Store, addr, pass string) {
 		log.Fatal(err)
 	}
 	debug.FreeOSMemory()
+	idx.restoreChoices()
+	for _, row := range idx.rows {
+		if row.Sources[0].Suggestion == "Local TV" {
+			providers := map[string]bool{}
+			for _, src := range row.Sources {
+				providers[idx.groups[src.Group].Provider] = true
+			}
+			log.Printf("Local station %.72q: %d sources, %d providers", row.Name, len(row.Sources), len(providers))
+		}
+	}
 	app := &App{store: db, admin: sha256.Sum256([]byte(pass))}
 	web, _ := fs.Sub(assets, "web/dist")
 	files := http.FileServer(http.FS(web))

@@ -2,6 +2,13 @@ import {useEffect,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
 import {Tv,Layers,Inbox,Search,Undo2,RotateCcw,ChevronRight,ChevronLeft,ChevronDown,RadioTower,Newspaper,Trophy,Clapperboard,Film,Baby,Globe2,House,Music,Folder,EyeOff,Check,X,Info,MoveRight,ArrowLeft,ListFilter,CalendarDays,Clock,MapPin,Plus} from 'lucide-react'
 import './studio.css'
+import {Sun,Moon} from 'lucide-react'
+
+function setTheme(dark:boolean){
+ document.documentElement.dataset.theme=dark?'dark':'light'
+ try{localStorage.setItem('studio.theme',dark?'dark':'light')}catch{}
+}
+try{setTheme(localStorage.getItem('studio.theme')!=='light')}catch{setTheme(true)}
 
 type Group={ID:string;Provider:string;Name:string;Count:number;Examples:string[];Route:string}
 type Source={Group:string;Name:string;Suggestion:string;Why:string;Evidence:string}
@@ -15,6 +22,7 @@ const when=(date:string)=>date.startsWith('0001')?'Unavailable':new Date(date).t
 const color=(name:string)=>['#3d6699','#7363a2','#a36542','#33837b','#677e43','#a35171'][[...name].reduce((s,ch)=>s+ch.charCodeAt(0),0)%6]
 
 function Studio(){
+ const [dark,setDark]=useState(document.documentElement.dataset.theme==='dark')
  const [data,setData]=useState<Result & {manual:boolean}>()
  const [coverage,quality]=useState('')
  const [view,setView]=useState<View>('guide')
@@ -88,9 +96,10 @@ function Studio(){
  return <>
   <header><div className="brand"><img src="/mesh.svg" width="34" height="34" alt=""/>ChanMesh<span>Studio</span></div>
    <nav>{views.map(([key,label,Icon])=><button key={key} aria-pressed={key===view||key==='groups'&&!!group} onClick={()=>{setProvider('');go(key)}}><Icon size={17}/>{label}<small>{fmt(metrics[key])}</small></button>)}</nav>
-   <button className="draft" onClick={()=>explain(!info)} aria-expanded={info}><span/>Private draft<Info size={15}/></button>
+   <div className="prefs"><button className="theme" aria-label={dark?'Switch to light theme':'Switch to dark theme'} title={dark?'Light theme':'Dark theme'} onClick={()=>{setTheme(!dark);setDark(!dark)}}>{dark?<Sun size={18}/>:<Moon size={18}/>}</button>
+   <button className="draft" onClick={()=>explain(!info)} aria-expanded={info}><span/>Private draft<Info size={15}/></button></div>
   </header>
-  {info&&<section className="note"><b>How this draft works</b><p>This is a new sort of {fmt(data.raw)} saved listings across {data.providers.length} providers. No old category rules, hidden flags or manual merges were imported. Each station appears once when a normalized name and region have supporting guide evidence. Suggestions are not playback checks.</p>
+  {info&&<section className="note"><b>How this draft works</b><p>This is a new sort of {fmt(data.raw)} saved listings across {data.providers.length} providers. Local matches use call sign, network and market. Other matches use names and guide evidence. Multiple sources are candidates, not playback checks.</p>
     <p>Programme times use a fixed snapshot from {when(data.at)}. Nothing here updates your players or contacts a provider. A channel choice takes priority over a group choice.</p>
     <button onClick={()=>explain(false)}>Close</button></section>}
   <main>
@@ -141,6 +150,7 @@ function Studio(){
       {open===c.ID&&<section className="details">
        <div className="reason"><b>{c.Category} · {c.Why}</b><button onClick={()=>{select([c.ID]);choose('');window.scrollTo({top:0,behavior:'smooth'})}}><Plus/>Change category</button></div>
        <p>{c.Now||'No programme at snapshot time'}{c.Next&&' · Next: '+c.Next}</p>
+       <p>{c.Sources.length} {c.Sources.length===1?'source':'sources'} · {new Set(c.Sources.map(s=>data.names[s.Group].Provider)).size} distinct provider(s) · Preview only, not ranked for playback</p>
        {c.Sources.map((s,n)=><div className="source" key={n}><span><b>{s.Name}</b><small>{providerName(data.names[s.Group].Provider)} · {data.names[s.Group].Name||'Ungrouped'}</small></span><span>{s.Evidence}</span></div>)}
       </section>}
      </div>)}</div>
