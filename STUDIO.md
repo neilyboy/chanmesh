@@ -1,5 +1,13 @@
 # Guide Studio
 
+## Directory and match review
+
+The Directory tab is a preview of category paths, not a playlist change. Browse the non-hidden catalog or switch to My guide only. Choose Locals, network and state, or Streaming and service. Labels downloads the ordered flat paths for the scope and match filter, not stream addresses. Original source names and groups remain visible when a row is expanded.
+
+Grouped shows stations with more than one listing, not necessarily more than one provider. Check matches shows rows sharing an identity but kept separate. Use Compare to see the source labels, group origins and schedule evidence together. A missing guide is not proof that two feeds are identical. A schedule mismatch can also be bad metadata.
+
+The matcher distinguishes callsigns, network affiliations, digital subchannels, territorial and time variants. It compares incoming schedules against the whole candidate pool. National aliases need a matching guide ID or corroborating titles; local affiliates can also match by broadcast identity. Event slots, hidden streams and unknown affiliates are not automatically joined by name. Directory branches come from station metadata, service labels and category rules. A provider with many quality encodings does not receive extra votes for the same category. The guide and directory are separate: changing a channel's guide shelf does not rewrite its suggested directory path.
+
 ## Slim guide
 
 Open My guide → Slim guide. Preview counts apply to the whole draft, not only the current search. Nothing changes until Save filters. The nine category toggles control built-in categories; individual assignments override filtering. Filters persist in the private draft. Use Set aside → Filtered to inspect reasons and move individual exceptions back. Clear filters keeps your edits. Undo reverses the last save until restart.

@@ -87,6 +87,7 @@ type studioProvider struct {
 	At       time.Time
 }
 type studioGroup struct {
+	service            string
 	ID, Provider, Name string
 	Count              int
 	Examples           []string
@@ -94,6 +95,11 @@ type studioGroup struct {
 }
 type studioSource struct{ Group, Name, Suggestion, Why, Evidence string }
 type studioChannel struct {
+	Family              string
+	Path                string
+	suggested, reason   string
+	Review              string
+	Related             int
 	flags               int
 	ID, Name, Now, Next string
 	Sources             []studioSource
@@ -149,13 +155,8 @@ func makeStudio(s *State, at time.Time, market string) *studioIndex {
 		}
 		return a.Name < b.Name
 	})
-	type reference struct {
-		row   *studioChannel
-		guide []Programme
-		tvg   string
-	}
 	idx.aliases = map[string]string{}
-	matched := map[string][]*reference{}
+	matched := map[string][]*studioPool{}
 	for _, pr := range idx.providers {
 		p := s.Providers[pr.ID]
 		cache := map[string]*studioGroup{}
@@ -166,6 +167,7 @@ func makeStudio(s *State, at time.Time, market string) *studioIndex {
 				id := studioID("g", pr.ID+"\x00"+src.Group)
 				g = &studioGroup{ID: id, Name: src.Group, Provider: pr.ID, search: strings.ToLower(src.Group + " " + pr.Name)}
 				cache[src.Group] = g
+				g.service = serviceFor(src.Group)
 				idx.groups[id] = g
 				idx.ordered = append(idx.ordered, g)
 				idx.keys[id] = true
@@ -180,6 +182,9 @@ func makeStudio(s *State, at time.Time, market string) *studioIndex {
 			}
 			name := normalizedName(src.Name)
 			guide := p.Guide[strings.ToLower(strings.TrimSpace(src.TVG))]
+			if strings.TrimSpace(src.TVG) == "" {
+				guide = nil
+			}
 			tvg := normalizedTVG(src.TVG)
 			key := name + "|" + region(src) + "|" + strings.ToLower(shift.FindString(src.Name))
 			if len(name) < 3 || slices.Contains(studioOff, cat) && cat != "Review" || slotPrefix.MatchString(name) || slotPatternStudio(name) {
@@ -187,39 +192,12 @@ func makeStudio(s *State, at time.Time, market string) *studioIndex {
 			}
 			oldKey := key
 			flags := sourceFlags(src, guide, cat)
-			if !slices.Contains(studioOff, cat) && cat != "Local TV" && len(name) >= 3 && !slotPatternStudio(name) {
-				key = canonicalNetwork(name) + "|" + region(src) + "|" + strings.ToLower(shift.FindString(src.Name)) + "|" + strconv.Itoa(flags&3)
+			key, label, isLocal := studioIdentity(src, cat, market, home, flags)
+			signal := studioSignal{guide, tvg}
+			if cat == "24/7" {
+				signal.tvg = ""
 			}
-			identity, label := "", ""
-			if cat == "Local TV" {
-				identity, label = localIdentity(src, market, home)
-				if identity != "" {
-					key = "local:" + identity
-				}
-			}
-			evidence := "Single source"
-			var ref *reference
-			for _, other := range matched[key] {
-				if len(other.row.Sources) > 100 {
-					continue
-				}
-				check := compareGuides(other.guide, guide, at)
-				if check.conflict() || check.Compared >= 2 && check.Same*2 < check.Compared {
-					evidence = "Schedule mismatch · kept separate"
-					continue
-				}
-				if check.Same >= 3 && check.Same*4 >= check.Compared*3 {
-					evidence = check.label()
-				} else if identity != "" {
-					evidence = "Station + network · " + check.label()
-				} else if tvg != "" && tvg == other.tvg {
-					evidence = "Name and guide ID"
-				} else {
-					continue
-				}
-				ref = other
-				break
-			}
+			ref, evidence := pickPool(matched[key], signal, isLocal, at)
 			if ref == nil {
 				display := strings.Trim(streamName(fold(src.Name)), " |:-")
 				if display == "" {
@@ -231,24 +209,27 @@ func makeStudio(s *State, at time.Time, market string) *studioIndex {
 				row := &studioChannel{ID: studioID("c", oldKey+"\x00"+pr.ID+"\x00"+src.ID), Name: display, search: strings.ToLower(display)}
 				idx.rows = append(idx.rows, row)
 				idx.keys[row.ID] = true
-				ref = &reference{row, guide, tvg}
-				if len(matched[key]) < 12 {
+				ref = &studioPool{row: row}
+				if key != "" {
+					if evidence != "Single source" {
+						row.Review = evidence
+					}
 					matched[key] = append(matched[key], ref)
 				}
 			} else if len(ref.row.Sources) == 1 {
 				ref.row.Sources[0].Evidence = "Reference listing"
 			}
 			row := ref.row
+			if key != "" {
+				ref.signals = append(ref.signals, signal)
+			}
 			if len(row.Sources) == 0 {
 				row.flags = flags
 			} else {
 				row.flags &= flags
 			}
-			if key != oldKey {
+			if key != "" {
 				idx.aliases[studioID("c", oldKey+"\x00"+pr.ID+"\x00"+src.ID)] = row.ID
-				if len(ref.guide) == 0 && len(guide) > 0 {
-					ref.guide = guide
-				}
 			}
 			row.Sources = append(row.Sources, studioSource{g.ID, src.Name, cat, why, evidence})
 			if row.Now == "" {
@@ -265,7 +246,22 @@ func makeStudio(s *State, at time.Time, market string) *studioIndex {
 			row.search += " " + strings.ToLower(src.Name+" "+src.Group)
 		}
 	}
-	sort.SliceStable(idx.rows, func(i, j int) bool { return idx.rows[i].search < idx.rows[j].search })
+	for identity, pools := range matched {
+		if len(pools) < 2 {
+			continue
+		}
+		for _, pool := range pools {
+			pool.row.Family = studioID("f", identity)
+			pool.row.Related = len(pools) - 1
+			if pool.row.Review == "" {
+				pool.row.Review = "Same identity · kept separate for review"
+			}
+		}
+	}
+	for _, row := range idx.rows {
+		idx.describe(row)
+	}
+	sort.SliceStable(idx.rows, func(i, j int) bool { return strings.ToLower(idx.rows[i].Name) < strings.ToLower(idx.rows[j].Name) })
 	sort.SliceStable(idx.ordered, func(i, j int) bool { return idx.ordered[i].search < idx.ordered[j].search })
 	idx.finishFocus()
 	return idx
@@ -299,6 +295,9 @@ func (i *studioIndex) basePlacement(c *studioChannel) (string, string) {
 	if group != "" {
 		return group, "Your group choice"
 	}
+	if c.suggested != "" {
+		cat, why = c.suggested, c.reason
+	}
 	if i.draft.Manual && !slices.Contains(studioOff, cat) {
 		return "Review", "Awaiting your choice · suggested " + cat
 	}
@@ -313,6 +312,11 @@ func (i *studioIndex) list(w http.ResponseWriter, r *http.Request) {
 	cat, pid, gid := params.Get("category"), params.Get("provider"), params.Get("group")
 	pages := params.Get("view")
 	coverage := params.Get("coverage")
+	path := params.Get("path")
+	family := params.Get("family")
+	directory := pages == "directory"
+	paths := map[string]int{}
+	checked, merged, unresolved := 0, 0, 0
 	counts := map[string]int{}
 	mask := i.draft.Focus
 	if v, err := strconv.Atoi(params.Get("preview")); err == nil && v >= 0 && v < 1<<17 {
@@ -351,10 +355,32 @@ func (i *studioIndex) list(w http.ResponseWriter, r *http.Request) {
 		if on {
 			total++
 		}
+		if directory {
+			if section == "Hidden" || params.Get("scope") == "guide" && !on {
+				continue
+			}
+			checked++
+			if row.Related > 0 {
+				unresolved++
+			}
+			if len(row.Sources) > 1 {
+				merged++
+			}
+			if coverage == "review" && row.Related == 0 || coverage == "backups" && len(row.Sources) < 2 || coverage == "single" && len(row.Sources) > 1 {
+				continue
+			}
+			paths[row.Path]++
+			if family != "" && family != row.Family {
+				continue
+			}
+			if path != "" && row.Path != path && !strings.HasPrefix(row.Path, path+" | ") {
+				continue
+			}
+		}
 		if pages == "groups" || cat != "" && section != cat || pages == "guide" && !on || pages == "outside" && on {
 			continue
 		}
-		if coverage == "epg" && row.Now == "" || coverage == "missing" && row.Now != "" || coverage == "backups" && len(row.Sources) < 2 || coverage == "single" && len(row.Sources) > 1 {
+		if coverage == "review" && row.Related == 0 || coverage == "epg" && row.Now == "" || coverage == "missing" && row.Now != "" || coverage == "backups" && len(row.Sources) < 2 || coverage == "single" && len(row.Sources) > 1 {
 			continue
 		}
 		if q != "" && !strings.Contains(row.search, q) && !strings.Contains(strings.ToLower(row.Now+" "+row.Next), q) {
@@ -394,7 +420,7 @@ func (i *studioIndex) list(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	textJSON(w, 200, map[string]any{"focus": i.draft.Focus, "preview": mask, "before": before, "base": baseTotal, "impact": impact, "filters": focusLabels, "manual": i.draft.Manual, "rows": visible, "groups": groups, "names": names, "providers": i.providers, "found": found, "raw": i.raw, "stations": len(i.rows), "on": total, "groupCount": len(i.groups), "counts": counts, "shelves": append(slices.Clone(studioShelves), i.draft.Custom...), "outside": studioOff, "at": i.at, "revision": i.draft.Revision, "undo": i.previous != nil, "changes": len(i.draft.Routes)})
+	textJSON(w, 200, map[string]any{"paths": paths, "order": directoryOrder, "checked": checked, "merged": merged, "unresolved": unresolved, "focus": i.draft.Focus, "preview": mask, "before": before, "base": baseTotal, "impact": impact, "filters": focusLabels, "manual": i.draft.Manual, "rows": visible, "groups": groups, "names": names, "providers": i.providers, "found": found, "raw": i.raw, "stations": len(i.rows), "on": total, "groupCount": len(i.groups), "counts": counts, "shelves": append(slices.Clone(studioShelves), i.draft.Custom...), "outside": studioOff, "at": i.at, "revision": i.draft.Revision, "undo": i.previous != nil, "changes": len(i.draft.Routes)})
 }
 
 func (i *studioIndex) edit(w http.ResponseWriter, r *http.Request) {
@@ -508,6 +534,7 @@ func runStudio(db *Store, addr, pass string) {
 	debug.FreeOSMemory()
 	idx.restoreChoices()
 	idx.logFocus()
+	idx.auditDirectory()
 	for _, row := range idx.rows {
 		if row.Sources[0].Suggestion == "Local TV" {
 			providers := map[string]bool{}

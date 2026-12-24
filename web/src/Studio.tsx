@@ -2,7 +2,7 @@ import {useEffect,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
 import {Tv,Layers,Inbox,Search,Undo2,RotateCcw,ChevronRight,ChevronLeft,ChevronDown,RadioTower,Newspaper,Trophy,Clapperboard,Film,Baby,Globe2,House,Music,Folder,EyeOff,Check,X,Info,MoveRight,ArrowLeft,ListFilter,CalendarDays,Clock,MapPin,Plus} from 'lucide-react'
 import './studio.css'
-import {Sun,Moon,SlidersHorizontal} from 'lucide-react'
+import {Sun,Moon,SlidersHorizontal,FolderTree,Download} from 'lucide-react'
 
 function setTheme(dark:boolean){
  document.documentElement.dataset.theme=dark?'dark':'light'
@@ -12,10 +12,11 @@ try{setTheme(localStorage.getItem('studio.theme')!=='light')}catch{setTheme(true
 
 type Group={ID:string;Provider:string;Name:string;Count:number;Examples:string[];Route:string}
 type Source={Group:string;Name:string;Suggestion:string;Why:string;Evidence:string}
-type Station={ID:string;Name:string;Category:string;Now:string;Next:string;Sources:Source[];Why:string}
+type Station={ID:string;Name:string;Category:string;Now:string;Next:string;Sources:Source[];Why:string;Path:string;Review:string;Family:string;Related:number}
+type Directory={paths:Record<string,number>;order:string[];checked:number;merged:number;unresolved:number}
 type Result={focus:number;preview:number;base:number;impact:number[];filters:string[];before:Record<string,number>;rows:Station[];groups:Group[];providers:{ID:string;Name:string;Count:number;Enabled:boolean;At:string}[];names:Record<string,Group>;found:number;raw:number;stations:number;on:number;groupCount:number;counts:Record<string,number>;shelves:string[];outside:string[];at:string;revision:number;undo:boolean;changes:number}
 const icons:Record<string,typeof Tv>={'Local TV':RadioTower,News:Newspaper,Sports:Trophy,Entertainment:Clapperboard,Movies:Film,Kids:Baby,Discovery:Globe2,Lifestyle:House,Music,Review:Inbox,Hidden:EyeOff,International:Globe2,Events:CalendarDays,'24/7':Clock,'Other markets':MapPin}
-const views=[['guide','My guide',Tv],['outside','Set aside',Inbox],['groups','Provider groups',Layers]] as const
+const views=[['guide','My guide',Tv],['directory','Directory',FolderTree],['outside','Set aside',Inbox],['groups','Provider groups',Layers]] as const
 type View=typeof views[number][0]|'group'
 const fmt=(v:number)=>v.toLocaleString('en-US')
 const when=(date:string)=>date.startsWith('0001')?'Unavailable':new Date(date).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})
@@ -23,7 +24,10 @@ const color=(name:string)=>['#3d6699','#7363a2','#a36542','#33837b','#677e43','#
 
 function Studio(){
  const [dark,setDark]=useState(document.documentElement.dataset.theme==='dark')
- const [data,setData]=useState<Result & {manual:boolean}>()
+ const [data,setData]=useState<Result & Directory & {manual:boolean}>()
+ const [path,setPath]=useState('')
+ const [scope,setScope]=useState('all')
+ const [family,setFamily]=useState('')
  const [coverage,quality]=useState('')
  const [preview,previewMask]=useState<number|null>(null)
  const [view,setView]=useState<View>('guide')
@@ -43,7 +47,7 @@ function Studio(){
  const [refresh,reload]=useState(0)
  const [info,explain]=useState(false)
  const input=useRef<HTMLInputElement>(null)
- const request=new URLSearchParams({view,category,provider,coverage,preview:preview===null?'':String(preview),group:group?.ID||'',q,offset:String(page*50)}).toString()
+ const request=new URLSearchParams({view,category,provider,coverage,path,scope,family,preview:preview===null?'':String(preview),group:group?.ID||'',q,offset:String(page*50)}).toString()
  useEffect(()=>{
   const controller=new AbortController()
   load(true)
@@ -51,7 +55,7 @@ function Studio(){
    try{
     const resp=await fetch('/studio/list?'+request,{signal:controller.signal})
     if(!resp.ok)throw Error('Could not load the guide. Refresh to sign in again.')
-    const result:Result & {manual:boolean}=await resp.json()
+    const result:Result & Directory & {manual:boolean}=await resp.json()
     if(controller.signal.aborted)return
     if(page>0&&result.found<=page*50){setPage(Math.max(0,Math.ceil(result.found/50)-1));return}
     setData(result);fail('')
@@ -70,7 +74,8 @@ function Studio(){
  },[])
  function clear(){select([]);choose('');name('');expand('')}
  function reset(){clear();setPage(0)}
- function go(next:View,c='',g?:Group){previewMask(null);setView(next);setGroup(g);setCategory(c);search('');quality('');reset();window.scrollTo(0,0)}
+ function go(next:View,c='',g?:Group){setPath('');setFamily('');previewMask(null);setView(next);setGroup(g);setCategory(c);search('');quality('');reset();window.scrollTo(0,0)}
+ function browse(p:string){setPath(p);setFamily('');reset();search('');setProvider('');window.scrollTo(0,0)}
  function toggle(id:string){select(old=>old.includes(id)?old.filter(x=>x!==id):[...old,id])}
  async function edit(action:string,ids=selected,to=target){
   if(!data||saving||loading)return
@@ -91,13 +96,26 @@ function Studio(){
  const providerName=(id:string)=>data.providers.find(p=>p.ID===id)?.Name||'Unknown'
  const ids=(raw?data.groups:data.rows).map(r=>r.ID)
  const all=ids.length>0&&ids.every(id=>selected.includes(id))
- const metrics={guide:data.on,outside:data.stations-data.on,groups:data.groupCount}
- const heading=group?.Name||category||(inside?'My guide':raw?'Provider groups':'Set aside')
+ const directory=view==='directory'
+ const parts=path?path.split(' | '):[]
+ const children=new Map<string,number>()
+ const ordered=Object.entries(data.paths).sort(([a],[b])=>data.order.indexOf(a.split(' | ')[0])-data.order.indexOf(b.split(' | ')[0])||a.localeCompare(b))
+ for(const [label,n] of ordered){
+  if(path&&!label.startsWith(path+' | '))continue
+  const child=label.split(' | ')[parts.length]
+  if(child)children.set(child,(children.get(child)||0)+n)
+ }
+ function downloadLabels(){
+  const blob=new Blob([ordered.map(([label])=>label).join('\n')+'\n'],{type:'text/plain'})
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='ChanMesh-category-labels.txt';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
+ }
+ const metrics={guide:data.on,directory:0,outside:data.stations-data.on,groups:data.groupCount}
+ const heading=directory?(family?'Compare matches':'Directory'):group?.Name||category||(inside?'My guide':raw?'Provider groups':'Set aside')
  const tally=inside?data.on:data.stations-data.on
  const blocked=saving||loading||preview!==null
  return <>
   <header><div className="brand"><img src="/mesh.svg" width="34" height="34" alt=""/>ChanMesh<span>Studio</span></div>
-   <nav>{views.map(([key,label,Icon])=><button key={key} aria-pressed={key===view||key==='groups'&&!!group} onClick={()=>{setProvider('');go(key)}}><Icon size={17}/>{label}<small>{fmt(metrics[key])}</small></button>)}</nav>
+   <nav>{views.map(([key,label,Icon])=><button key={key} aria-pressed={key===view||key==='groups'&&!!group} onClick={()=>{setProvider('');go(key)}}><Icon size={17}/>{label}{key!=='directory'&&<small>{fmt(metrics[key])}</small>}</button>)}</nav>
    <div className="prefs"><button className="theme" aria-label={dark?'Switch to light theme':'Switch to dark theme'} title={dark?'Light theme':'Dark theme'} onClick={()=>{setTheme(!dark);setDark(!dark)}}>{dark?<Sun size={18}/>:<Moon size={18}/>}</button>
    <button className="draft" onClick={()=>explain(!info)} aria-expanded={info}><span/>Private draft<Info size={15}/></button></div>
   </header>
@@ -106,7 +124,10 @@ function Studio(){
     <button onClick={()=>explain(false)}>Close</button></section>}
   <main>
    <aside>
-    {raw||group?<><h2>Sources</h2><button className="rail" aria-pressed={!provider} onClick={()=>{setProvider('');go('groups')}}><Layers/>All providers<small>{fmt(data.raw)}</small></button>
+    {directory?<><h2>Browse by category</h2><button className="rail" aria-pressed={!path&&!family} onClick={()=>browse('')}><FolderTree/>All categories</button>
+      {parts.length>0&&<button className="rail" onClick={()=>browse(parts.slice(0,-1).join(' | '))}><ArrowLeft/>Up one level</button>}
+      {[...children].map(([label,n])=><button key={label} className="rail branch" onClick={()=>browse([...parts,label].join(' | '))}><Folder/>{label}<small>{fmt(n)}</small></button>)}
+    </>:raw||group?<><h2>Sources</h2><button className="rail" aria-pressed={!provider} onClick={()=>{setProvider('');go('groups')}}><Layers/>All providers<small>{fmt(data.raw)}</small></button>
       {data.providers.map(p=><button key={p.ID} className="rail provider" aria-pressed={provider===p.ID} onClick={()=>{setProvider(p.ID);go('groups')}}><span className="badge" style={{background:color(p.Name)}}>{p.Name.slice(0,1)}</span><span>{p.Name}<small>{p.Enabled?when(p.At):'Disabled'}</small></span><small>{fmt(p.Count)}</small></button>)}</>:
       <><h2>{inside?'Categories':'Outside the guide'}</h2>
        <button className="rail" aria-pressed={!category} onClick={()=>go(view)}><Layers/>{inside?'All channels':'All set aside'}<small>{fmt(tally)}</small></button>
@@ -118,7 +139,7 @@ function Studio(){
    <article>
     {group&&<button className="back" onClick={()=>go('groups')}><ArrowLeft size={15}/> Provider groups</button>}
     <div className="heading"><div><h1>{heading}</h1>
-     <p>{group?providerName(group.Provider)+' · '+fmt(group.Count)+' original listings':inside?(data.manual?'My picks only':'Suggested lineup')+' · Program snapshot '+when(data.at):raw?'Original provider labels, before ChanMesh sorting. Open a group or select several to move together.':'Not in your guide. Nothing has been deleted.'}</p></div>
+     <p>{directory?'Suggested folders and flat playlist labels. No player changes.':group?providerName(group.Provider)+' · '+fmt(group.Count)+' original listings':inside?(data.manual?'My picks only':'Suggested lineup')+' · Program snapshot '+when(data.at):raw?'Original provider labels, before ChanMesh sorting. Open a group or select several to move together.':'Not in your guide. Nothing has been deleted.'}</p></div>
      <div className="buttons">{inside&&<button className="slim" aria-expanded={preview!==null} disabled={saving} onClick={()=>{reset();previewMask(preview===null?data.focus:null)}}><SlidersHorizontal/>Slim guide{data.focus!==0?' · On':''}</button>}<button disabled={!data.undo||blocked} onClick={()=>edit('undo')}><Undo2/>Undo</button>
       <button disabled={blocked||(!data.focus&&!data.manual&&!data.changes&&!data.shelves.slice(9).length)} onClick={()=>{if(confirm('Remove your draft choices and return to the original suggestions?'))void edit('clear')}}><RotateCcw/>Reset draft</button></div>
     </div>
@@ -135,10 +156,18 @@ function Studio(){
      <div className="buttons"><button className="slim" disabled={saving||loading||preview!==data.preview} onClick={()=>edit('focus',[],String(preview))}>Save filters</button><button disabled={saving} onClick={()=>previewMask(null)}>Cancel</button></div>
     </section>}
     {inside&&preview===null&&data.focus!==0&&<div className="mode"><button onClick={()=>{setProvider('');go('outside','Filtered')}}>{fmt(data.counts.Filtered||0)} filtered · Review exclusions <MoveRight size={15}/></button><button disabled={blocked} onClick={()=>edit('focus',[],'0')}>Clear filters</button></div>}
+    {directory&&<section className="directory">
+     <div className="presets"><select aria-label="Directory scope" value={scope} onChange={e=>{setScope(e.target.value);browse('')}}><option value="all">Catalog except hidden</option><option value="guide">My guide only</option></select>
+     {([['','All',data.checked],['backups','Grouped',data.merged],['review','Check matches',data.unresolved]] as const).map(([key,label,n])=><button key={key} aria-pressed={key===coverage&&!family} onClick={()=>{quality(key);browse('')}}>{label} · {fmt(n)}</button>)}
+     <button title="Download all flat labels in this scope and match filter" disabled={loading||!ordered.length} onClick={downloadLabels}><Download size={14}/>Labels</button></div>
+     <div className="crumbs"><button onClick={()=>browse('')}>All categories</button>{parts.map((p,j)=><button key={j} onClick={()=>browse(parts.slice(0,j+1).join(' | '))}><ChevronRight size={15}/>{p}</button>)}{family&&<button onClick={()=>{quality('review');browse('')}}><ArrowLeft size={15}/>Return to review</button>}</div>
+     {path&&<p>Flat label: <b>{path}</b></p>}
+     {coverage==='review'&&<p>{family?'Sources are shown together for comparison, not joined.':'Similar identities that stayed separate. Expand a row for evidence.'} Different programs can mean different feeds.</p>}
+    </section>}
     <section className="table">
      <div className="tools"><label><Search size={17}/><input ref={input} type="search" placeholder={raw?'Search original groups':'Find a channel or programme'} aria-label="Search" value={q} onChange={e=>{search(e.target.value);reset()}}/><kbd>/</kbd></label>
       {!group&&<label className="filter"><ListFilter size={16}/><select aria-label="Filter by provider" value={provider} onChange={e=>{setProvider(e.target.value);reset()}}><option value="">All providers</option>{data.providers.map(p=><option key={p.ID} value={p.ID}>{p.Name}</option>)}</select></label>}
-      {!raw&&<label className="filter"><select aria-label="Coverage" value={coverage} onChange={e=>{quality(e.target.value);reset()}}><option value="">All coverage</option><option value="epg">With listings</option><option value="missing">Missing listings</option><option value="backups">Has backups</option><option value="single">Single source</option></select></label>}
+      {!raw&&!directory&&<label className="filter"><select aria-label="Coverage" value={coverage} onChange={e=>{quality(e.target.value);reset()}}><option value="">All coverage</option><option value="epg">With listings</option><option value="missing">Missing listings</option><option value="backups">Multiple sources</option><option value="single">Single source</option><option value="review">Check matches</option></select></label>}
       <span className="found">{loading?'Updating…':fmt(data.found)+(raw?' group':' channel')+(data.found===1?'':'s')}</span>
      </div>
      {failure&&<div role="alert">{failure}<button onClick={()=>{clear();reload(x=>x+1)}}>Refresh</button></div>}
@@ -154,18 +183,20 @@ function Studio(){
       <button className="cells" onClick={()=>go('group','',g)}><span className="station"><span className="logo" style={{color:color(g.Name)}}><Folder size={19}/></span><span><b>{g.Name||'Ungrouped'}</b><small>{providerName(g.Provider)}</small></span></span><span className="show">{g.Examples.join(' · ')}</span><span><em>{g.Route||'Automatic'}</em></span><span>{fmt(g.Count)}</span><ChevronRight/></button>
      </div>):data.rows.map(c=><div key={c.ID}>
       <div className="line"><input type="checkbox" aria-label={'Select '+c.Name} checked={selected.includes(c.ID)} onChange={()=>toggle(c.ID)}/>
-       <button className="cells" aria-expanded={open===c.ID} onClick={()=>expand(open===c.ID?'':c.ID)}>
-        <span className="station"><span className="logo" style={{color:color(c.Name)}}>{c.Name.replace(/[^A-Za-z0-9]/g,'').slice(0,2).toUpperCase()||'TV'}</span><span><b>{c.Name}</b><small>{providerName(data.names[c.Sources[0].Group].Provider)}{c.Sources.length>1?' + '+(c.Sources.length-1):''}</small></span></span>
+       <button className="cells" aria-expanded={family?open!==c.ID:open===c.ID} onClick={()=>expand(open===c.ID?'':c.ID)}>
+        <span className="station"><span className="logo" style={{color:color(c.Name)}}>{c.Name.replace(/[^A-Za-z0-9]/g,'').slice(0,2).toUpperCase()||'TV'}</span><span><b>{c.Name}</b><small title={c.Path}>{directory?c.Path:providerName(data.names[c.Sources[0].Group].Provider)+(c.Sources.length>1?' + '+(c.Sources.length-1):'')}</small></span></span>
         <span className="show">{c.Now||<small>No current listing</small>}{c.Next&&<small>Next: {c.Next}</small>}</span>
         <span><em style={{color:color(c.Category)}}>{c.Category}</em></span>
-        <span className="copies">{c.Sources.length}</span>{open===c.ID?<ChevronDown/>:<ChevronRight/>}
+        <span className="copies">{c.Sources.length}</span>{(family?open!==c.ID:open===c.ID)?<ChevronDown/>:<ChevronRight/>}
        </button>
       </div>
-      {open===c.ID&&<section className="details">
+      {(family?open!==c.ID:open===c.ID)&&<section className="details">
        <div className="reason"><b>{c.Category} · {c.Why}</b><button onClick={()=>{select([c.ID]);choose('');window.scrollTo({top:0,behavior:'smooth'})}}><Plus/>Change category</button></div>
+       <p>Suggested label: <b>{c.Path}</b></p>
+       {c.Related>0&&<div className="reviewnote">{c.Review}{!family&&<button onClick={()=>{go('directory');setProvider('');setScope('all');setFamily(c.Family);quality('review')}}>Compare {c.Related+1} rows</button>}</div>}
        <p>{c.Now||'No programme at snapshot time'}{c.Next&&' · Next: '+c.Next}</p>
        <p>{c.Sources.length} {c.Sources.length===1?'source':'sources'} · {new Set(c.Sources.map(s=>data.names[s.Group].Provider)).size} distinct provider(s) · Preview only, not ranked for playback</p>
-       {c.Sources.map((s,n)=><div className="source" key={n}><span><b>{s.Name}</b><small>{providerName(data.names[s.Group].Provider)} · {data.names[s.Group].Name||'Ungrouped'}</small></span><span>{s.Evidence}</span></div>)}
+       {c.Sources.map((s,n)=><div className="source" key={n}><span><b>{s.Name}</b><small>{providerName(data.names[s.Group].Provider)} · {data.names[s.Group].Name||'Ungrouped'} · {s.Suggestion} ({s.Why})</small></span><span>{s.Evidence}</span></div>)}
       </section>}
      </div>)}</div>
      {!ids.length&&!loading&&<div className="empty"><Inbox size={28}/><b>No matches here</b><p>Try another filter or look through the original groups.</p><button onClick={()=>{setProvider('');go('groups')}}>Browse provider groups</button></div>}
