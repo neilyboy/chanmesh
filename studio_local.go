@@ -42,7 +42,18 @@ func localIdentity(s Source, market string, home map[string]string) (string, str
 		return "", ""
 	}
 	label := net + " · " + call
-	if num := localNumber.FindString(normalizedName(n)); num != "" {
+	// Providers sometimes omit the digital suffix from a network-specific label.
+	if call == "WEEK" && sub == "" {
+		switch net {
+		case "ABC":
+			sub = "2"
+		case "CW":
+			sub = "3"
+		}
+	}
+	if call == "WEEK" {
+		label += " 25"
+	} else if num := localNumber.FindString(normalizedName(n)); num != "" {
 		label += " " + num
 	}
 	if sub != "" {
@@ -50,6 +61,8 @@ func localIdentity(s Source, market string, home map[string]string) (string, str
 	}
 	return call + ":" + net + ":" + sub, label
 }
+
+var numberedCall = regexp.MustCompile(`\b([KW][A-Z]{2,3})\s*[(#]?\s*[1-9][0-9]?\b`)
 
 func studioCall(n string) string {
 	n = strings.ToUpper(n)
@@ -59,12 +72,8 @@ func studioCall(n string) string {
 	if c := station(n); c != "" {
 		return c
 	}
-	if localNumber.MatchString(n) {
-		for _, c := range stationPattern.FindAllString(n, -1) {
-			if stations[c].Name != "" {
-				return c
-			}
-		}
+	if m := numberedCall.FindStringSubmatch(n); len(m) > 0 && stations[m[1]].Name != "" {
+		return m[1]
 	}
 	return ""
 }

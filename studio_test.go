@@ -7,6 +7,15 @@ import (
 )
 
 func TestStudioAffiliatePool(t *testing.T) {
+	if studioCall("WHL 16: WHL Top 10 Plays of the Week: March 7, 2025") != "" || studioCall("WEEK (25)") != "WEEK" {
+		t.Fatal("ambiguous call sign")
+	}
+	for _, n := range []string{"ABC WEEK", "ABC WEEK-DT2"} {
+		key, _ := localIdentity(Source{Name: n}, zipMarket("61548"), nil)
+		if key != "WEEK:ABC:2" {
+			t.Fatal(key)
+		}
+	}
 	s := newState()
 	now := time.Now()
 	for j, name := range []string{"NBC WEEK (25)", "WEEK-TV HD", "US NBC 25 (WEEK) Peoria", "IL | Peoria | NBC", "US ABC 25 (WEEK-DT2) Peoria", "US CW (WEEK) Peoria", "NBC WEEK 25.2", "NBC WEEK West", "NBC WEEK 25 backup"} {
