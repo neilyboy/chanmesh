@@ -14,4 +14,4 @@ function compactEmojiData():Plugin {
   }
 }
 
-export default defineConfig({ plugins: [react(), tailwind(), compactEmojiData()] })
+export default defineConfig({ plugins: [react(), tailwind(), compactEmojiData()],build:{rollupOptions:{input:['index.html','studio.html']}} })

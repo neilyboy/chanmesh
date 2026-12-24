@@ -1,0 +1,156 @@
+import {useEffect,useRef,useState} from 'react'
+import {createRoot} from 'react-dom/client'
+import {Tv,Layers,Inbox,Search,Undo2,RotateCcw,ChevronRight,ChevronLeft,ChevronDown,RadioTower,Newspaper,Trophy,Clapperboard,Film,Baby,Globe2,House,Music,Folder,EyeOff,Check,X,Info,MoveRight,ArrowLeft,ListFilter,CalendarDays,Clock,MapPin,Plus} from 'lucide-react'
+import './studio.css'
+
+type Group={ID:string;Provider:string;Name:string;Count:number;Examples:string[];Route:string}
+type Source={Group:string;Name:string;Suggestion:string;Why:string;Evidence:string}
+type Station={ID:string;Name:string;Category:string;Now:string;Next:string;Sources:Source[];Why:string}
+type Result={rows:Station[];groups:Group[];providers:{ID:string;Name:string;Count:number;Enabled:boolean;At:string}[];names:Record<string,Group>;found:number;raw:number;stations:number;on:number;groupCount:number;counts:Record<string,number>;shelves:string[];outside:string[];at:string;revision:number;undo:boolean;changes:number}
+const icons:Record<string,typeof Tv>={'Local TV':RadioTower,News:Newspaper,Sports:Trophy,Entertainment:Clapperboard,Movies:Film,Kids:Baby,Discovery:Globe2,Lifestyle:House,Music,Review:Inbox,Hidden:EyeOff,International:Globe2,Events:CalendarDays,'24/7':Clock,'Other markets':MapPin}
+const views=[['guide','My guide',Tv],['outside','Set aside',Inbox],['groups','Provider groups',Layers]] as const
+type View=typeof views[number][0]|'group'
+const fmt=(v:number)=>v.toLocaleString('en-US')
+const when=(date:string)=>date.startsWith('0001')?'Unavailable':new Date(date).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})
+const color=(name:string)=>['#3d6699','#7363a2','#a36542','#33837b','#677e43','#a35171'][[...name].reduce((s,ch)=>s+ch.charCodeAt(0),0)%6]
+
+function Studio(){
+ const [data,setData]=useState<Result & {manual:boolean}>()
+ const [coverage,quality]=useState('')
+ const [view,setView]=useState<View>('guide')
+ const [category,setCategory]=useState('')
+ const [provider,setProvider]=useState('')
+ const [group,setGroup]=useState<Group>()
+ const [q,search]=useState('')
+ const [page,setPage]=useState(0)
+ const [selected,select]=useState<string[]>([])
+ const [target,choose]=useState('')
+ const [custom,name]=useState('')
+ const [open,expand]=useState('')
+ const [message,notify]=useState('')
+ const [failure,fail]=useState('')
+ const [saving,save]=useState(false)
+ const [loading,load]=useState(true)
+ const [refresh,reload]=useState(0)
+ const [info,explain]=useState(false)
+ const input=useRef<HTMLInputElement>(null)
+ const request=new URLSearchParams({view,category,provider,coverage,group:group?.ID||'',q,offset:String(page*50)}).toString()
+ useEffect(()=>{
+  const controller=new AbortController()
+  load(true)
+  const timer=window.setTimeout(async()=>{
+   try{
+    const resp=await fetch('/studio/list?'+request,{signal:controller.signal})
+    if(!resp.ok)throw Error('Could not load the guide. Refresh to sign in again.')
+    const result:Result & {manual:boolean}=await resp.json()
+    if(controller.signal.aborted)return
+    if(page>0&&result.found<=page*50){setPage(Math.max(0,Math.ceil(result.found/50)-1));return}
+    setData(result);fail('')
+   }catch(e){if(!controller.signal.aborted)fail((e as Error).message)}
+   finally{if(!controller.signal.aborted)load(false)}
+  },q?135:0)
+  return ()=>{clearTimeout(timer);controller.abort()}
+ },[request,refresh])
+ useEffect(()=>{if(!message)return;const id=setTimeout(()=>notify(''),4000);return()=>clearTimeout(id)},[message])
+ useEffect(()=>{
+  function key(e:KeyboardEvent){
+   if(e.key==='Escape'){select([]);expand('');explain(false)}
+   if(e.key==='/'&&!(e.target instanceof HTMLInputElement)){e.preventDefault();input.current?.focus()}
+  }
+  window.addEventListener('keydown',key);return()=>window.removeEventListener('keydown',key)
+ },[])
+ function clear(){select([]);choose('');name('');expand('')}
+ function reset(){clear();setPage(0)}
+ function go(next:View,c='',g?:Group){setView(next);setGroup(g);setCategory(c);search('');quality('');reset();window.scrollTo(0,0)}
+ function toggle(id:string){select(old=>old.includes(id)?old.filter(x=>x!==id):[...old,id])}
+ async function edit(action:string,ids=selected,to=target){
+  if(!data||saving||loading)return
+  save(true);fail('')
+  const value=to==='@create'?custom.trim():to==='@auto'?'':to
+  try{
+   const r=await fetch('/studio/edit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({Action:action,IDs:ids,To:value,Revision:data.revision})})
+   if(!r.ok)throw Error(await r.text())
+   clear();reload(x=>x+1)
+   notify(action==='mode'?(data.manual?'Suggestions included':'Only your picks are included'):action==='undo'?'Last change undone':action==='clear'?'Original suggestions restored':value?'Saved to '+value:'Automatic sorting restored')
+  }catch(e){fail((e as Error).message)}finally{save(false)}
+ }
+ if(!data)return <div className="splash">{failure||'Preparing your guide…'}{failure&&<button onClick={()=>reload(x=>x+1)}>Retry</button>}</div>
+ const raw=view==='groups'
+ const inside=view==='guide'
+ const shelves=inside?data.shelves:data.outside
+ const providerName=(id:string)=>data.providers.find(p=>p.ID===id)?.Name||'Unknown'
+ const ids=(raw?data.groups:data.rows).map(r=>r.ID)
+ const all=ids.length>0&&ids.every(id=>selected.includes(id))
+ const metrics={guide:data.on,outside:data.stations-data.on,groups:data.groupCount}
+ const heading=group?.Name||category||(inside?'My guide':raw?'Provider groups':'Set aside')
+ const tally=inside?data.on:data.stations-data.on
+ const blocked=saving||loading
+ return <>
+  <header><div className="brand"><img src="/mesh.svg" width="34" height="34" alt=""/>ChanMesh<span>Studio</span></div>
+   <nav>{views.map(([key,label,Icon])=><button key={key} aria-pressed={key===view||key==='groups'&&!!group} onClick={()=>{setProvider('');go(key)}}><Icon size={17}/>{label}<small>{fmt(metrics[key])}</small></button>)}</nav>
+   <button className="draft" onClick={()=>explain(!info)} aria-expanded={info}><span/>Private draft<Info size={15}/></button>
+  </header>
+  {info&&<section className="note"><b>How this draft works</b><p>This is a new sort of {fmt(data.raw)} saved listings across {data.providers.length} providers. No old category rules, hidden flags or manual merges were imported. Each station appears once when a normalized name and region have supporting guide evidence. Suggestions are not playback checks.</p>
+    <p>Programme times use a fixed snapshot from {when(data.at)}. Nothing here updates your players or contacts a provider. A channel choice takes priority over a group choice.</p>
+    <button onClick={()=>explain(false)}>Close</button></section>}
+  <main>
+   <aside>
+    {raw||group?<><h2>Sources</h2><button className="rail" aria-pressed={!provider} onClick={()=>{setProvider('');go('groups')}}><Layers/>All providers<small>{fmt(data.raw)}</small></button>
+      {data.providers.map(p=><button key={p.ID} className="rail provider" aria-pressed={provider===p.ID} onClick={()=>{setProvider(p.ID);go('groups')}}><span className="badge" style={{background:color(p.Name)}}>{p.Name.slice(0,1)}</span><span>{p.Name}<small>{p.Enabled?when(p.At):'Disabled'}</small></span><small>{fmt(p.Count)}</small></button>)}</>:
+      <><h2>{inside?'Categories':'Outside the guide'}</h2>
+       <button className="rail" aria-pressed={!category} onClick={()=>go(view)}><Layers/>{inside?'All channels':'All set aside'}<small>{fmt(tally)}</small></button>
+       {shelves.map(c=>{const Icon=icons[c]||Folder;return <button className="rail" key={c} aria-pressed={category===c} onClick={()=>go(view,c)}><Icon/>{c}<small>{fmt(data.counts[c]||0)}</small></button>})}
+      </>}
+    <div className="foot"><b>{fmt(data.raw)} source listings</b><p>{fmt(data.groupCount)} original groups across {data.providers.length} providers</p>
+     <button onClick={()=>{setProvider('');go(raw?'guide':'groups')}}>{raw?'Back to guide':'View original groups'} <MoveRight size={15}/></button></div>
+   </aside>
+   <article>
+    {group&&<button className="back" onClick={()=>go('groups')}><ArrowLeft size={15}/> Provider groups</button>}
+    <div className="heading"><div><h1>{heading}</h1>
+     <p>{group?providerName(group.Provider)+' · '+fmt(group.Count)+' original listings':inside?(data.manual?'My picks only':'Suggested lineup')+' · Program snapshot '+when(data.at):raw?'Original provider labels, before ChanMesh sorting. Open a group or select several to move together.':'Not in your guide. Nothing has been deleted.'}</p></div>
+     <div className="buttons"><button disabled={!data.undo||blocked} onClick={()=>edit('undo')}><Undo2/>Undo</button>
+      <button disabled={blocked||(!data.manual&&!data.changes&&!data.shelves.slice(9).length)} onClick={()=>{if(confirm('Remove your draft choices and return to the original suggestions?'))void edit('clear')}}><RotateCcw/>Reset draft</button></div>
+    </div>
+    {inside&&<div className="mode"><label><input type="checkbox" checked={data.manual} disabled={blocked} onChange={()=>{reset();void edit('mode')}}/>My picks only</label><span>{data.manual?'Pick channels or groups from Set aside and Provider groups.':'Switch on to exclude suggestions without losing your edits.'}</span></div>}
+    <section className="table">
+     <div className="tools"><label><Search size={17}/><input ref={input} type="search" placeholder={raw?'Search original groups':'Find a channel or programme'} aria-label="Search" value={q} onChange={e=>{search(e.target.value);reset()}}/><kbd>/</kbd></label>
+      {!group&&<label className="filter"><ListFilter size={16}/><select aria-label="Filter by provider" value={provider} onChange={e=>{setProvider(e.target.value);reset()}}><option value="">All providers</option>{data.providers.map(p=><option key={p.ID} value={p.ID}>{p.Name}</option>)}</select></label>}
+      {!raw&&<label className="filter"><select aria-label="Coverage" value={coverage} onChange={e=>{quality(e.target.value);reset()}}><option value="">All coverage</option><option value="epg">With listings</option><option value="missing">Missing listings</option><option value="backups">Has backups</option><option value="single">Single source</option></select></label>}
+      <span className="found">{loading?'Updating…':fmt(data.found)+(raw?' group':' channel')+(data.found===1?'':'s')}</span>
+     </div>
+     {failure&&<div role="alert">{failure}<button onClick={()=>{clear();reload(x=>x+1)}}>Refresh</button></div>}
+     {selected.length>0&&<div className="batch"><button aria-label="Deselect all" onClick={clear}><X size={16}/></button><b>{selected.length} selected</b>
+      <select value={target} aria-label="Destination" onChange={e=>choose(e.target.value)}><option value="">Move to…</option><optgroup label="My guide">{data.shelves.map(x=><option key={x}>{x}</option>)}</optgroup><option value="@create">+ New category</option><optgroup label="Set aside">{data.outside.map(x=><option key={x}>{x}</option>)}</optgroup><option value="@auto">Use suggestions</option></select>
+      {target==='@create'&&<input autoFocus value={custom} maxLength={48} onChange={e=>name(e.target.value)} placeholder="Category name"/>}
+      <button disabled={!target||blocked||target==='@create'&&!custom.trim()} onClick={()=>edit('route')} className="primary">Apply</button>
+      <button disabled={blocked} onClick={()=>edit('route',selected,'Hidden')}><EyeOff/>Hide</button>
+     </div>}
+     <div className="columns"><input type="checkbox" aria-label="Select this page" checked={all} onChange={()=>select(all?[]:ids)}/><span>{raw?'Original group':'Channel'}</span><span>{raw?'Sample listings':'Programme snapshot'}</span><span>{raw?'Group rule':'Category'}</span><span>{raw?'Listings':'Sources'}</span><span/></div>
+     <div aria-busy={loading}>{raw?data.groups.map(g=><div className="line" key={g.ID}>
+      <input type="checkbox" aria-label={'Select '+g.Name} checked={selected.includes(g.ID)} onChange={()=>toggle(g.ID)}/>
+      <button className="cells" onClick={()=>go('group','',g)}><span className="station"><span className="logo" style={{color:color(g.Name)}}><Folder size={19}/></span><span><b>{g.Name||'Ungrouped'}</b><small>{providerName(g.Provider)}</small></span></span><span className="show">{g.Examples.join(' · ')}</span><span><em>{g.Route||'Automatic'}</em></span><span>{fmt(g.Count)}</span><ChevronRight/></button>
+     </div>):data.rows.map(c=><div key={c.ID}>
+      <div className="line"><input type="checkbox" aria-label={'Select '+c.Name} checked={selected.includes(c.ID)} onChange={()=>toggle(c.ID)}/>
+       <button className="cells" aria-expanded={open===c.ID} onClick={()=>expand(open===c.ID?'':c.ID)}>
+        <span className="station"><span className="logo" style={{color:color(c.Name)}}>{c.Name.replace(/[^A-Za-z0-9]/g,'').slice(0,2).toUpperCase()||'TV'}</span><span><b>{c.Name}</b><small>{providerName(data.names[c.Sources[0].Group].Provider)}{c.Sources.length>1?' + '+(c.Sources.length-1):''}</small></span></span>
+        <span className="show">{c.Now||<small>No current listing</small>}{c.Next&&<small>Next: {c.Next}</small>}</span>
+        <span><em style={{color:color(c.Category)}}>{c.Category}</em></span>
+        <span className="copies">{c.Sources.length}</span>{open===c.ID?<ChevronDown/>:<ChevronRight/>}
+       </button>
+      </div>
+      {open===c.ID&&<section className="details">
+       <div className="reason"><b>{c.Category} · {c.Why}</b><button onClick={()=>{select([c.ID]);choose('');window.scrollTo({top:0,behavior:'smooth'})}}><Plus/>Change category</button></div>
+       <p>{c.Now||'No programme at snapshot time'}{c.Next&&' · Next: '+c.Next}</p>
+       {c.Sources.map((s,n)=><div className="source" key={n}><span><b>{s.Name}</b><small>{providerName(data.names[s.Group].Provider)} · {data.names[s.Group].Name||'Ungrouped'}</small></span><span>{s.Evidence}</span></div>)}
+      </section>}
+     </div>)}</div>
+     {!ids.length&&!loading&&<div className="empty"><Inbox size={28}/><b>No matches here</b><p>Try another filter or look through the original groups.</p><button onClick={()=>{setProvider('');go('groups')}}>Browse provider groups</button></div>}
+     <footer><span>{data.found?fmt(page*50+1)+'–'+fmt(page*50+ids.length)+' of '+fmt(data.found):'0 results'}</span>
+      <button disabled={!page||blocked} onClick={()=>{setPage(page-1);clear();window.scrollTo(0,0)}}><ChevronLeft/>Previous</button><button disabled={blocked||(page+1)*50>=data.found} onClick={()=>{setPage(page+1);clear();window.scrollTo(0,0)}}>Next<ChevronRight/></button></footer>
+    </section>
+   </article>
+  </main>
+  {message&&<div className="toast" role="status"><Check size={18}/>{message}</div>}
+ </>
+}
+createRoot(document.getElementById('root')!).render(<Studio/>)

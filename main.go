@@ -54,6 +54,10 @@ func main() {
 	if state, _ := store.snapshot(); state.AdminPasswordHash == nil && len(pass) < 12 {
 		log.Fatal("set CHANMESH_ADMIN_PASSWORD to at least 12 characters")
 	}
+	if os.Getenv("CHANMESH_STUDIO") == "1" {
+		runStudio(store, *addr, pass)
+		return
+	}
 	if state, _ := store.snapshot(); state.CatalogVersion != catalogVersion && len(state.Providers) > 0 {
 		if err := store.update(func(s *State) error { rebuild(s, time.Now()); return nil }); err != nil {
 			log.Fatal(err)

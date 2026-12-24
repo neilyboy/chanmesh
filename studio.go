@@ -1,0 +1,461 @@
+package main
+
+import (
+	"crypto/sha256"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log"
+	"maps"
+	"net/http"
+	"os"
+	"regexp"
+	"runtime/debug"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Studio deliberately starts upstream of rebuild(), using only the providers'
+// original listings, XMLTV and the admin sign-in of this isolated snapshot.
+var studioShelves = []string{"Local TV", "News", "Sports", "Entertainment", "Movies", "Kids", "Discovery", "Lifestyle", "Music"}
+var studioOff = []string{"Review", "Other markets", "International", "Events", "24/7", "Hidden"}
+var studioGenres = []struct {
+	name    string
+	pattern *regexp.Regexp
+}{
+	{"News", regexp.MustCompile(`\b(fox news|fox business|newsmax|newsnation|cnn|cnbc|msnbc|ms now|bbc news|news|weather|c span|cspan|bloomberg|accuweather|cheddar)\b`)},
+	{"Kids", regexp.MustCompile(`\b(kids|children|cartoons?|disney (xd|channel|jr|junior)|nick|nickelodeon|nicktoons|boomerang|baby tv|pbs kids|teen nick|teennick)\b`)},
+	{"Sports", regexp.MustCompile(`\b(espn[0-9u]*|sports?[0-9]*|fs1|fs2|fox sports|nbcsn|mlb|nba|nfl|nhl|golf|tennis|soccer|fanduel|big ten|btn|sec network|acc network|marquee|motortrend|racing|outdoor channel|bein|motorsport|baseball|football|basketball|hockey|redzone|dazn)\b`)},
+	{"Movies", regexp.MustCompile(`\b(hbo|max|starz|cinemax|showtime|sho|the movie channel|tcm|fxm|movie[s]?|films?|cinema|encore|mgm|turner classic movies|hallmark mystery|paramount plus)\b`)},
+	{"Discovery", regexp.MustCompile(`\b(discovery|history|smithsonian|science|documentary|documentaries|animal planet|nat geo|national geographic|nature|wildlife|investigation discovery|true crime|crime investigation)\b`)},
+	{"Lifestyle", regexp.MustCompile(`\b(lifestyle|hgtv|magnolia|food|cooking|travel|tlc|home garden|diy network|bravo|own|reality|fashion)\b`)},
+	{"Music", regexp.MustCompile(`\b(mtv|music|vh1|vevo|cmt|radio|siriusxm|stingray)\b`)},
+	{"Entertainment", regexp.MustCompile(`\b(entertainment|variety|tbs|tnt|trutv|tru tv|amc|a e|a and e|fx|fxx|paramount|usa network|syfy|comedy central|hallmark|lifetime|freeform|ifc|sundance|bet|game show|gsn|tv land|ion|metv|me tv|bounce|reelz|oxygen|comedy|drama|general entertainment)\b`)},
+}
+var studioLocal = regexp.MustCompile(`\b(locals?|affiliates?|abc|cbs|nbc|fox|pbs|cw|my network tv)\b`)
+var studioSlot = regexp.MustCompile(`\b(nfl|mlb|nba|ncaaf|ncaab|nhl|espn plus|ppv|event|match|game|feed|court|flo sports|dazn|uefa|ufc)\s*\d{1,4}\b`)
+
+func studioCategory(s Source, market string) (string, string) {
+	name, group := normal(fold(s.Name)), normal(fold(s.Group))
+	if adultSource(s) {
+		return "Hidden", "Restricted group"
+	}
+	if alwaysOn(s) {
+		return "24/7", "Continuous programming"
+	}
+	if isEvent(s) || emptyEvent.MatchString(s.Name) || studioSlot.MatchString(name) {
+		return "Events", "Event or numbered feed"
+	}
+	call := station(strings.ToUpper(s.Name))
+	if market != "" && sourceInMarket(s, call, market) {
+		return "Local TV", "Home market"
+	}
+	if r := region(s); r != "" && r != "us" || labelLanguage(s.Group) == "drop" || explicitLanguage(s.Language) == "drop" || nonLatin(s.Name) {
+		return "International", "Region or language"
+	}
+	for _, g := range studioGenres {
+		if g.pattern.MatchString(name) {
+			return g.name, "Channel name"
+		}
+	}
+	if call != "" || studioLocal.MatchString(name+" "+group) {
+		return "Other markets", "Out-of-market or unconfirmed affiliate"
+	}
+	for _, g := range studioGenres {
+		if g.pattern.MatchString(group) {
+			return g.name, "Provider group"
+		}
+	}
+	return "Review", "No strong category match"
+}
+
+type studioProvider struct {
+	ID, Name string
+	Count    int
+	Enabled  bool
+	At       time.Time
+}
+type studioGroup struct {
+	ID, Provider, Name string
+	Count              int
+	Examples           []string
+	search             string
+}
+type studioSource struct{ Group, Name, Suggestion, Why, Evidence string }
+type studioChannel struct {
+	ID, Name, Now, Next string
+	Sources             []studioSource
+	search              string
+}
+type studioDraft struct {
+	Manual   bool
+	Revision int
+	Routes   map[string]string
+	Custom   []string
+}
+type studioIndex struct {
+	lock      sync.RWMutex
+	store     *Store
+	providers []studioProvider
+	groups    map[string]*studioGroup
+	keys      map[string]bool
+	ordered   []*studioGroup
+	rows      []*studioChannel
+	raw       int
+	draft     studioDraft
+	previous  *studioDraft
+	at        time.Time
+}
+
+func studioID(prefix, key string) string {
+	return fmt.Sprintf("%s%x", prefix, sha256.Sum256([]byte(key)))[:21]
+}
+
+func makeStudio(s *State, at time.Time, market string) *studioIndex {
+	idx := &studioIndex{groups: map[string]*studioGroup{}, keys: map[string]bool{}, at: at, draft: studioDraft{Routes: map[string]string{}}}
+	for _, p := range s.Providers {
+		idx.providers = append(idx.providers, studioProvider{p.ID, p.Name, len(p.Streams), p.Enabled, p.LastSuccess})
+	}
+	sort.Slice(idx.providers, func(i, j int) bool {
+		a, b := idx.providers[i], idx.providers[j]
+		if a.Name == b.Name {
+			return a.ID < b.ID
+		}
+		return a.Name < b.Name
+	})
+	type reference struct {
+		row   *studioChannel
+		guide []Programme
+		tvg   string
+	}
+	matched := map[string][]*reference{}
+	for _, pr := range idx.providers {
+		p := s.Providers[pr.ID]
+		cache := map[string]*studioGroup{}
+		for _, src := range p.Streams {
+			idx.raw++
+			g := cache[src.Group]
+			if g == nil {
+				id := studioID("g", pr.ID+"\x00"+src.Group)
+				g = &studioGroup{ID: id, Name: src.Group, Provider: pr.ID, search: strings.ToLower(src.Group + " " + pr.Name)}
+				cache[src.Group] = g
+				idx.groups[id] = g
+				idx.ordered = append(idx.ordered, g)
+				idx.keys[id] = true
+			}
+			g.Count++
+			if len(g.Examples) < 4 {
+				g.Examples = append(g.Examples, src.Name)
+			}
+			cat, why := studioCategory(src, market)
+			if !pr.Enabled {
+				cat, why = "Hidden", "Disabled provider"
+			}
+			name := normalizedName(src.Name)
+			guide := p.Guide[strings.ToLower(strings.TrimSpace(src.TVG))]
+			tvg := normalizedTVG(src.TVG)
+			key := name + "|" + region(src) + "|" + strings.ToLower(shift.FindString(src.Name))
+			if len(name) < 3 || slices.Contains(studioOff, cat) && cat != "Review" || slotPrefix.MatchString(name) || slotPatternStudio(name) {
+				key = pr.ID + "|" + src.ID
+			}
+			evidence := "Single source"
+			var ref *reference
+			for _, other := range matched[key] {
+				if len(other.row.Sources) > 100 {
+					continue
+				}
+				check := compareGuides(other.guide, guide, at)
+				if check.conflict() {
+					continue
+				}
+				if check.Same >= 3 && check.Same*4 >= check.Compared*3 {
+					evidence = check.label()
+				} else if tvg != "" && tvg == other.tvg {
+					evidence = "Name and guide ID"
+				} else {
+					continue
+				}
+				ref = other
+				break
+			}
+			if ref == nil {
+				display := strings.Trim(streamName(fold(src.Name)), " |:-")
+				if display == "" {
+					display = src.Name
+				}
+				row := &studioChannel{ID: studioID("c", key+"\x00"+pr.ID+"\x00"+src.ID), Name: display, search: strings.ToLower(display)}
+				idx.rows = append(idx.rows, row)
+				idx.keys[row.ID] = true
+				ref = &reference{row, guide, tvg}
+				if len(matched[key]) < 12 {
+					matched[key] = append(matched[key], ref)
+				}
+			} else if len(ref.row.Sources) == 1 {
+				ref.row.Sources[0].Evidence = "Reference listing"
+			}
+			row := ref.row
+			row.Sources = append(row.Sources, studioSource{g.ID, src.Name, cat, why, evidence})
+			if row.Now == "" {
+				for _, show := range guide {
+					if show.Start.After(at) {
+						row.Next = show.Title
+						break
+					}
+					if show.Stop.After(at) {
+						row.Now = show.Title
+					}
+				}
+			}
+			row.search += " " + strings.ToLower(src.Name+" "+src.Group)
+		}
+	}
+	sort.SliceStable(idx.rows, func(i, j int) bool { return idx.rows[i].search < idx.rows[j].search })
+	sort.SliceStable(idx.ordered, func(i, j int) bool { return idx.ordered[i].search < idx.ordered[j].search })
+	return idx
+}
+
+func slotPatternStudio(name string) bool {
+	return slotPrefix.MatchString(name) || slotPrefix.MatchString(strings.TrimRight(name, " 0123456789"))
+}
+
+func (i *studioIndex) placement(c *studioChannel) (string, string) {
+	if v := i.draft.Routes[c.ID]; v != "" {
+		return v, "Your channel choice"
+	}
+	cat, why := "Review", "No strong category match"
+	group := ""
+	for _, src := range c.Sources {
+		if v := i.draft.Routes[src.Group]; v != "" {
+			if group != "" && group != v {
+				return "Review", "Different group choices"
+			}
+			group = v
+		}
+		if cat == "Review" || src.Why == "Channel name" {
+			cat, why = src.Suggestion, src.Why
+		}
+	}
+	if group != "" {
+		return group, "Your group choice"
+	}
+	if i.draft.Manual && !slices.Contains(studioOff, cat) {
+		return "Review", "Awaiting your choice · suggested " + cat
+	}
+	return cat, why
+}
+
+func (i *studioIndex) list(w http.ResponseWriter, r *http.Request) {
+	i.lock.RLock()
+	defer i.lock.RUnlock()
+	params := r.URL.Query()
+	q := strings.ToLower(strings.TrimSpace(params.Get("q")))
+	cat, pid, gid := params.Get("category"), params.Get("provider"), params.Get("group")
+	pages := params.Get("view")
+	coverage := params.Get("coverage")
+	counts := map[string]int{}
+	type listing struct {
+		*studioChannel
+		Category, Why string
+	}
+	type groupRow struct {
+		*studioGroup
+		Route string
+	}
+	groups := []groupRow{}
+	visible := []listing{}
+	total := 0
+	for _, row := range i.rows {
+		section, why := i.placement(row)
+		counts[section]++
+		on := !slices.Contains(studioOff, section)
+		if on {
+			total++
+		}
+		if pages == "groups" || cat != "" && section != cat || pages == "guide" && !on || pages == "outside" && on {
+			continue
+		}
+		if coverage == "epg" && row.Now == "" || coverage == "missing" && row.Now != "" || coverage == "backups" && len(row.Sources) < 2 || coverage == "single" && len(row.Sources) > 1 {
+			continue
+		}
+		if q != "" && !strings.Contains(row.search, q) && !strings.Contains(strings.ToLower(row.Now+" "+row.Next), q) {
+			continue
+		}
+		if pid != "" || gid != "" {
+			match := false
+			for _, s := range row.Sources {
+				if (gid == "" || s.Group == gid) && (pid == "" || i.groups[s.Group].Provider == pid) {
+					match = true
+					break
+				}
+			}
+			if !match {
+				continue
+			}
+		}
+		visible = append(visible, listing{row, section, why})
+	}
+	if pages == "groups" {
+		for _, g := range i.ordered {
+			if (pid == "" || pid == g.Provider) && strings.Contains(g.search, q) {
+				groups = append(groups, groupRow{g, i.draft.Routes[g.ID]})
+			}
+		}
+	}
+	found := len(visible) + len(groups)
+	a, b := page(r, found)
+	names := map[string]*studioGroup{}
+	if pages == "groups" {
+		groups = groups[a:b]
+	} else {
+		visible = visible[a:b]
+		for _, c := range visible {
+			for _, src := range c.Sources {
+				names[src.Group] = i.groups[src.Group]
+			}
+		}
+	}
+	textJSON(w, 200, map[string]any{"manual": i.draft.Manual, "rows": visible, "groups": groups, "names": names, "providers": i.providers, "found": found, "raw": i.raw, "stations": len(i.rows), "on": total, "groupCount": len(i.groups), "counts": counts, "shelves": append(slices.Clone(studioShelves), i.draft.Custom...), "outside": studioOff, "at": i.at, "revision": i.draft.Revision, "undo": i.previous != nil, "changes": len(i.draft.Routes)})
+}
+
+func (i *studioIndex) edit(w http.ResponseWriter, r *http.Request) {
+	var f struct {
+		IDs        []string
+		To, Action string
+		Revision   int
+	}
+	if err := decode(w, r, &f); err != nil {
+		http.Error(w, "Invalid change", 400)
+		return
+	}
+	i.lock.Lock()
+	defer i.lock.Unlock()
+	if f.Revision != i.draft.Revision {
+		http.Error(w, "Draft changed. Refresh before editing.", 409)
+		return
+	}
+	prev := i.draft
+	next := studioDraft{prev.Manual, prev.Revision + 1, maps.Clone(prev.Routes), slices.Clone(prev.Custom)}
+	v := strings.TrimSpace(f.To)
+	switch f.Action {
+	case "mode":
+		next.Manual = !prev.Manual
+	case "undo":
+		if i.previous == nil {
+			http.Error(w, "Nothing to undo", 400)
+			return
+		}
+		next = *i.previous
+		next.Revision = prev.Revision + 1
+	case "clear":
+		next.Manual = false
+		next.Routes = map[string]string{}
+		next.Custom = nil
+	case "route":
+		if len(f.IDs) == 0 || len(v) > 64 || len(f.IDs) > 10000 {
+			http.Error(w, "Select listings and use a shorter name.", 400)
+			return
+		}
+		if v != "" && !slices.Contains(studioShelves, v) && !slices.Contains(studioOff, v) && !slices.Contains(next.Custom, v) {
+			if len(next.Custom) >= 100 {
+				http.Error(w, "Too many custom categories", 400)
+				return
+			}
+			next.Custom = append(next.Custom, v)
+		}
+		for _, id := range f.IDs {
+			if !i.keys[id] {
+				http.Error(w, "Unknown listing", 400)
+				return
+			}
+			if v == "" {
+				delete(next.Routes, id)
+			} else {
+				next.Routes[id] = v
+			}
+		}
+	default:
+		http.Error(w, "Unknown change", 400)
+		return
+	}
+	payload, err := i.store.encrypt(next)
+	if err == nil {
+		_, err = i.store.db.Exec("INSERT OR REPLACE INTO studio_draft VALUES(1,?)", payload)
+	}
+	if err != nil {
+		http.Error(w, "Could not save draft", 500)
+		return
+	}
+	i.previous = &prev
+	if f.Action == "undo" {
+		i.previous = nil
+	}
+	i.draft = next
+	textJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func runStudio(db *Store, addr, pass string) {
+	if os.Getenv("CHANMESH_PREVIEW") != "1" {
+		log.Fatal("Studio requires an isolated preview")
+	}
+	at := time.Time{}
+	for _, p := range db.state.Providers {
+		if p.LastSuccess.After(at) {
+			at = p.LastSuccess
+		}
+	}
+	if at.IsZero() {
+		at = time.Now()
+	}
+	idx := makeStudio(db.state, at, zipMarket(os.Getenv("STUDIO_ZIP")))
+	idx.store = db
+	admin := db.state.AdminPasswordHash
+	db.state = newState()
+	db.state.AdminPasswordHash = admin
+	if _, err := db.db.Exec("CREATE TABLE IF NOT EXISTS studio_draft (id INTEGER PRIMARY KEY, payload BLOB NOT NULL)"); err != nil {
+		log.Fatal(err)
+	}
+	if err := db.readPayload(db.db.QueryRow("SELECT payload FROM studio_draft WHERE id=1"), &idx.draft); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		log.Fatal(err)
+	}
+	debug.FreeOSMemory()
+	app := &App{store: db, admin: sha256.Sum256([]byte(pass))}
+	web, _ := fs.Sub(assets, "web/dist")
+	files := http.FileServer(http.FS(web))
+	root := http.NewServeMux()
+	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { textJSON(w, 200, map[string]string{"status": "ok"}) })
+	root.Handle("GET /studio/list", app.authorize(http.HandlerFunc(idx.list)))
+	root.Handle("POST /studio/edit", app.authorize(http.HandlerFunc(idx.edit)))
+	root.Handle("GET /", app.authorize(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			index, err := fs.ReadFile(web, "studio.html")
+			if err != nil {
+				http.Error(w, "Missing UI", 500)
+				return
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write(index)
+			return
+		}
+		files.ServeHTTP(w, r)
+	})))
+	counts := map[string]int{}
+	for _, row := range idx.rows {
+		cat, _ := idx.placement(row)
+		if !slices.Contains(studioShelves, cat) && !slices.Contains(studioOff, cat) {
+			cat = "Custom"
+		}
+		counts[cat]++
+	}
+	log.Printf("Studio ready: providers=%d groups=%d listings=%d stations=%d sections=%v", len(idx.providers), len(idx.groups), idx.raw, len(idx.rows), counts)
+	srv := &http.Server{Addr: addr, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		root.ServeHTTP(w, r)
+	})}
+	log.Fatal(srv.ListenAndServe())
+}
