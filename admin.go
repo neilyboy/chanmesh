@@ -812,7 +812,7 @@ func (a *App) readAPI(w http.ResponseWriter, r *http.Request) {
 				unseen++
 			}
 		}
-		textJSON(w, 200, map[string]any{"unseen": unseen, "providers": providers, "channels": len(s.Channels), "sources": totalSources, "review": len(s.Reviews) + len(a.vod.pendingReviews(s)),
+		textJSON(w, 200, map[string]any{"preview": a.preview, "unseen": unseen, "providers": providers, "channels": len(s.Channels), "sources": totalSources, "review": len(s.Reviews) + len(a.vod.pendingReviews(s)),
 			"epg": epg, "categories": sortedCategories(s), "categoryCounts": counts, "categoryAliases": s.CategoryAliases,
 			"categoryMergeSuggestions": categoryMergeSuggestions(s), "settings": settings, "devices": devices,
 			"alerts": s.Alerts, "rules": s.Rules, "ruleLabels": s.RuleLabels, "lineupRules": s.LineupRules, "market": homeMarket(settings), "markets": availableMarkets(), "ntfy": s.Settings.NtfyURL != "", "base": baseURL(s, r), "vodCategories": vodCategories()})

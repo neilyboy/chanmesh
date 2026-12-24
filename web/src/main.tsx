@@ -135,6 +135,7 @@ function App() {
     <main className="workspace">
       <div className="top"><span>Workspace <ChevronRight size={13}/> <b>{title}</b></span><Pill tone={live?'green':'neutral'}><span className="dot"/>{live?'Live updates':'Reconnecting'}</Pill></div>
       <div className="content">
+        {data && 'preview' in data && data.preview===true && <div className="banner warn">Preview · Changes stay in this copy. Provider sync, playback and notifications are off.</div>}
         {problem&&<div className="banner error" role="alert">{problem}<button title="Dismiss error" className="icon" onClick={()=>setProblem('')}><X size={17}/></button></div>}
         {!data?<Empty icon={Activity} title="Connecting to ChanMesh">Loading your workspace…</Empty>:<>
           {section==='dashboard'&&<Dashboard data={data} go={go} run={run}/>}

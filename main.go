@@ -26,6 +26,7 @@ import (
 var assets embed.FS
 
 type App struct {
+	preview        bool
 	store          *Store
 	scheduler      *Scheduler
 	exports        GuideCache
@@ -62,15 +63,18 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	app := &App{store: store, scheduler: scheduler, admin: sha256.Sum256([]byte(pass)), tuner: DisabledTuner{}, vod: newVODLibrary()}
-	if os.Getenv("CHANMESH_DISABLE_PLAYBACK") != "1" {
+	app.preview = os.Getenv("CHANMESH_PREVIEW") == "1"
+	if !app.preview && os.Getenv("CHANMESH_DISABLE_PLAYBACK") != "1" {
 		engine := newStreamEngine(ctx, func() *State { s, _ := store.snapshot(); return s })
 		go engine.trackTraffic()
 		app.tuner = engine
 		app.hls = newHLS(engine, os.Getenv("CHANMESH_ENABLE_NVENC") == "1")
 	}
-	go scheduler.run(ctx)
-	go app.vod.run(ctx, store)
-	go app.watch(ctx)
+	if !app.preview {
+		go scheduler.run(ctx)
+		go app.vod.run(ctx, store)
+		go app.watch(ctx)
+	}
 	srv := &http.Server{Addr: *addr, Handler: app.handler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, BaseContext: func(_ net.Listener) context.Context { return ctx }}
 	go func() {
 		<-ctx.Done()
@@ -128,6 +132,18 @@ func (a *App) handler() http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")
+		if a.preview {
+			// Expose only local administration, not player, image or debug routes.
+			p := r.URL.Path
+			if p != "/" && p != "/healthz" && p != "/mesh.svg" && !strings.HasPrefix(p, "/assets/") && !strings.HasPrefix(p, "/api/") {
+				http.NotFound(w, r)
+				return
+			}
+			if strings.HasPrefix(p, "/api/refresh/") || p == "/api/catalog/logo" {
+				textJSON(w, 403, map[string]string{"error": "Provider requests are disabled in preview mode"})
+				return
+			}
+		}
 		m.ServeHTTP(w, r)
 	})
 }

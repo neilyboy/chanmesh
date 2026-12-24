@@ -204,6 +204,17 @@ func TestOverlapRecommendations(t *testing.T) {
 	}
 }
 
+func TestSnapshotPreviewBoundaries(t *testing.T) {
+	h := (&App{preview: true}).handler()
+	for path, want := range map[string]int{"/healthz": 200, "/get.php": 404, "/live/a/b/1.ts": 404, "/api/refresh/one": 403, "/api/catalog/logo": 403, "/debug/pprof/": 404} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != want {
+			t.Fatalf("%s returned %d", path, w.Code)
+		}
+	}
+}
+
 func TestCopyAccessOnly(t *testing.T) {
 	db, err := openStore(t.TempDir())
 	if err != nil {
