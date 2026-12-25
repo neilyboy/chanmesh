@@ -102,8 +102,9 @@ type studioSource struct {
 	sourceID                               string
 }
 type studioChannel struct {
-	GuideStatus         string   `json:",omitempty"`
-	Sports              []string `json:",omitempty"`
+	Finding             *guideFinding `json:",omitempty"`
+	GuideStatus         string        `json:",omitempty"`
+	Sports              []string      `json:",omitempty"`
 	schedule            string
 	radio               string
 	audio               bool
@@ -397,6 +398,7 @@ func (i *studioIndex) list(w http.ResponseWriter, r *http.Request) {
 	paths := map[string]int{}
 	checked, merged, unresolved := 0, 0, 0
 	guideCounts := map[string]int{}
+	holdFilter := params.Get("hold")
 	counts := map[string]int{}
 	mask := i.draft.Focus
 	if v, err := strconv.Atoi(params.Get("preview")); err == nil && v >= 0 && v < 1<<17 {
@@ -544,6 +546,9 @@ func (i *studioIndex) list(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			checked++
+			if row.Finding != nil {
+				guideCounts["reason:"+row.Finding.Kind]++
+			}
 			if row.GuideStatus != "" {
 				guideCounts[row.GuideStatus]++
 			}
@@ -554,6 +559,9 @@ func (i *studioIndex) list(w http.ResponseWriter, r *http.Request) {
 				merged++
 			}
 			if strings.HasPrefix(coverage, "guide:") && row.GuideStatus != strings.TrimPrefix(coverage, "guide:") {
+				continue
+			}
+			if coverage == "guide:held" && holdFilter != "" && (row.Finding == nil || row.Finding.Kind != holdFilter) {
 				continue
 			}
 			if coverage == "review" && row.Related == 0 || coverage == "backups" && len(row.Sources) < 2 || coverage == "single" && len(row.Sources) > 1 {

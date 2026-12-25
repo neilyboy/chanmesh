@@ -15,6 +15,7 @@ type guideFill struct {
 	Title, From, Proof string
 }
 type sourceSchedule struct {
+	Agreement int `json:",omitempty"`
 	Now, Next string
 	Fills     []guideFill `json:",omitempty"`
 }
@@ -46,6 +47,7 @@ func (i *studioIndex) validateGuides(groups map[string][]*studioPool, at time.Ti
 		names[p.ID] = p.Name
 	}
 	counts := map[string]int{}
+	reasons := map[string]int{}
 	filled, slots, current := 0, 0, 0
 	for identity, pools := range groups {
 		if !strings.HasPrefix(identity, "linear|") && !strings.HasPrefix(identity, "station:") {
@@ -108,6 +110,8 @@ func (i *studioIndex) validateGuides(groups map[string][]*studioPool, at time.Ti
 			switch {
 			case block:
 				row.GuideStatus = "held"
+				row.Finding = i.diagnoseHold(pool, pools, at, strings.HasPrefix(identity, "station:"), names)
+				reasons[row.Finding.Kind]++
 			case missing:
 				row.GuideStatus = "gap"
 			case verified:
@@ -118,6 +122,13 @@ func (i *studioIndex) validateGuides(groups map[string][]*studioPool, at time.Ti
 			if !block {
 				for j, target := range pool.signals {
 					info := row.Sources[j].Guide
+					others := map[string]bool{}
+					for k := range ids {
+						if proof[pair{j, k}] >= 3 {
+							others[ids[k]] = true
+						}
+					}
+					info.Agreement = len(others)
 					for k, donor := range pool.signals {
 						if ids[j] == ids[k] || len(windows[k]) == 0 {
 							continue
@@ -181,4 +192,5 @@ func (i *studioIndex) validateGuides(groups map[string][]*studioPool, at time.Ti
 		}
 	}
 	log.Printf("Guide validation: rows=%v filledSources=%d currentFills=%d slots24h=%d", counts, filled, current, slots)
+	log.Printf("Guide hold reasons: %v", reasons)
 }

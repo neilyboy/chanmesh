@@ -1,5 +1,21 @@
 # Guide Studio
 
+## Investigating withheld schedules
+
+Directory → Guide checks → Withheld groups the current scope by primary
+review clue. Open a row for source names and example listings. A comparison
+may include a separate candidate from the same channel family. The count
+is per grouped row, not per pair. A possible time shift requires at least
+three distinct non-repeated shared titles and at least 80% agreement on a
+nonzero half-hour increment up to four hours, within three minutes.
+
+Guide mapping warnings require the same ID and at most 25% agreement on
+four or more compared titles. Neither an offset nor a mapping warning
+proves which feed is correct. These findings do not permit inheritance,
+change grouping or promote a playback backup. For non-withheld groups,
+source agreement counts other distinct providers matching three or more
+native titles, not the number of resolutions or inherited slots.
+
 ## Directory guide checks
 
 Directory → Guide checks compares grouped linear channels and affiliates.

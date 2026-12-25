@@ -14,10 +14,11 @@ function setTheme(dark:boolean){
 try{setTheme(localStorage.getItem('studio.theme')!=='light')}catch{setTheme(true)}
 
 type Group={ID:string;Provider:string;Name:string;Count:number;Examples:string[];Route:string}
-type Source={Group:string;Name:string;Suggestion:string;Why:string;Evidence:string;Guide?:{Now:string;Next:string;Fills?:{Start:string;Stop:string;Title:string;From:string;Proof:string}[]}}
+type Source={Group:string;Name:string;Suggestion:string;Why:string;Evidence:string;Guide?:{Agreement?:number;Now:string;Next:string;Fills?:{Start:string;Stop:string;Title:string;From:string;Proof:string}[]}}
 const guideLabels:Record<string,string>={filled:'Gaps filled',gap:'Missing now',held:'Withheld',aligned:'Aligned',limited:'Limited evidence'}
 const guideHelp:Record<string,string>={filled:'Preview only. Expand the borrowed listings to check each time, source and reason.',gap:'At least one source lacks a current title. No gap passed the checks.',held:'Schedules differ or a competing channel identity exists. Nothing was borrowed.',aligned:'At least two providers match on three or more distinct titles. This does not verify video.',limited:'Not enough independent schedule evidence to confirm this match.'}
-type Station={GuideStatus?:string}&BaseStation
+type ComparedShow={Title:string;Start:string;Stop:string}
+type Station={GuideStatus?:string;Finding?:{Kind:string;Detail:string;Left:string;Right:string;A:ComparedShow;B:ComparedShow}}&BaseStation
 type BaseStation={Sports?:string[];Collection:string;Service:string;ID:string;Name:string;Category:string;Now:string;Next:string;Sources:Source[];Why:string;Path:string;Review:string;Family:string;Related:number;Held:number;HoldReason:string}
 type Directory={guideCounts:Record<string,number>;paths:Record<string,number>;order:string[];checked:number;merged:number;unresolved:number}
 type Result={sports:Record<string,number>;indexed:number;full:number;collections:Record<string,number>;collectionOrder:string[];services:Record<string,number>;originals:Record<string,number>;focus:number;preview:number;base:number;impact:number[];filters:string[];before:Record<string,number>;rows:Station[];groups:Group[];providers:{ID:string;Name:string;Count:number;Enabled:boolean;At:string}[];names:Record<string,Group>;found:number;raw:number;stations:number;on:number;groupCount:number;counts:Record<string,number>;shelves:string[];outside:string[];at:string;revision:number;undo:boolean;changes:number}
@@ -78,6 +79,7 @@ function Studio(){
  const [scope,setScope]=useState('all')
  const [family,setFamily]=useState('')
  const [issue,setIssue]=useState('')
+ const [hold,setHold]=useState('')
  const [coverage,quality]=useState('')
  const [preview,previewMask]=useState<number|null>(null)
  const [view,setView]=useState<View>('guide')
@@ -129,7 +131,7 @@ function Studio(){
  },[mirror,selected.length,saving,preview])
  const [info,explain]=useState(false)
  const input=useRef<HTMLInputElement>(null)
- const request=new URLSearchParams({view,category,pack,feedType,evidence,sport,service,provider,coverage,path,scope,family,issue,preview:preview===null?'':String(preview),group:group?.ID||origin,q,offset:String(page*50)}).toString()
+ const request=new URLSearchParams({view,category,pack,feedType,evidence,sport,service,provider,coverage,path,scope,family,issue,hold:coverage==='guide:held'?hold:'',preview:preview===null?'':String(preview),group:group?.ID||origin,q,offset:String(page*50)}).toString()
  useEffect(()=>{
   const controller=new AbortController()
   load(true)
@@ -264,6 +266,10 @@ function Studio(){
      <button title="Download all flat labels in this scope and match filter" disabled={loading||!ordered.length} onClick={downloadLabels}><Download size={14}/>Labels</button></div>
      {!family&&<div className="presets guideAudit"><b>Guide checks</b>{Object.entries(guideLabels).map(([id,label])=><button key={id} title={guideHelp[id]} aria-pressed={coverage==='guide:'+id} onClick={()=>{quality(coverage==='guide:'+id?'':'guide:'+id);browse('')}}>{label} · {fmt(data.guideCounts?.[id]||0)}</button>)}</div>}
      {coverage.startsWith('guide:')&&<p>{guideHelp[coverage.slice(6)]} Counts are grouped linear channels and affiliates in this scope.</p>}
+     {coverage==='guide:held'&&<div className="presets guideAudit">
+      <button aria-pressed={!hold} onClick={()=>{setHold('');browse('')}}>All reasons</button>
+      {Object.entries(data.guideCounts||{}).filter(([k])=>k.startsWith('reason:')).sort((a,b)=>b[1]-a[1]).map(([k,n])=><button key={k} aria-pressed={hold===k.slice(7)} onClick={()=>{setHold(k.slice(7));browse('')}}>{k.slice(7)} · {fmt(n)}</button>)}
+     </div>}
      <div className="crumbs"><button onClick={()=>browse('')}>All categories</button>{parts.map((p,j)=><button key={j} onClick={()=>browse(parts.slice(0,j+1).join(' | '))}><ChevronRight size={15}/>{p}</button>)}{family&&<button onClick={()=>{quality('review');browse('')}}><ArrowLeft size={15}/>Return to review</button>}</div>
      {path&&<p>Flat label: <b>{path}</b></p>}
      {coverage==='review'&&<><p>{family?'Sources are shown together for comparison, not joined.':'Similar identities that stayed separate. Expand a row for evidence.'} Different programs can mean different feeds.</p>
@@ -318,7 +324,7 @@ function Studio(){
       <div className="line"><input type="checkbox" aria-label={'Select '+c.Name} checked={selected.includes(c.ID)} onChange={()=>toggle(c.ID)}/>
        <button className="cells" aria-expanded={family?open!==c.ID:open===c.ID} onClick={()=>expand(open===c.ID?'':c.ID)}>
         <span className="station"><span className="logo" style={{color:color(c.Name)}}>{c.Name.replace(/[^A-Za-z0-9]/g,'').slice(0,2).toUpperCase()||'TV'}</span><span><b title={c.Name}>{c.Category==='Local TV'?c.Name.split(' · ').slice(0,2).join(' · '):c.Name}</b><small title={c.Path}>{c.HoldReason?'Separate · Check schedule':directory?c.Path:c.Collection?(data.names[c.Sources[0].Group].Name||'Ungrouped')+' · '+providerName(data.names[c.Sources[0].Group].Provider):providerName(data.names[c.Sources[0].Group].Provider)+(c.Sources.length>1?' + '+(c.Sources.length-1):'')}{c.Held>0&&<span className="held"> · {c.Held} held</span>}</small></span></span>
-        <span className="show">{c.Now||<small>No current listing</small>}{c.Next&&<small>Next: {c.Next}</small>}</span>
+        <span className="show">{c.Now||<small>No current listing</small>}{directory&&c.Finding?<small>{c.Finding.Kind}</small>:c.Next&&<small>Next: {c.Next}</small>}</span>
         <span><em title={c.Service||c.Collection||c.Category} style={{color:color(c.Collection||c.Category)}}>{pack==='All sports'&&c.Sports?.length?(sport||c.Sports[0]):c.Collection?(c.Service||c.Collection):c.Category}</em></span>
         <span className="copies">{c.Sources.length}</span>{(family?open!==c.ID:open===c.ID)?<ChevronDown/>:<ChevronRight/>}
        </button>
@@ -331,9 +337,14 @@ function Studio(){
        <p>{c.Now||'No programme at snapshot time'}{c.Next&&' · Next: '+c.Next}</p>
        <p>{c.Sources.length} {c.Sources.length===1?'source':'sources'} · {new Set(c.Sources.map(s=>data.names[s.Group].Provider)).size} distinct provider(s) · Preview only, not ranked for playback</p>
        {c.GuideStatus&&<p className="guideVerdict"><b>{guideLabels[c.GuideStatus]}</b> · {guideHelp[c.GuideStatus]}</p>}
+       {c.Finding&&<div className="guideFinding">
+        <b>{c.Finding.Kind}</b><p>{c.Finding.Detail}</p>
+        {c.Finding.Left&&<div className="guidePair">{([[c.Finding.Left,c.Finding.A],[c.Finding.Right,c.Finding.B]] as const).map(([name,show],j)=><div key={j}><small>{name}</small>{show.Title&&<><b>{show.Title}</b><small>{when(show.Start)} to {when(show.Stop)}</small></>}</div>)}</div>}
+       </div>}
        {c.Sources.map((s,n)=><div key={n}>
         <div className="source"><span><b>{s.Name}</b><small>{providerName(data.names[s.Group].Provider)} · {data.names[s.Group].Name||'Ungrouped'} · {s.Suggestion} ({s.Why})</small></span><span>{s.Evidence}</span></div>
         {s.Guide&&<div className="nativeGuide">Original at snapshot: {s.Guide.Now||'No usable title'}{s.Guide.Next&&' · Next: '+s.Guide.Next}
+         {!!s.Guide.Agreement&&<div>Schedule corroborated by {s.Guide.Agreement} other provider{s.Guide.Agreement===1?'':'s'} · not a playback test</div>}
          {s.Guide.Fills?.length?<details><summary>{fmt(s.Guide.Fills.length)} borrowed listing{s.Guide.Fills.length===1?'':'s'} · 24-hour preview</summary>
           {s.Guide.Fills.map(f=><p key={f.Start}><b>{f.Title}</b> · {when(f.Start)} to {when(f.Stop)}<br/>From {f.From} · {f.Proof}</p>)}
          </details>:null}</div>}

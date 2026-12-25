@@ -1,5 +1,9 @@
 :root{font:14px/1.45 Inter,ui-sans-serif,system-ui,sans-serif;color:#1d2c37;background:#f6f8f9;--muted:#667580;--border:#dfe6e8;--teal:#096957;--mint:#e2f3ed}
 *{box-sizing:border-box}
+.guideFinding{padding:14px;margin:12px 0;border:1px solid var(--border);border-radius:10px}
+.guidePair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,215px),1fr));gap:10px;margin-top:10px}
+.guidePair>div{display:grid;gap:5px;padding:12px;border-radius:7px;background:var(--panel,#fff)}
+.guidePair small{font-size:12px;color:var(--muted)}
 .guideAudit,.nativeGuide{font-size:13px}
 .nativeGuide{color:var(--muted);margin:6px 0}
 .nativeGuide summary,.guideVerdict b{font-weight:600;color:var(--teal)}
