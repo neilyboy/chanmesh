@@ -766,6 +766,8 @@ func (a *App) readAPI(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		textJSON(w, 200, map[string]any{"Version": provider.PendingVersion, "Count": len(provider.PendingStreams), "Missing": len(missing), "Examples": missing[:min(50, len(missing))]})
+	case "/api/library":
+		textJSON(w,200,a.vod.coverage(s,r,a.preview))
 	case "/api/operations":
 		engine, _ := a.tuner.(*StreamEngine)
 		textJSON(w, 200, operations(s, engine, time.Now()))

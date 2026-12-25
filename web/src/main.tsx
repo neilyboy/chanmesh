@@ -31,6 +31,7 @@ const nav = [
   {id:'dashboard', name:'Operations',icon:Activity}, {id:'providers',name:'Providers',icon:Server},
   {id:'discovery',name:'Guide inbox',icon:Boxes}, {id:'channels',name:'Channels',icon:Tv}, {id:'review',name:'Review queue',icon:ListFilter},
   {id:'hidden',name:'Hidden',icon:Search},
+  {id:'library',name:'Movies & series',icon:Boxes},
   {id:'categories',name:'Categories',icon:Layers}, {id:'locals',name:'Locals',icon:Globe2},
   {id:'devices',name:'Users & devices',icon:Monitor}, {id:'settings',name:'Settings',icon:Settings2},
   {id:'alerts',name:'Alerts',icon:Bell},
@@ -140,6 +141,7 @@ function App() {
         {problem&&<div className="banner error" role="alert">{problem}<button title="Dismiss error" className="icon" onClick={()=>setProblem('')}><X size={17}/></button></div>}
         {!data?<Empty icon={Activity} title="Connecting to ChanMesh">Loading your workspace…</Empty>:<>
           {section==='dashboard'&&<Dashboard data={data} go={go} run={run}/>}
+          {section==='library'&&<Library data={data}/>}
           {section==='providers'&&<Providers data={data} run={run}/>}
           {section==='discovery'&&<Discovery data={data} run={run}/>}
           {section==='channels'&&<Channels key="channels" data={data} run={run} fail={setProblem}/>}
@@ -208,6 +210,47 @@ function Traffic({ops}:{ops:Ops}){
       <div className="axis"><span>{minutes} min ago</span><span>Now</span></div>
     </div>
   </Card>
+}
+
+type LibraryRow={Name:string;Year:number;Genre:string;Series:boolean;Providers:string[];Files:number;CachedFiles:number;Episodes:number;AlternateEpisodes:number;NumberingGaps:number}
+type LibraryPage={Items:LibraryRow[];Movies:number;Series:number;Single:number;Multi:number;Total:number;Preview:boolean}
+function Library({data}:{data:State}){
+  const [filters,set]=useState({q:'',provider:'',kind:'',coverage:''})
+  const [page,setPage]=useState(0)
+  const [revision,refresh]=useState(0)
+  const [result,show]=useState<LibraryPage>()
+  const [err,fail]=useState('')
+  const change=(key:keyof typeof filters,value:string)=>{set({...filters,[key]:value});setPage(0)}
+  useEffect(()=>{
+    let active=true
+    fail('');show(undefined)
+    const timer=setTimeout(()=>request<LibraryPage>('library?'+new URLSearchParams({...filters,offset:String(page*50)})).then(x=>{if(active)show(x)}).catch(e=>{if(active)fail(e.message)}),180)
+    return()=>{active=false;clearTimeout(timer)}
+  },[filters,page,revision])
+  const names=new Map(data.providers.map(p=>[p.ID,p.Name]))
+  return <>
+    <Heading title="Movies & series" detail="One library across Xtream providers. Counts reflect listings, not tested streams." action={<button className="ghost" onClick={()=>refresh(x=>x+1)}><RefreshCw size={15}/> Read cache</button>}/>
+    {err&&<div role="alert" className="banner error">{err}</div>}
+    {result&&!result.Preview&&<div className="stats">{Object.entries({'Movies':result.Movies,'Series':result.Series,'Multiple providers':result.Multi,'One provider':result.Single}).map(([label,n])=><div className="panel metric" key={label}>{label}<strong>{fmt.format(n)}</strong></div>)}</div>}
+    <Card title="Title coverage" caption="Newest provider additions first. Search and provider filters update the counts. Episode totals use cached seasons only.">
+      <div className="toolbar">
+        <label className="search"><Search size={16}/><input aria-label="Search library" placeholder="Title or genre" value={filters.q} onChange={e=>change('q',e.target.value)}/></label>
+        <select aria-label="Media type" value={filters.kind} onChange={e=>change('kind',e.target.value)}><option value="">All titles</option><option value="movie">Movies</option><option value="series">Series</option></select>
+        <select aria-label="Provider" value={filters.provider} onChange={e=>change('provider',e.target.value)}><option value="">All providers</option>{data.providers.filter(p=>p.Kind==='xtream'&&p.Enabled).map(p=><option key={p.ID} value={p.ID}>{p.Name}</option>)}</select>
+        <select aria-label="Provider coverage" value={filters.coverage} onChange={e=>change('coverage',e.target.value)}><option value="">All coverage</option><option value="multi">Multiple providers</option><option value="single">One provider</option></select>
+      </div>
+      {!result&&!err&&<div className="line" role="status">Reading local library…</div>}
+      {result?.Preview?<Empty title="VOD imports are off in preview">This snapshot contains live TV only. No provider requests are made. The active server builds its movie and series library in memory.</Empty>:result&&<>
+        {!result.Total&&<Empty title="No cached matches">Check the filters or wait for the next scheduled catalog import. Reading the cache never triggers a provider sync.</Empty>}
+        {result.Items.map((t,i)=><div key={i} className="line provider-line">
+          <div className="grow"><b>{t.Name} {t.Year>0&&'('+t.Year+')'}</b><small>{t.Series?'Series':'Movie'} · {t.Genre} · {t.Providers.map(id=>names.get(id)||'Former provider').join(', ')}</small>
+          {t.Series&&<small>{!t.CachedFiles?'Episode coverage unknown until opened in a player':(t.CachedFiles<t.Files?'Partial cache · ':'')+t.AlternateEpisodes+' of '+t.Episodes+' cached episodes on multiple providers'+(t.NumberingGaps?' · '+t.NumberingGaps+' possible numbering gaps':'')}</small>}</div>
+          <Pill tone={t.Providers.length>1?'green':'neutral'}>{t.Providers.length>1?t.Providers.length+' providers':'Single provider'}</Pill>
+        </div>)}
+        <Pager page={page} setPage={setPage} total={result.Total}/>
+      </>}
+    </Card>
+  </>
 }
 
 function Dashboard({data,go,run}:View & {go:(s:Section)=>void}) {

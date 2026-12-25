@@ -71,15 +71,16 @@ type vodCandidate struct {
 }
 
 type vodLibrary struct {
-	mu          sync.RWMutex
-	providers   map[string]vodProvider
-	entries     map[string]vodEntry
-	aliases     map[string]string
-	reviews     map[string]Review
-	images      *vodImages
-	detailMu    sync.Mutex
-	details     map[vodDetailKey]*vodCachedDetail
-	detailSlots chan struct{}
+	coverageOrder []string
+	mu            sync.RWMutex
+	providers     map[string]vodProvider
+	entries       map[string]vodEntry
+	aliases       map[string]string
+	reviews       map[string]Review
+	images        *vodImages
+	detailMu      sync.Mutex
+	details       map[vodDetailKey]*vodCachedDetail
+	detailSlots   chan struct{}
 }
 
 func newVODLibrary() *vodLibrary {
@@ -447,6 +448,25 @@ func (v *vodLibrary) rebuild(rules map[string]string) {
 			aliases[id] = target
 		}
 	}
+	// Publish immutable ordering alongside the title map, not on every search.
+	order := make([]string, 0, len(entries))
+	for id := range entries {
+		order = append(order, id)
+	}
+	slices.SortFunc(order, func(a, b string) int {
+		x, y := entries[a], entries[b]
+		if x.added > y.added {
+			return -1
+		}
+		if x.added < y.added {
+			return 1
+		}
+		if x.name != y.name {
+			return strings.Compare(x.name, y.name)
+		}
+		return strings.Compare(a, b)
+	})
+	v.coverageOrder = order
 	v.entries = entries
 	v.aliases = aliases
 	v.reviews = reviews
