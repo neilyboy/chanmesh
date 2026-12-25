@@ -1,5 +1,7 @@
 # ChanMesh
 
+Optional local release guard: install Gitleaks and, if you have no other Git hooks configured, run `git config --local core.hooksPath .githooks`. Push from the branch you have checked out. Check new branches against an already reviewed main branch. This hook is not server-side enforcement.
+
 Open **Guide Studio** from Operations to explore the saved provider inventory, including entries outside the everyday lineup. It runs under the same admin login, reads the local catalog without upstream probes and stores edits in a separate encrypted draft. The draft does not publish to devices. Standalone Studio has a separate draft; do not overwrite a production database to move one.
 
 **Before publishing a fork:** use a private data directory outside the checkout. Never attach real playlists, database volumes, encryption keys, screenshots of live accounts, guide exports or support logs. With Gitleaks installed, run `bash check-release.sh origin/main` against your outgoing commits, review the diff and commit metadata manually, then package only the checked commit with `git archive`. The script runs locally, not automatically on GitHub. It cannot recognize every secret or personal detail, or remove earlier history.
