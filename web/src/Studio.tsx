@@ -28,6 +28,7 @@ function Studio(){
  const [path,setPath]=useState('')
  const [scope,setScope]=useState('all')
  const [family,setFamily]=useState('')
+ const [issue,setIssue]=useState('')
  const [coverage,quality]=useState('')
  const [preview,previewMask]=useState<number|null>(null)
  const [view,setView]=useState<View>('guide')
@@ -47,7 +48,7 @@ function Studio(){
  const [refresh,reload]=useState(0)
  const [info,explain]=useState(false)
  const input=useRef<HTMLInputElement>(null)
- const request=new URLSearchParams({view,category,provider,coverage,path,scope,family,preview:preview===null?'':String(preview),group:group?.ID||'',q,offset:String(page*50)}).toString()
+ const request=new URLSearchParams({view,category,provider,coverage,path,scope,family,issue,preview:preview===null?'':String(preview),group:group?.ID||'',q,offset:String(page*50)}).toString()
  useEffect(()=>{
   const controller=new AbortController()
   load(true)
@@ -162,7 +163,8 @@ function Studio(){
      <button title="Download all flat labels in this scope and match filter" disabled={loading||!ordered.length} onClick={downloadLabels}><Download size={14}/>Labels</button></div>
      <div className="crumbs"><button onClick={()=>browse('')}>All categories</button>{parts.map((p,j)=><button key={j} onClick={()=>browse(parts.slice(0,j+1).join(' | '))}><ChevronRight size={15}/>{p}</button>)}{family&&<button onClick={()=>{quality('review');browse('')}}><ArrowLeft size={15}/>Return to review</button>}</div>
      {path&&<p>Flat label: <b>{path}</b></p>}
-     {coverage==='review'&&<p>{family?'Sources are shown together for comparison, not joined.':'Similar identities that stayed separate. Expand a row for evidence.'} Different programs can mean different feeds.</p>}
+     {coverage==='review'&&<><p>{family?'Sources are shown together for comparison, not joined.':'Similar identities that stayed separate. Expand a row for evidence.'} Different programs can mean different feeds.</p>
+      {!family&&<div className="presets">{([['','All cases'],['conflict','Schedule conflicts'],['uncertain','Insufficient evidence']] as const).map(([key,label])=><button key={key} aria-pressed={issue===key} onClick={()=>{setIssue(key);reset()}}>{label}</button>)}</div>}</>}
     </section>}
     <section className="table">
      <div className="tools"><label><Search size={17}/><input ref={input} type="search" placeholder={raw?'Search original groups':'Find a channel or programme'} aria-label="Search" value={q} onChange={e=>{search(e.target.value);reset()}}/><kbd>/</kbd></label>

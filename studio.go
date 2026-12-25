@@ -95,6 +95,7 @@ type studioGroup struct {
 }
 type studioSource struct{ Group, Name, Suggestion, Why, Evidence string }
 type studioChannel struct {
+	conflict            bool
 	Family              string
 	Path                string
 	suggested, reason   string
@@ -113,6 +114,7 @@ type studioDraft struct {
 	Custom   []string
 }
 type studioIndex struct {
+	directory []*studioChannel
 	aliases   map[string]string
 	lock      sync.RWMutex
 	store     *Store
@@ -250,11 +252,22 @@ func makeStudio(s *State, at time.Time, market string) *studioIndex {
 		if len(pools) < 2 {
 			continue
 		}
+		mismatch := ""
+		for _, pool := range pools {
+			if strings.HasPrefix(pool.row.Review, "Schedule mismatch") {
+				mismatch = pool.row.Review
+				break
+			}
+		}
 		for _, pool := range pools {
 			pool.row.Family = studioID("f", identity)
+			pool.row.conflict = mismatch != ""
 			pool.row.Related = len(pools) - 1
 			if pool.row.Review == "" {
 				pool.row.Review = "Same identity · kept separate for review"
+				if mismatch != "" {
+					pool.row.Review = "Schedule conflict in this group"
+				}
 			}
 		}
 	}
@@ -262,6 +275,21 @@ func makeStudio(s *State, at time.Time, market string) *studioIndex {
 		idx.describe(row)
 	}
 	sort.SliceStable(idx.rows, func(i, j int) bool { return strings.ToLower(idx.rows[i].Name) < strings.ToLower(idx.rows[j].Name) })
+	idx.directory = slices.Clone(idx.rows)
+	ranks := map[string]int{}
+	for _, r := range idx.rows {
+		if _, ok := ranks[r.Path]; !ok {
+			root, _, _ := strings.Cut(r.Path, " | ")
+			ranks[r.Path] = slices.Index(directoryOrder, root)
+		}
+	}
+	sort.SliceStable(idx.directory, func(a, b int) bool {
+		x, y := idx.directory[a].Path, idx.directory[b].Path
+		if ranks[x] != ranks[y] {
+			return ranks[x] < ranks[y]
+		}
+		return x < y
+	})
 	sort.SliceStable(idx.ordered, func(i, j int) bool { return idx.ordered[i].search < idx.ordered[j].search })
 	idx.finishFocus()
 	return idx
@@ -314,6 +342,7 @@ func (i *studioIndex) list(w http.ResponseWriter, r *http.Request) {
 	coverage := params.Get("coverage")
 	path := params.Get("path")
 	family := params.Get("family")
+	issue := params.Get("issue")
 	directory := pages == "directory"
 	paths := map[string]int{}
 	checked, merged, unresolved := 0, 0, 0
@@ -336,7 +365,11 @@ func (i *studioIndex) list(w http.ResponseWriter, r *http.Request) {
 	groups := []groupRow{}
 	visible := []listing{}
 	total := 0
-	for _, row := range i.rows {
+	rows := i.rows
+	if directory {
+		rows = i.directory
+	}
+	for _, row := range rows {
 		section, why := i.basePlacement(row)
 		if !slices.Contains(studioOff, section) {
 			before[section]++
@@ -367,6 +400,9 @@ func (i *studioIndex) list(w http.ResponseWriter, r *http.Request) {
 				merged++
 			}
 			if coverage == "review" && row.Related == 0 || coverage == "backups" && len(row.Sources) < 2 || coverage == "single" && len(row.Sources) > 1 {
+				continue
+			}
+			if coverage == "review" && family == "" && (issue == "conflict" && !row.conflict || issue == "uncertain" && row.conflict) {
 				continue
 			}
 			paths[row.Path]++
@@ -541,7 +577,7 @@ func runStudio(db *Store, addr, pass string) {
 			for _, src := range row.Sources {
 				providers[idx.groups[src.Group].Provider] = true
 			}
-			log.Printf("Local station %.72q: %d sources, %d providers", row.Name, len(row.Sources), len(providers))
+			log.Printf("Local station %.72q: %d sources, %d providers; %s", row.Name, len(row.Sources), len(providers), row.Review)
 		}
 	}
 	app := &App{store: db, admin: sha256.Sum256([]byte(pass))}

@@ -221,6 +221,7 @@ func (i *studioIndex) describe(r *studioChannel) {
 }
 
 func (i *studioIndex) auditDirectory() {
+	families, disputed, active := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	merged, conflicts, review, raw := 0, 0, 0, 0
 	paths, services, parents := map[string]bool{}, map[string]int{}, map[string]int{}
 	for _, r := range i.rows {
@@ -230,6 +231,13 @@ func (i *studioIndex) auditDirectory() {
 		}
 		if r.Related > 0 {
 			review++
+			families[r.Family] = true
+			if r.conflict {
+				disputed[r.Family] = true
+			}
+			if cat, _ := i.placement(r); !slices.Contains(studioOff, cat) {
+				active[r.Family] = true
+			}
 		}
 		if strings.HasPrefix(r.Review, "Schedule mismatch") {
 			conflicts++
@@ -245,5 +253,6 @@ func (i *studioIndex) auditDirectory() {
 	if raw != i.raw {
 		log.Fatal("Source count mismatch")
 	}
+	log.Printf("Match audit: distinctCases=%d scheduleConflicts=%d otherCases=%d casesTouchingGuide=%d", len(families), len(disputed), len(families)-len(disputed), len(active))
 	log.Printf("Directory audit: retained=%d groupedRows=%d reviewRows=%d conflictRows=%d paths=%d roots=%v services=%v", raw, merged, review, conflicts, len(paths), parents, services)
 }
