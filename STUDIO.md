@@ -1,5 +1,21 @@
 # Guide Studio
 
+## Station display versus schedules
+
+My guide and Set aside can show one local station even when its provider
+schedules disagree. Explicit matching call signs and the same network,
+market and service are required. Sources that only imply a city, delayed
+editions and uncertain subchannels do not qualify for this extra grouping.
+Directory and original groups retain the underlying schedule rows.
+
+Each provider gets one vote for the current program and one for the next.
+Conflicting variants abstain. A title and both boundaries need a strict
+majority of all represented providers, with at least two agreeing. Without
+a current majority the display invites comparison instead of picking a feed.
+Station-wide category edits apply to the underlying rows. Separate row
+choices or group overrides disable the combined view. Neither the game
+index nor guide inheritance nor player routing uses these display groups.
+
 ## Investigating withheld schedules
 
 Directory → Guide checks → Withheld groups the current scope by primary

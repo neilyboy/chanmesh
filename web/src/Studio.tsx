@@ -18,7 +18,7 @@ type Source={Group:string;Name:string;Suggestion:string;Why:string;Evidence:stri
 const guideLabels:Record<string,string>={filled:'Gaps filled',gap:'Missing now',held:'Withheld',aligned:'Aligned',limited:'Limited evidence'}
 const guideHelp:Record<string,string>={filled:'Preview only. Expand the borrowed listings to check each time, source and reason.',gap:'At least one source lacks a current title. No gap passed the checks.',held:'Schedules differ or a competing channel identity exists. Nothing was borrowed.',aligned:'At least two providers match on three or more distinct titles. This does not verify video.',limited:'Not enough independent schedule evidence to confirm this match.'}
 type ComparedShow={Title:string;Start:string;Stop:string}
-type Station={GuideStatus?:string;Finding?:{Kind:string;Detail:string;Left:string;Right:string;A:ComparedShow;B:ComparedShow}}&BaseStation
+type Station={StationNote?:string;GuideStatus?:string;Finding?:{Kind:string;Detail:string;Left:string;Right:string;A:ComparedShow;B:ComparedShow}}&BaseStation
 type BaseStation={Sports?:string[];Collection:string;Service:string;ID:string;Name:string;Category:string;Now:string;Next:string;Sources:Source[];Why:string;Path:string;Review:string;Family:string;Related:number;Held:number;HoldReason:string}
 type Directory={guideCounts:Record<string,number>;paths:Record<string,number>;order:string[];checked:number;merged:number;unresolved:number}
 type Result={sports:Record<string,number>;indexed:number;full:number;collections:Record<string,number>;collectionOrder:string[];services:Record<string,number>;originals:Record<string,number>;focus:number;preview:number;base:number;impact:number[];filters:string[];before:Record<string,number>;rows:Station[];groups:Group[];providers:{ID:string;Name:string;Count:number;Enabled:boolean;At:string}[];names:Record<string,Group>;found:number;raw:number;stations:number;on:number;groupCount:number;counts:Record<string,number>;shelves:string[];outside:string[];at:string;revision:number;undo:boolean;changes:number}
@@ -324,7 +324,7 @@ function Studio(){
       <div className="line"><input type="checkbox" aria-label={'Select '+c.Name} checked={selected.includes(c.ID)} onChange={()=>toggle(c.ID)}/>
        <button className="cells" aria-expanded={family?open!==c.ID:open===c.ID} onClick={()=>expand(open===c.ID?'':c.ID)}>
         <span className="station"><span className="logo" style={{color:color(c.Name)}}>{c.Name.replace(/[^A-Za-z0-9]/g,'').slice(0,2).toUpperCase()||'TV'}</span><span><b title={c.Name}>{c.Category==='Local TV'?c.Name.split(' · ').slice(0,2).join(' · '):c.Name}</b><small title={c.Path}>{c.HoldReason?'Separate · Check schedule':directory?c.Path:c.Collection?(data.names[c.Sources[0].Group].Name||'Ungrouped')+' · '+providerName(data.names[c.Sources[0].Group].Provider):providerName(data.names[c.Sources[0].Group].Provider)+(c.Sources.length>1?' + '+(c.Sources.length-1):'')}{c.Held>0&&<span className="held"> · {c.Held} held</span>}</small></span></span>
-        <span className="show">{c.Now||<small>No current listing</small>}{directory&&c.Finding?<small>{c.Finding.Kind}</small>:c.Next&&<small>Next: {c.Next}</small>}</span>
+        <span className="show">{c.Now||<small>{c.StationNote?'Schedules disagree':'No current listing'}</small>}{c.StationNote?<small>One station · Compare schedules</small>:directory&&c.Finding?<small>{c.Finding.Kind}</small>:c.Next&&<small>Next: {c.Next}</small>}</span>
         <span><em title={c.Service||c.Collection||c.Category} style={{color:color(c.Collection||c.Category)}}>{pack==='All sports'&&c.Sports?.length?(sport||c.Sports[0]):c.Collection?(c.Service||c.Collection):c.Category}</em></span>
         <span className="copies">{c.Sources.length}</span>{(family?open!==c.ID:open===c.ID)?<ChevronDown/>:<ChevronRight/>}
        </button>
@@ -333,6 +333,7 @@ function Studio(){
        {c.Sports?.length?<div className="sporttags">{c.Sports.join(' · ')}{c.Service?' · '+c.Service:''}</div>:null}
        <div className="reason"><b>{c.Collection?c.Collection+' · Everyday TV: ':''}{c.Category} · {c.Why}</b><button onClick={()=>{select([c.ID]);choose('');window.scrollTo({top:0,behavior:'smooth'})}}><Plus/>Change category</button></div>
        <p>Suggested label: <b>{c.Path}</b></p>
+       {c.StationNote&&<div className="guideFinding"><b>{c.StationNote}</b><p>Grouped for display only. Schedule differences do not authorize backup switching. Category changes apply to all listed sources.</p></div>}
        {c.Related>0&&<div className="reviewnote">{c.Held>0?c.Held+' additional source(s) held for review, not counted as backups.':c.HoldReason||c.Review}{!family&&<button onClick={()=>{go('directory');setProvider('');setScope('all');setFamily(c.Family);quality('review')}}>Compare {c.Related+1} rows</button>}</div>}
        <p>{c.Now||'No programme at snapshot time'}{c.Next&&' · Next: '+c.Next}</p>
        <p>{c.Sources.length} {c.Sources.length===1?'source':'sources'} · {new Set(c.Sources.map(s=>data.names[s.Group].Provider)).size} distinct provider(s) · Preview only, not ranked for playback</p>

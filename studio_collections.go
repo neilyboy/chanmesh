@@ -170,6 +170,7 @@ func (i *studioIndex) included(r *studioChannel, section string) bool {
 }
 
 func (i *studioIndex) auditCollections() {
+	i.auditStations()
 	breakdown := map[string]int{}
 	defer func() { log.Printf("Sports filters: %v", breakdown) }()
 	reasons := map[string]int{}

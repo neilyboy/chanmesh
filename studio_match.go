@@ -8,6 +8,7 @@ import (
 
 // Schedule evidence stays in the temporary builder, never in the serving index.
 type studioSignal struct {
+	variant  bool
 	rawID    string
 	numbered bool
 	guide    []Programme

@@ -101,7 +101,7 @@ func (i *studioIndex) finishFocus() {
 }
 
 func (i *studioIndex) filtered(r *studioChannel, cat, why string, mask int) (string, string) {
-	if mask == 0 || slices.Contains(studioOff, cat) || i.draft.Routes[r.ID] != "" {
+	if mask == 0 || slices.Contains(studioOff, cat) || i.channelRoute(r) != "" {
 		return cat, why
 	}
 	if k := slices.Index(studioShelves, cat); k >= 0 && mask&(256<<k) != 0 {

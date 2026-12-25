@@ -102,6 +102,8 @@ type studioSource struct {
 	sourceID                               string
 }
 type studioChannel struct {
+	StationNote         string `json:",omitempty"`
+	station             *stationBundle
 	Finding             *guideFinding `json:",omitempty"`
 	GuideStatus         string        `json:",omitempty"`
 	Sports              []string      `json:",omitempty"`
@@ -131,21 +133,22 @@ type studioDraft struct {
 	Custom   []string
 }
 type studioIndex struct {
-	guideHealth []guideHealth
-	games       []*studioGame
-	directory   []*studioChannel
-	aliases     map[string]string
-	lock        sync.RWMutex
-	store       *Store
-	providers   []studioProvider
-	groups      map[string]*studioGroup
-	keys        map[string]bool
-	ordered     []*studioGroup
-	rows        []*studioChannel
-	raw         int
-	draft       studioDraft
-	previous    *studioDraft
-	at          time.Time
+	stationBundles map[string]*stationBundle
+	guideHealth    []guideHealth
+	games          []*studioGame
+	directory      []*studioChannel
+	aliases        map[string]string
+	lock           sync.RWMutex
+	store          *Store
+	providers      []studioProvider
+	groups         map[string]*studioGroup
+	keys           map[string]bool
+	ordered        []*studioGroup
+	rows           []*studioChannel
+	raw            int
+	draft          studioDraft
+	previous       *studioDraft
+	at             time.Time
 }
 
 func studioID(prefix, key string) string {
@@ -219,6 +222,7 @@ func makeStudio(s *State, at time.Time, market string) *studioIndex {
 			flags := sourceFlags(src, guide, cat)
 			key, label, isLocal := studioIdentity(src, cat, market, home, flags)
 			signal := studioSignal{guide: guide, tvg: tvg, rawID: strings.ToLower(strings.TrimSpace(src.TVG)), numbered: strings.HasPrefix(key, "radio-number|")}
+			signal.variant = flags&6 != 0
 			if cat == "24/7" {
 				signal.tvg = ""
 			}
@@ -324,6 +328,7 @@ func makeStudio(s *State, at time.Time, market string) *studioIndex {
 		idx.indexCollections(r)
 	}
 	idx.checkAlternates()
+	idx.bundleStations(matched, at)
 	idx.games = board.finish()
 	return idx
 }
@@ -340,7 +345,7 @@ func (i *studioIndex) basePlacement(c *studioChannel) (string, string) {
 	if c.reason == "Restricted group" || c.reason == "Disabled provider" {
 		return "Hidden", c.reason
 	}
-	if v := i.draft.Routes[c.ID]; v != "" {
+	if v := i.channelRoute(c); v != "" {
 		return v, "Your channel choice"
 	}
 	cat, why := "Review", "No strong category match"
@@ -425,12 +430,20 @@ func (i *studioIndex) list(w http.ResponseWriter, r *http.Request) {
 		rows = i.directory
 	}
 	for _, row := range rows {
+		if row.station != nil && (pages == "guide" || pages == "outside") {
+			if combined, ok := i.stationDisplay(row.station); ok {
+				if row != row.station.parts[0] {
+					continue
+				}
+				row = combined
+			}
+		}
 		indexed += len(row.Sources)
 		section, why := i.basePlacement(row)
 		if !slices.Contains(studioOff, section) {
 			before[section]++
 			baseTotal++
-			if i.draft.Routes[row.ID] == "" {
+			if i.channelRoute(row) == "" {
 				for k := range impact {
 					if row.flags&(1<<k) != 0 && (section != "Local TV" || k < 5) {
 						impact[k]++
@@ -697,10 +710,19 @@ func (i *studioIndex) edit(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "Unknown listing", 400)
 				return
 			}
-			if v == "" {
-				delete(next.Routes, id)
-			} else {
-				next.Routes[id] = v
+			targets := []string{id}
+			if bundle := i.stationBundles[id]; bundle != nil {
+				targets = nil
+				for _, part := range bundle.parts {
+					targets = append(targets, part.ID)
+				}
+			}
+			for _, target := range targets {
+				if v == "" {
+					delete(next.Routes, target)
+				} else {
+					next.Routes[target] = v
+				}
 			}
 		}
 	default:
