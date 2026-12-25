@@ -16,12 +16,14 @@ import (
 // Output is deliberately limited to counters. No IDs, viewer names, channel
 // names, credentials, feed addresses, programme titles or sample URLs.
 type rehearsalReport struct {
-	CatalogAgeMinutes, EverydayRows, EverydayWithoutChannel, UnmappedScheduledOrSlot, UnmappedAudio, UnmappedStreaming int
-	Providers, Groups, Listings, StudioRows, StudioFullRows, StudioFullWithoutChannel                                  int
-	Devices, StoredChannels, RebuiltChannels, StoredVersion, TargetVersion                                             int
-	StoredEntries, RebuiltEntries, Added, Removed, Reassigned, LostGuide, LostBackup                                   int
-	EmptyLineups, DuplicateIDs, RestrictedEntries, MalformedPlaylists, ChangedDevices                                  int
-	InventoryExact                                                                                                     bool
+	UniqueBackupReductions, SplitVisible, SplitNotVisible, SourceAbsent, LocalSplits, EventSplits, SubchannelSplits, NetworkSplits, GuideSplits int
+	UnmappedReview, UnmappedExcluded, UnmappedKept                                                                                              int
+	CatalogAgeMinutes, EverydayRows, EverydayWithoutChannel, UnmappedScheduledOrSlot, UnmappedAudio, UnmappedStreaming                          int
+	Providers, Groups, Listings, StudioRows, StudioFullRows, StudioFullWithoutChannel                                                           int
+	Devices, StoredChannels, RebuiltChannels, StoredVersion, TargetVersion                                                                      int
+	StoredEntries, RebuiltEntries, Added, Removed, Reassigned, LostGuide, LostBackup                                                            int
+	EmptyLineups, DuplicateIDs, RestrictedEntries, MalformedPlaylists, ChangedDevices                                                           int
+	InventoryExact                                                                                                                              bool
 }
 
 func rehearsalSnapshot(dir string) (*State, error) {
@@ -83,6 +85,7 @@ func rehearseCatalog(dir string, now time.Time) (rehearsalReport, error) {
 	rebuild(next, now)
 	out.TargetVersion = next.CatalogVersion
 	out.RebuiltChannels = len(next.Channels)
+	diagnoseBackups(s, next, now, &out)
 	for user := range s.Devices {
 		out.compare(deviceLineup(s, user, now), deviceLineup(next, user, now))
 	}
@@ -96,6 +99,19 @@ func rehearseCatalog(dir string, now time.Time) (rehearsalReport, error) {
 	}
 	debug.FreeOSMemory()
 	idx := makeStudio(next, now, homeMarket(next.Settings))
+	actions := map[listingKey]string{}
+	rules := prepareLineupRules(next.LineupRules)
+	for id, p := range next.Providers {
+		if !p.Enabled {
+			continue
+		}
+		_, decisions := liveSourceDecisions(next, p, rules)
+		for key, d := range decisions {
+			if !mapped[listingKey{id, key}] {
+				actions[listingKey{id, key}] = d.action
+			}
+		}
+	}
 	out.InventoryExact = idx.reconciles(next)
 	out.Groups, out.Listings, out.StudioRows = len(idx.groups), idx.raw, len(idx.rows)
 	for _, row := range idx.rows {
@@ -110,6 +126,20 @@ func rehearseCatalog(dir string, now time.Time) (rehearsalReport, error) {
 		out.StudioFullRows++
 		if !slices.ContainsFunc(row.Sources, func(src studioSource) bool { return mapped[listingKey{idx.groups[src.Group].Provider, src.sourceID}] }) {
 			out.StudioFullWithoutChannel++
+			review, keep := false, false
+			for _, src := range row.Sources {
+				a := actions[listingKey{idx.groups[src.Group].Provider, src.sourceID}]
+				review = review || a == "review"
+				keep = keep || a == "keep"
+			}
+			switch {
+			case keep:
+				out.UnmappedKept++
+			case review:
+				out.UnmappedReview++
+			default:
+				out.UnmappedExcluded++
+			}
 			if on {
 				out.EverydayWithoutChannel++
 			}
@@ -125,6 +155,84 @@ func rehearseCatalog(dir string, now time.Time) (rehearsalReport, error) {
 		}
 	}
 	return out, nil
+}
+
+func diagnoseBackups(before, after *State, now time.Time, r *rehearsalReport) {
+	byID := map[int]*Channel{}
+	bySource := map[listingKey]*Channel{}
+	conflicts := map[int]bool{}
+	for _, c := range after.GuideConflicts {
+		conflicts[c.Left] = true
+		conflicts[c.Right] = true
+	}
+	for i := range after.Channels {
+		c := &after.Channels[i]
+		byID[c.ID] = c
+		for _, src := range c.Sources {
+			bySource[listingKey{src.Provider, src.ID}] = c
+		}
+	}
+	for _, c := range before.Channels {
+		next := byID[c.ID]
+		if len(c.Sources) < 2 || next == nil || len(next.Sources) > 1 {
+			continue
+		}
+		var viewers []string
+		for u := range before.Devices {
+			if deviceLineup(before, u, now).category(c) != nil && deviceLineup(after, u, now).category(*next) != nil {
+				viewers = append(viewers, u)
+			}
+		}
+		if len(viewers) == 0 {
+			continue
+		}
+		r.UniqueBackupReductions++
+		absent, hidden, local, sub := false, false, false, false
+		networks := map[string]bool{}
+		for _, src := range c.Sources {
+			call := station(src.Name)
+			if call != "" {
+				local = true
+			}
+			if n := affiliateNetwork(src, call); n != "" {
+				networks[n] = true
+			}
+			sub = sub || isLocalSubchannel(src)
+			alt := bySource[listingKey{src.Provider, src.ID}]
+			if alt == nil {
+				absent = true
+				continue
+			}
+			for _, u := range viewers {
+				if deviceLineup(after, u, now).category(*alt) == nil {
+					hidden = true
+				}
+			}
+		}
+		switch {
+		case absent:
+			r.SourceAbsent++
+		case hidden:
+			r.SplitNotVisible++
+		default:
+			r.SplitVisible++
+		}
+		if local {
+			r.LocalSplits++
+		}
+		if sub {
+			r.SubchannelSplits++
+		}
+		if len(networks) > 1 {
+			r.NetworkSplits++
+		}
+		if conflicts[c.ID] {
+			r.GuideSplits++
+		}
+		if c.Event != nil || c.IdleSlot != nil {
+			r.EventSplits++
+		}
+	}
 }
 
 func (out *rehearsalReport) compare(before, after lineup) {
