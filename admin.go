@@ -21,6 +21,9 @@ type providerForm struct {
 var errReviewNotFound = errors.New("review group is no longer pending")
 
 type providerView struct {
+	LastGuideAttempt, LastGuideSuccess, GuideEligible, MetadataPause                     time.Time
+	GuideFailures                                                                        int
+	PauseReason                                                                          string
 	AccountStatus                                                                        string
 	AccountTrial                                                                         bool
 	ID, Name, Kind, Origin, Error, GuideError                                            string
@@ -35,7 +38,7 @@ func publicProvider(p *Provider) providerView {
 	if u, e := webURL(p.URL); e == nil {
 		origin = u.Hostname()
 	}
-	return providerView{p.AccountStatus, p.AccountTrial, p.ID, p.Name, p.Kind, origin, p.Error, p.GuideError, p.Enabled, p.EPG != "", p.MaxConnections, p.Priority, p.RefreshMinutes, p.Active, p.AccountMax, len(p.Streams), len(p.Guide), p.Expiry, p.LastAttempt, p.LastSuccess, p.Next}
+	return providerView{p.LastGuideAttempt, p.LastGuideSuccess, p.guideEligible(), p.MetadataPause, p.GuideFailures, p.PauseReason, p.AccountStatus, p.AccountTrial, p.ID, p.Name, p.Kind, origin, p.Error, p.GuideError, p.Enabled, p.EPG != "", p.MaxConnections, p.Priority, p.RefreshMinutes, p.Active, p.AccountMax, len(p.Streams), len(p.Guide), p.Expiry, p.LastAttempt, p.LastSuccess, p.Next}
 }
 
 type sourceView struct{ ID, Provider, Name, Group, TVG, Match, Placement, Evidence string }
@@ -142,9 +145,8 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 			}
 			provider.Streams = provider.PendingStreams
 			provider.PendingStreams, provider.PendingVersion = nil, ""
-			provider.LastGuideAttempt = time.Time{}
 			provider.LastSuccess, provider.Error, provider.Failures = provider.LastAttempt, "", 0
-			provider.Next = maxTime(time.Now(), provider.LastAttempt.Add(time.Duration(max(30, provider.RefreshMinutes))*time.Minute))
+			provider.Next = maxTime(provider.MetadataPause, maxTime(time.Now(), provider.LastAttempt.Add(time.Duration(max(30, provider.RefreshMinutes))*time.Minute)))
 			s.alert(time.Now(), provider.Name+": smaller catalog approved")
 			return nil
 		})
@@ -694,7 +696,10 @@ func updateProvider(previous *Provider, id string, form providerForm) (*Provider
 		p.Username, p.Password = "", ""
 	}
 	if form.RefreshMinutes == 0 {
-		form.RefreshMinutes = 60
+		form.RefreshMinutes = 180
+		if previous != nil && previous.RefreshMinutes > 0 {
+			form.RefreshMinutes = previous.RefreshMinutes
+		}
 	}
 	if form.RefreshMinutes < 30 || form.RefreshMinutes > 1440 || form.MaxConnections < 0 || form.MaxConnections > 100 || form.Priority > 100 || form.Priority < 0 {
 		return nil, errors.New("refresh 30–1440 min, max connections blank or 1–100, priority 0–100")
@@ -705,6 +710,8 @@ func updateProvider(previous *Provider, id string, form providerForm) (*Provider
 			p.AccountStatus, p.AccountTrial, p.Expiry, p.Active, p.AccountMax = "", false, 0, 0, 0
 		}
 		p.LastGuideAttempt = time.Time{}
+		p.LastGuideSuccess = time.Time{}
+		p.GuideFailures = 0
 		p.Guide, p.GuideLogos, p.Streams = nil, nil, nil
 		p.PendingStreams, p.PendingVersion = nil, ""
 		p.Error, p.GuideError = "", ""
@@ -712,6 +719,7 @@ func updateProvider(previous *Provider, id string, form providerForm) (*Provider
 	} else if previous != nil && p.RefreshMinutes != previous.RefreshMinutes && p.Failures == 0 {
 		p.Next = maxTime(time.Now(), p.LastAttempt.Add(time.Duration(p.RefreshMinutes)*time.Minute))
 	}
+	p.Next = maxTime(p.Next, p.MetadataPause)
 	return &p, nil
 }
 

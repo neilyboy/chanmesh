@@ -2,6 +2,24 @@
 
 This is a source build for Docker Compose, based on [ChanMesh revision 7ae03ad](https://github.com/neilyboy/chanmesh/tree/7ae03addbafbe6cb0efcbae10be0f0c03b219689). The existing Go service, embedded web UI and encrypted SQLite storage are retained. No cloud service or new database is required. Use only accounts and sharing arrangements your providers permit.
 
+## Provider pacing
+
+New providers default to a 180-minute catalog interval plus 0–10 minutes.
+Existing intervals are preserved. A normal XMLTV check becomes eligible after
+eight hours and waits for a successful catalog refresh. A manual catalog
+refresh does not override the guide timer. The Providers screen distinguishes
+catalog success from guide success. A cached validation counts as success.
+An empty parsed guide cannot replace an existing nonempty guide.
+
+Ordinary guide errors increase the minimum retry delay from 2 to 4, 8, 16,
+then 24 hours. HTTP 429 pauses the provider's scheduled metadata for at least
+eight hours. HTTP 401, 403 or rejected Xtream logins pause it for at least
+24 hours. Longer Retry-After instructions take precedence. Background live,
+guide and VOD catalog imports run serially within one instance and share the
+saved pause per provider record. This does not coordinate independent installs,
+duplicate accounts, on-demand detail requests, playback or artwork. Check
+provider terms before enabling an import. Preview mode does not run imports.
+
 ## Try it separately
 
 From the extracted chanmesh directory, choose an unused port and an isolated Compose project. The following Bash commands keep the password out of shell history. Keep the password available through a private environment for later Compose commands.

@@ -6,7 +6,7 @@ import './style.css'
 
 const EmojiPicker = lazy(()=>import('./EmojiPicker'))
 
-type Provider = {ID:string;Name:string;Kind:string;Origin:string;Enabled:boolean;HasEPG:boolean;Error:string;GuideError:string;Priority:number;RefreshMinutes:number;MaxConnections:number;Streams:number;GuideChannels:number;Active:number;AccountMax:number;AccountStatus:string;AccountTrial:boolean;Expiry:number;LastSuccess:string;Next:string}
+type Provider = {LastGuideAttempt:string;LastGuideSuccess:string;GuideEligible:string;MetadataPause:string;GuideFailures:number;PauseReason:string;ID:string;Name:string;Kind:string;Origin:string;Enabled:boolean;HasEPG:boolean;Error:string;GuideError:string;Priority:number;RefreshMinutes:number;MaxConnections:number;Streams:number;GuideChannels:number;Active:number;AccountMax:number;AccountStatus:string;AccountTrial:boolean;Expiry:number;LastSuccess:string;Next:string}
 type Category = {Key:string;Name:string;Override:string;Number:number;Order:number;Hidden:boolean;Dynamic:boolean;FirstSeen:string;LastSeen:string}
 type Source = {Evidence:string;ID:string;Provider:string;Name:string;Group:string;TVG:string;Match:string;Placement:string}
 type HiddenSource = {ID:string;Provider:string;Name:string;Group:string;Reason:string;Detail:string;Canonical:string;Channel:number}
@@ -342,7 +342,7 @@ function Providers({data,run}:View) {
           <Field label="Custom XMLTV URL" hint={edit?.HasEPG?'Custom guide configured. Leave blank to keep it.':'Optional for Xtream; configure an XMLTV URL for M3U guide data.'}><input type="url" name="EPG" placeholder="https://…"/></Field>
           <Field label="Xtream username"><input name="Username" autoComplete="off"/></Field>
           <Field label="Xtream password"><input type="password" name="Password" autoComplete="new-password"/></Field>
-          <Field label="Refresh interval (minutes)"><input type="number" name="RefreshMinutes" min="30" max="1440" defaultValue={edit?.RefreshMinutes||60}/></Field>
+          <Field label="Catalog interval (minutes)" hint="Guide checks run on an eligible catalog refresh, normally at least 8 hours apart."><input type="number" name="RefreshMinutes" min="30" max="1440" defaultValue={edit?.RefreshMinutes||180}/></Field>
           <Field label="Priority" hint="Higher values rank this provider first."><input type="number" name="Priority" min="0" max="100" defaultValue={edit?.Priority||0}/></Field>
           <Field label="Max connections override" hint="Blank uses the provider’s limit, or one if unknown."><input type="number" name="MaxConnections" min="1" max="100" defaultValue={edit?.MaxConnections||''}/></Field>
         </div>
@@ -356,12 +356,14 @@ function Providers({data,run}:View) {
       {data.providers.length?data.providers.map(p=><div key={p.ID} className="line provider-line">
         <span className="tile-icon"><Server size={17}/></span>
         <div className="grow"><b>{p.Name}</b><small>{p.Kind.toUpperCase()} · {p.Origin} · {fmt.format(p.Streams)} sources · {fmt.format(p.GuideChannels)} guide IDs</small>
-          <small>Last successful: {stamp(p.LastSuccess)} · Next: {p.Enabled?stamp(p.Next):'Paused'}</small>
+          <small>Catalog · {p.RefreshMinutes} min · Last success: {stamp(p.LastSuccess)} · Next: {p.Enabled?stamp(p.Next):'Paused'}</small>
+          {(p.Kind==='xtream'||p.HasEPG)&&<small>EPG · Last attempt: {stamp(p.LastGuideAttempt)} · Last success: {p.LastGuideSuccess.startsWith('0001')?'Not recorded':stamp(p.LastGuideSuccess)} · Eligible: {p.Enabled?(Date.parse(p.GuideEligible)>Date.now()?stamp(p.GuideEligible):'Next catalog refresh'):'Paused'}{p.GuideFailures>0?' · Consecutive failures: '+p.GuideFailures:''}</small>}
+          {Date.parse(p.MetadataPause)>Date.now()&&<small className="warn">Background requests paused until {stamp(p.MetadataPause)} · {p.PauseReason}</small>}
           {p.Kind==='xtream'&&<small>{p.AccountStatus||'Status unknown'}{p.AccountTrial?' (trial)':''} · {p.Active}/{p.AccountMax||'—'} active · Expires {p.Expiry?new Date(p.Expiry*1000).toLocaleDateString():'—'}</small>}
           {(p.Error||p.GuideError)&&<small className="warn">{[p.Error,p.GuideError].filter(Boolean).join(' · ')}</small>}
         </div>
         <Health p={p}/>
-        <button disabled={!p.Enabled||busy===p.ID} className="ghost" onClick={async()=>{setBusy(p.ID);await run('refresh/'+p.ID,'POST',{},'Refresh finished');setBusy('')}}><RefreshCw size={15}/> Refresh</button>
+        <button disabled={!p.Enabled||busy===p.ID||Date.parse(p.MetadataPause)>Date.now()} className="ghost" onClick={async()=>{setBusy(p.ID);await run('refresh/'+p.ID,'POST',{},'Refresh finished');setBusy('')}}><RefreshCw size={15}/> Refresh</button>
         <button className="ghost" onClick={()=>setEdit(p)}>Edit</button>
         <ProviderActions p={p} load={error?undefined:ops?.Loads[p.ID]} run={run}/>
       </div>):<Empty icon={Server} title="No providers connected">Connect an Xtream or M3U source to get started.</Empty>}

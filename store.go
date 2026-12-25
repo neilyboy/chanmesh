@@ -44,6 +44,10 @@ type Provider struct {
 	AccountStatus    string
 	AccountTrial     bool
 	LastGuideAttempt time.Time
+	LastGuideSuccess time.Time
+	GuideFailures    int
+	MetadataPause    time.Time
+	PauseReason      string
 	GuideError       string
 	Streams          []Source
 	Guide            map[string][]Programme
@@ -202,13 +206,14 @@ func newState() *State {
 }
 
 type Store struct {
-	writer  sync.Mutex
-	commit  sync.Mutex
-	mu      sync.RWMutex
-	db      *sql.DB
-	box     cipher.AEAD
-	state   *State
-	changed chan struct{}
+	metadata sync.Mutex
+	writer   sync.Mutex
+	commit   sync.Mutex
+	mu       sync.RWMutex
+	db       *sql.DB
+	box      cipher.AEAD
+	state    *State
+	changed  chan struct{}
 }
 
 type adminState struct {
