@@ -38,6 +38,14 @@ Open http://127.0.0.1:18080 on the host or through an SSH tunnel. Log in as admi
 
 ## Upgrade and roll back
 
+Before stopping anything, run the candidate image with the current data volume mounted read-only and networking disabled. Substitute the actual volume and candidate image names:
+
+```bash
+docker run --rm --network none --read-only --mount type=volume,src=EXISTING_VOLUME,dst=/data,readonly CANDIDATE_IMAGE -rehearse
+```
+
+This opens the encrypted SQLite catalog and device settings in one read transaction, then performs an in-memory rebuild. It does not start a provider scheduler or tune a stream. Only counts are printed. Entry changes are summed across device profiles. Investigate removals, changed identities, missing guide coverage, lost backups, duplicate IDs, restricted entries and malformed or empty playlists before proceeding. Studio figures count underlying rows before station presentation and refer to default sorting, not a private draft. A row without a channel is a discovery item, not proof that an upstream feed is playable. A successful command alone does not authorize a cutover.
+
 1. Record your original Compose project name, volume mounts, image, environment and exact code revision. Keep the old source and image. Check for custom paths before assuming the default volume name.
 2. From the original project, with its normal environment loaded, stop playback and take a cold backup of the entire data directory including the key. Example for the standard service and volume, from a private directory:
 

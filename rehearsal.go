@@ -1,0 +1,184 @@
+package main
+
+import (
+	"bytes"
+	"database/sql"
+	"errors"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime/debug"
+	"slices"
+	"strings"
+	"time"
+)
+
+// Output is deliberately limited to counters. No IDs, viewer names, channel
+// names, credentials, feed addresses, programme titles or sample URLs.
+type rehearsalReport struct {
+	CatalogAgeMinutes, EverydayRows, EverydayWithoutChannel, UnmappedScheduledOrSlot, UnmappedAudio, UnmappedStreaming int
+	Providers, Groups, Listings, StudioRows, StudioFullRows, StudioFullWithoutChannel                                  int
+	Devices, StoredChannels, RebuiltChannels, StoredVersion, TargetVersion                                             int
+	StoredEntries, RebuiltEntries, Added, Removed, Reassigned, LostGuide, LostBackup                                   int
+	EmptyLineups, DuplicateIDs, RestrictedEntries, MalformedPlaylists, ChangedDevices                                  int
+	InventoryExact                                                                                                     bool
+}
+
+func rehearsalSnapshot(dir string) (*State, error) {
+	u := url.URL{Scheme: "file", Path: filepath.Join(dir, "chanmesh.db"), RawQuery: "mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(1500)"}
+	db, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	key, err := os.ReadFile(filepath.Join(dir, "key"))
+	if err != nil {
+		return nil, err
+	}
+	box, err := storeBox(key)
+	if err != nil {
+		return nil, err
+	}
+	reader := Store{box: box}
+	// One WAL snapshot for catalog and devices. Release before CPU-heavy processing.
+	tx, err := db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	s := newState()
+	if err = reader.readPayload(tx.QueryRow("SELECT payload FROM state WHERE id=1"), s); err != nil {
+		return nil, err
+	}
+	d := newDeviceState()
+	if err = reader.readPayload(tx.QueryRow("SELECT payload FROM device_state WHERE id=1"), &d); err == nil {
+		s.deviceState = d
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	return s, nil
+}
+
+func rehearseCatalog(dir string, now time.Time) (rehearsalReport, error) {
+	var out rehearsalReport
+	s, err := rehearsalSnapshot(dir)
+	if err != nil {
+		return out, err
+	}
+	debug.FreeOSMemory()
+	out.Providers = len(s.Providers)
+	var latest time.Time
+	for _, p := range s.Providers {
+		if p.LastSuccess.After(latest) {
+			latest = p.LastSuccess
+		}
+	}
+	if !latest.IsZero() {
+		out.CatalogAgeMinutes = int(now.Sub(latest).Minutes())
+	}
+	out.Devices = len(s.Devices)
+	out.StoredVersion = s.CatalogVersion
+	out.StoredChannels = len(s.Channels)
+	next := s.copyForUpdate()
+	rebuild(next, now)
+	out.TargetVersion = next.CatalogVersion
+	out.RebuiltChannels = len(next.Channels)
+	for user := range s.Devices {
+		out.compare(deviceLineup(s, user, now), deviceLineup(next, user, now))
+	}
+	mapped := map[listingKey]bool{}
+	for _, ch := range next.Channels {
+		for _, src := range ch.Sources {
+			mapped[listingKey{src.Provider, src.ID}] = true
+			base, _, _ := strings.Cut(src.ID, ":event:")
+			mapped[listingKey{src.Provider, strings.TrimSuffix(base, ":idle")}] = true
+		}
+	}
+	debug.FreeOSMemory()
+	idx := makeStudio(next, now, homeMarket(next.Settings))
+	out.InventoryExact = idx.reconciles(next)
+	out.Groups, out.Listings, out.StudioRows = len(idx.groups), idx.raw, len(idx.rows)
+	for _, row := range idx.rows {
+		cat, _ := idx.placement(row)
+		on := studioOn(cat)
+		if on {
+			out.EverydayRows++
+		}
+		if !on && !(idx.included(row, cat) && slices.ContainsFunc(row.packs, func(pack string) bool { return pack != privateTV })) {
+			continue
+		}
+		out.StudioFullRows++
+		if !slices.ContainsFunc(row.Sources, func(src studioSource) bool { return mapped[listingKey{idx.groups[src.Group].Provider, src.sourceID}] }) {
+			out.StudioFullWithoutChannel++
+			if on {
+				out.EverydayWithoutChannel++
+			}
+			if row.schedule != "" || slotPatternStudio(row.Name) {
+				out.UnmappedScheduledOrSlot++
+			}
+			if slices.Contains(row.packs, audioStations) {
+				out.UnmappedAudio++
+			}
+			if slices.Contains(row.packs, streaming) {
+				out.UnmappedStreaming++
+			}
+		}
+	}
+	return out, nil
+}
+
+func (out *rehearsalReport) compare(before, after lineup) {
+	old := map[int]Channel{}
+	for _, c := range before.channels() {
+		old[c.ID] = c
+	}
+	out.StoredEntries += len(old)
+	current := after.channels()
+	out.RebuiltEntries += len(current)
+	if len(current) == 0 {
+		out.EmptyLineups++
+	}
+	seen := map[int]bool{}
+	changed := false
+	for _, c := range current {
+		if seen[c.ID] {
+			out.DuplicateIDs++
+		}
+		seen[c.ID] = true
+		if !after.includeAdult && (slices.Contains(c.Categories, "adult") || slices.ContainsFunc(c.Sources, adultSource)) {
+			out.RestrictedEntries++
+		}
+		prev, ok := old[c.ID]
+		if !ok {
+			out.Added++
+			changed = true
+			continue
+		}
+		delete(old, c.ID)
+		if !slices.ContainsFunc(c.Sources, func(s Source) bool {
+			return slices.ContainsFunc(prev.Sources, func(p Source) bool { return s.Provider == p.Provider && s.ID == p.ID })
+		}) || (prev.Event != nil || c.Event != nil) && !prev.sameEvent(c) {
+			out.Reassigned++
+			changed = true
+		}
+		if len(prev.Guide) > 0 && len(c.Guide) == 0 {
+			out.LostGuide++
+			changed = true
+		}
+		if len(prev.Sources) > 1 && len(c.Sources) < 2 {
+			out.LostBackup++
+			changed = true
+		}
+		if prev.Name != c.Name || before.category(prev).Key != after.category(c).Key {
+			changed = true
+		}
+	}
+	out.Removed += len(old)
+	if len(old) > 0 || changed {
+		out.ChangedDevices++
+	}
+	m := playlistPayload(after, "https://example.invalid", "demo", "fixture", ".ts")
+	if bytes.Count(m, []byte("\n#EXTINF:")) != len(current) || bytes.Count(m, []byte("\nhttps://example.invalid/live/demo/fixture/")) != len(current) {
+		out.MalformedPlaylists++
+	}
+}

@@ -42,9 +42,22 @@ type App struct {
 }
 
 func main() {
+	rehearse := flag.Bool("rehearse", false, "compare saved and rebuilt lineups locally, without writes or network services")
 	addr := flag.String("listen", "127.0.0.1:8080", "HTTP listen address")
 	dir := flag.String("data", "data", "private database directory")
 	flag.Parse()
+	if *rehearse {
+		log.SetOutput(io.Discard)
+		result, err := rehearseCatalog(*dir, time.Now())
+		if err != nil {
+			os.Stderr.WriteString("Offline rehearsal failed; no data was changed.\n")
+			os.Exit(1)
+		}
+		if json.NewEncoder(os.Stdout).Encode(result) != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	if os.Getenv("CHANMESH_MIRROR") == "1" {
 		runCatalogMirror("/source", "/exchange")
 		return
