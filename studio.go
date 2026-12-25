@@ -125,20 +125,21 @@ type studioDraft struct {
 	Custom   []string
 }
 type studioIndex struct {
-	games     []*studioGame
-	directory []*studioChannel
-	aliases   map[string]string
-	lock      sync.RWMutex
-	store     *Store
-	providers []studioProvider
-	groups    map[string]*studioGroup
-	keys      map[string]bool
-	ordered   []*studioGroup
-	rows      []*studioChannel
-	raw       int
-	draft     studioDraft
-	previous  *studioDraft
-	at        time.Time
+	guideHealth []guideHealth
+	games       []*studioGame
+	directory   []*studioChannel
+	aliases     map[string]string
+	lock        sync.RWMutex
+	store       *Store
+	providers   []studioProvider
+	groups      map[string]*studioGroup
+	keys        map[string]bool
+	ordered     []*studioGroup
+	rows        []*studioChannel
+	raw         int
+	draft       studioDraft
+	previous    *studioDraft
+	at          time.Time
 }
 
 func studioID(prefix, key string) string {
@@ -174,6 +175,9 @@ func makeStudio(s *State, at time.Time, market string) *studioIndex {
 	board := gameBuilder{}
 	for _, pr := range idx.providers {
 		p := s.Providers[pr.ID]
+		if p.Enabled {
+			idx.guideHealth = append(idx.guideHealth, inspectGuide(p, at))
+		}
 		cache := map[string]*studioGroup{}
 		for _, src := range p.Streams {
 			idx.raw++

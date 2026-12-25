@@ -67,7 +67,7 @@ func TestStudioGameBoard(t *testing.T) {
 		t.Fatalf("unexpected board %+v", idx.board("", "", ""))
 	}
 	w := httptest.NewRecorder()
-	idx.gameList(w, httptest.NewRequest("GET", "/studio/games?mode=matched&q=packers", nil))
+	idx.gameList(w, httptest.NewRequest("GET", "/studio/games?clock=snapshot&mode=matched&q=packers", nil))
 	for _, bad := range []string{"private-path", "Disabled", "Adult 18+", "Boston Celtics"} {
 		if strings.Contains(w.Body.String(), bad) {
 			t.Fatal(bad)
@@ -85,5 +85,54 @@ func TestStudioGameBoard(t *testing.T) {
 	}
 	if idx.board("matched", "NFL", "").Found != 0 {
 		t.Error("duplicate feeds at one provider counted as independent")
+	}
+}
+
+func TestGameClock(t *testing.T) {
+	idx := makeStudio(gameFixture(), fixtureAt, "")
+	for _, tc := range []struct {
+		h            int
+		mode, league string
+		want         int
+	}{
+		{0, "soon", "NFL", 0}, {1, "soon", "NFL", 1}, {2, "now", "NFL", 1}, {5, "now", "NFL", 0}, {6, "soon", "NFL", 1},
+		{0, "upcoming", "NBA", 2}, {6, "upcoming", "NBA", 2}, {55, "now", "NBA", 1}, {58, "all", "NBA", 0},
+	} {
+		got := idx.boardAt(tc.mode, tc.league, "", fixtureAt.Add(time.Duration(tc.h)*time.Hour))
+		if got.Found != tc.want {
+			t.Errorf("at %+v got %d", tc, got.Found)
+		}
+	}
+	for _, g := range idx.games {
+		if g.League == "NFL" && g.Reason == "" && len(g.Feeds) == 4 {
+			for j := range g.Feeds {
+				if g.Feeds[j].Evidence == "Guide" {
+					g.Feeds[j].Stop = fixtureAt.Add(3 * time.Hour)
+				}
+			}
+		}
+	}
+	late := idx.boardAt("all", "NFL", "", fixtureAt.Add(4*time.Hour))
+	estimated := 0
+	for _, g := range late.Games {
+		if g.Phase == "estimated" && g.Providers == 1 {
+			estimated++
+		}
+	}
+	if late.Counts["now"] != 0 || late.Counts["matched"] != 0 || estimated != 1 {
+		t.Fatalf("ended guide counted: %+v", late)
+	}
+	if idx.board("matched", "NFL", "").Found != 1 {
+		t.Fatal("rolling clock mutated snapshot")
+	}
+	if gameScope("epl") != gameScope("premier league") || gameScope("ncaaf") != gameScope("ncaa football") || gameScope("ncaab") != gameScope("ncaa basketball") {
+		t.Fatal("league aliases")
+	}
+}
+func TestGuideHorizon(t *testing.T) {
+	p := &Provider{Guide: map[string][]Programme{"a": {{Stop: fixtureAt.Add(72 * time.Hour)}, {Stop: fixtureAt.Add(time.Hour)}}, "b": {{Stop: fixtureAt.Add(36 * time.Hour)}}, "c": {}}, GuideError: "error"}
+	h := inspectGuide(p, fixtureAt)
+	if h.IDs != 2 || h.Day != 2 || h.TwoDays != 1 || !h.Failed || !h.Through.Equal(fixtureAt.Add(72*time.Hour)) {
+		t.Fatal(h)
 	}
 }

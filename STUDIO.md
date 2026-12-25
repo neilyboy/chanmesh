@@ -2,8 +2,8 @@
 
 ## Game Center
 
-My guide → Game Center compares matchup listings in a fixed 48-hour window
-from the provider snapshot, plus undated labels for review. It is not a live
+My guide → Game Center compares matchup listings in a rolling 48-hour window
+using up to seven days of saved entries, plus undated labels for review. It is not a live
 scoreboard. Use Multiple providers for timed candidates, Compare feeds for
 all multi-feed rows (including review cases), and Needs review for uncertain
 listings. The time shown uses the browser's time zone. Expand a row to read the
@@ -16,6 +16,14 @@ ambiguous regional daylight-saving timestamps and replays require review.
 Undated comparison rows can encompass different occurrences of a matchup.
 No comparison changes the source pool, ranking, failover or playlist. Channels
 without parseable matchups remain accessible through All sports or inventory.
+
+The current clock checks local data every minute while the tab is visible.
+The Next hour filter includes starts up to 60 minutes ahead. In guide window
+requires a current XMLTV entry, not just a name-based estimated duration.
+Expired feeds drop out independently. Replay snapshot uses the original
+catalog timestamp and is the default when it is over 24 hours old. Provider
+guide coverage shows saved settings, not the current production configuration.
+The last guide success may be unknown for snapshots from older builds.
 
 ## All sports
 

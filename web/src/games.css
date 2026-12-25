@@ -8,6 +8,11 @@
 .gdetail{padding:20px;border-top:1px solid var(--border)}
 .gfeed{grid-template-columns:1fr 2fr 1fr;padding:13px 0;border-top:1px solid var(--border)}
 .games .filter select{max-width:235px}
+.gameclock{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;background:color-mix(in srgb,var(--mint) 52%,transparent);padding:14px 16px;border:1px solid var(--border);border-radius:12px;margin-bottom:10px}
+.gameclock button,.guidehealth summary{color:var(--teal);font-weight:600;cursor:pointer}
+.gameclock p,.guidehealth p,.guideprovider small{color:var(--muted);font-size:12px;display:block;margin-top:4px}
+.guidehealth{margin:14px 0;font-size:13px}
+.guideprovider{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));gap:12px;padding:12px 0;border-bottom:1px solid var(--border)}
 @media(max-width:800px){
  .gamehead{grid-template-columns:minmax(0,1fr) 18px;gap:6px;padding:14px}
  .gamehead>span:nth-child(2){grid-area:1/1}

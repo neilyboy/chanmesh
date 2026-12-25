@@ -13,11 +13,13 @@ import (
 // A comparison board, separate from channel identities and playback routes.
 // Only retain display fields; never serialize the raw provider Source.
 type gameFeed struct {
+	Stop                                            time.Time
 	row                                             *studioChannel
 	providerID, groupID                             string
 	Provider, Group, Name, Title, Edition, Evidence string
 }
 type studioGame struct {
+	Phase                     string
 	ID, Title, League, Reason string
 	Start                     time.Time
 	Feeds                     []gameFeed
@@ -98,6 +100,14 @@ func gameTeams(raw, league string) (string, string) {
 func gameScope(text string) string {
 	text = joinedLeague.ReplaceAllString(text, "$1 $2")
 	league := gameLeague.FindString(text)
+	switch league {
+	case "ncaaf":
+		return "NCAA FOOTBALL"
+	case "ncaab":
+		return "NCAA BASKETBALL"
+	case "epl":
+		return "PREMIER LEAGUE"
+	}
 	sport := gameSport.FindString(text)
 	if league == "nfhs" || league == "" && gameCollege.MatchString(text) {
 		if sport == "" {
@@ -156,7 +166,7 @@ func gameStamp(name string, at time.Time) Programme {
 	return Programme{}
 }
 func (b gameBuilder) collect(row *studioChannel, g *studioGroup, s Source, guide []Programme, at time.Time) {
-	end := at.Add(48 * time.Hour)
+	end := at.Add(7 * 24 * time.Hour)
 	hasName := gameSep.MatchString(s.Name)
 	found := false
 	for _, p := range guide {
@@ -209,7 +219,7 @@ func (b gameBuilder) add(row *studioChannel, g *studioGroup, s Source, p Program
 		if other, _ := gameTeams(s.Name, scope); other != "" && other != pair {
 			reason = "Channel and guide disagree"
 		}
-		if gameLeague.MatchString(context) && gameLeague.MatchString(label) && gameLeague.FindString(context) != gameLeague.FindString(label) {
+		if gameLeague.MatchString(context) && gameLeague.MatchString(label) && scope != guideScope {
 			reason = "League conflict"
 		}
 		if t := gameStamp(s.Name, at); !t.Start.IsZero() && t.Start.Unix()/60 != p.Start.Unix()/60 {
@@ -243,7 +253,7 @@ func (b gameBuilder) add(row *studioChannel, g *studioGroup, s Source, p Program
 		editions = append(editions, s.Language)
 	}
 	slices.Sort(editions)
-	game.Feeds = append(game.Feeds, gameFeed{row: row, providerID: g.Provider, groupID: g.ID, Group: g.Name, Name: s.Name, Title: p.Title, Edition: strings.Join(slices.Compact(editions), " · "), Evidence: ev})
+	game.Feeds = append(game.Feeds, gameFeed{Stop: p.Stop, row: row, providerID: g.Provider, groupID: g.ID, Group: g.Name, Name: s.Name, Title: p.Title, Edition: strings.Join(slices.Compact(editions), " · "), Evidence: ev})
 	return true
 }
 func (b gameBuilder) finish() []*studioGame {
@@ -270,6 +280,9 @@ func (b gameBuilder) finish() []*studioGame {
 }
 
 type gameResult struct {
+	Clock           time.Time
+	Health          []guideHealth
+	Archived, Stale bool
 	Games           []studioGame
 	Counts, Leagues map[string]int
 	Found           int
@@ -277,22 +290,33 @@ type gameResult struct {
 }
 
 func (i *studioIndex) board(mode, league, q string) gameResult {
-	result := gameResult{Games: []studioGame{}, At: i.at, Counts: map[string]int{}, Leagues: map[string]int{}}
+	return i.boardAt(mode, league, q, i.at)
+}
+func (i *studioIndex) boardAt(mode, league, q string, clock time.Time) gameResult {
+	result := gameResult{Health: i.guideHealth, Clock: clock, Games: []studioGame{}, At: i.at, Counts: map[string]int{}, Leagues: map[string]int{}}
 	names := map[string]string{}
 	for _, p := range i.providers {
 		names[p.ID] = p.Name
 	}
 	for _, base := range i.games {
+		if base.Start.After(clock.Add(48 * time.Hour)) {
+			continue
+		}
 		game := *base
 		game.Feeds = nil
 		providers := map[string]bool{}
 		match := q == "" || strings.Contains(strings.ToLower(game.Title+" "+game.League), q)
+		hasGuide := false
 		for _, feed := range base.Feeds {
+			if !game.Start.IsZero() && !feed.Stop.After(clock) {
+				continue
+			}
 			cat, _ := i.placement(feed.row)
 			if cat == "Hidden" || feed.row.HoldReason != "" || i.draft.Routes[feed.groupID] == "Hidden" {
 				continue
 			}
 			feed.Provider = names[feed.providerID]
+			hasGuide = hasGuide || feed.Evidence == "Guide"
 			game.Feeds = append(game.Feeds, feed)
 			providers[feed.providerID] = true
 			if !match {
@@ -307,7 +331,19 @@ func (i *studioIndex) board(mode, league, q string) gameResult {
 		if league != "" && game.League != league {
 			continue
 		}
-		flags := map[string]bool{"all": true, "matched": game.Providers > 1 && game.Reason == "", "review": game.Reason != "", "single": game.Providers == 1 && game.Reason == "", "upcoming": game.Reason == "" && game.Start.After(i.at), "compare": len(game.Feeds) > 1}
+		switch {
+		case game.Reason != "":
+			game.Phase = "review"
+		case game.Start.After(clock.Add(time.Hour)):
+			game.Phase = "later"
+		case game.Start.After(clock):
+			game.Phase = "soon"
+		case hasGuide:
+			game.Phase = "now"
+		default:
+			game.Phase = "estimated"
+		}
+		flags := map[string]bool{"all": true, "matched": game.Providers > 1 && game.Reason == "", "review": game.Reason != "", "single": game.Providers == 1 && game.Reason == "", "upcoming": game.Reason == "" && game.Start.After(clock), "compare": len(game.Feeds) > 1, "now": game.Phase == "now", "soon": game.Phase == "soon"}
 		for k, v := range flags {
 			if v {
 				result.Counts[k]++
@@ -324,12 +360,26 @@ func (i *studioIndex) gameList(w http.ResponseWriter, r *http.Request) {
 	i.lock.RLock()
 	defer i.lock.RUnlock()
 	params := r.URL.Query()
-	result := i.board(params.Get("mode"), params.Get("league"), strings.ToLower(strings.TrimSpace(params.Get("q"))))
+	now := time.Now()
+	stale := now.Sub(i.at) > 24*time.Hour || i.at.After(now.Add(5*time.Minute))
+	archive := params.Get("clock") == "snapshot" || params.Get("clock") != "current" && stale
+	clock := now
+	if archive {
+		clock = i.at
+	}
+	result := i.boardAt(params.Get("mode"), params.Get("league"), strings.ToLower(strings.TrimSpace(params.Get("q"))), clock)
+	result.Archived, result.Stale = archive, stale
 	a, b := page(r, result.Found)
 	result.Games = result.Games[a:b]
 	textJSON(w, 200, result)
 }
 func (i *studioIndex) auditGames() {
+	now := time.Now()
+	current := i.boardAt("", "", "", now)
+	log.Printf("Schedule clock: snapshot=%s localCounts=%v", i.at.UTC().Format(time.RFC3339), current.Counts)
+	for k, h := range i.guideHealth {
+		log.Printf("Guide health: record=%d intervalMin=%d lastAttempt=%s error=%t IDs=%d beyond24=%d beyond48=%d through=%s", k+1, h.Interval, h.Attempt.UTC().Format(time.RFC3339), h.Failed, h.IDs, h.Day, h.TwoDays, h.Through.UTC().Format(time.RFC3339))
+	}
 	result := i.board("", "", "")
 	feeds := 0
 	reasons := map[string]int{}
