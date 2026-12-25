@@ -98,6 +98,7 @@ type studioGroup struct {
 }
 type studioSource struct{ Group, Name, Suggestion, Why, Evidence string }
 type studioChannel struct {
+	Sports              []string `json:",omitempty"`
 	schedule            string
 	radio               string
 	audio               bool
@@ -363,6 +364,8 @@ func (i *studioIndex) list(w http.ResponseWriter, r *http.Request) {
 	pages := params.Get("view")
 	pack := params.Get("pack")
 	service := params.Get("service")
+	sport := params.Get("sport")
+	sports := map[string]int{}
 	collectionView := pages == "guide" && pack != ""
 	sizes, services, originals := map[string]int{}, map[string]int{}, map[string]int{}
 	full := 0
@@ -467,6 +470,23 @@ func (i *studioIndex) list(w http.ResponseWriter, r *http.Request) {
 			}
 			if strings.HasPrefix(coverage, "schedule:") && row.schedule != strings.TrimPrefix(coverage, "schedule:") {
 				continue
+			}
+			if pack == sportsHub {
+				if coverage == "no-empty" && row.schedule == "placeholder" {
+					continue
+				}
+				if coverage == "events" && !slices.Contains(row.packs, specials) {
+					continue
+				}
+				if coverage == "non-events" && slices.Contains(row.packs, specials) {
+					continue
+				}
+				for _, label := range row.Sports {
+					sports[label]++
+				}
+				if sport != "" && !slices.Contains(row.Sports, sport) {
+					continue
+				}
 			}
 			if brand != "" {
 				services[brand]++
@@ -575,7 +595,7 @@ func (i *studioIndex) list(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	textJSON(w, 200, map[string]any{"indexed": indexed, "full": full, "collections": sizes, "collectionOrder": collectionOrder, "services": services, "originals": originals, "paths": paths, "order": directoryOrder, "checked": checked, "merged": merged, "unresolved": unresolved, "focus": i.draft.Focus, "preview": mask, "before": before, "base": baseTotal, "impact": impact, "filters": focusLabels, "manual": i.draft.Manual, "rows": visible, "groups": groups, "names": names, "providers": i.providers, "found": found, "raw": i.raw, "stations": len(i.rows), "on": total, "groupCount": len(i.groups), "counts": counts, "shelves": append(slices.Clone(studioShelves), i.draft.Custom...), "outside": studioOff, "at": i.at, "revision": i.draft.Revision, "undo": i.previous != nil, "changes": len(i.draft.Routes)})
+	textJSON(w, 200, map[string]any{"sports": sports, "indexed": indexed, "full": full, "collections": sizes, "collectionOrder": collectionOrder, "services": services, "originals": originals, "paths": paths, "order": directoryOrder, "checked": checked, "merged": merged, "unresolved": unresolved, "focus": i.draft.Focus, "preview": mask, "before": before, "base": baseTotal, "impact": impact, "filters": focusLabels, "manual": i.draft.Manual, "rows": visible, "groups": groups, "names": names, "providers": i.providers, "found": found, "raw": i.raw, "stations": len(i.rows), "on": total, "groupCount": len(i.groups), "counts": counts, "shelves": append(slices.Clone(studioShelves), i.draft.Custom...), "outside": studioOff, "at": i.at, "revision": i.draft.Revision, "undo": i.previous != nil, "changes": len(i.draft.Routes)})
 }
 
 func (i *studioIndex) edit(w http.ResponseWriter, r *http.Request) {

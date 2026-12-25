@@ -1,5 +1,9 @@
 :root{font:14px/1.45 Inter,ui-sans-serif,system-ui,sans-serif;color:#1d2c37;background:#f6f8f9;--muted:#667580;--border:#dfe6e8;--teal:#096957;--mint:#e2f3ed}
 *{box-sizing:border-box}
+[data-theme=dark] .rail[aria-pressed=true]:hover{background:var(--mint);color:var(--teal)}
+.sportfilters{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+.sportfilters select{min-width:0;flex:1 1 210px}
+.sporttags{font-size:13px;font-weight:600;color:var(--teal);margin:6px 0}
 .packlinks{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:20px}
 .packlinks button{border:1px solid var(--border);border-radius:9px;padding:10px;font-size:13px}
 .packlinks button:hover{background:var(--mint)}

@@ -17,7 +17,7 @@ const (
 	outsideFull   = "Outside full guide"
 )
 
-var collectionOrder = []string{streaming, extraSports, audioStations, specials, loops, privateTV}
+var collectionOrder = []string{sportsHub, streaming, extraSports, audioStations, specials, loops, privateTV}
 var sportsPack = regexp.MustCompile(`\b(espn plus|espn extra|espn player|dazn|fubo|nfl|redzone|sunday ticket|nba|wnba|league pass|mlb|extra innings|nhl|center ice|mls|season pass|ncaa[a-z]*|college sports|big ten plus|btn plus|sec plus|ufc|wwe|boxing|mma|pga|golf|racing|nascar|formula 1|f1|cricket|soccer|epl|uefa|fifa|premier league|rugby|tennis|flo sports|flosports|nfhs|hockey|basketball|football|baseball|sports extras?|sports events?|bein sports|ahl|whl|ohl)\b`)
 var musicPack = regexp.MustCompile(`\b(sirius ?xm|sirius|sxm|musicchoice|music choice|stingray|audio|radio|music only|music stations|music channels|iheartradio|tunein|dmx|xtra music|sonic tap|sonictap|xm radio)\b`)
 var adultPack = regexp.MustCompile(`(?i)(?:\b18\s*\+|\b(?:adults?|xxx|xxxl|x[ -]rated|adultos|after dark|pay per night)\b)`)
@@ -115,7 +115,11 @@ func (i *studioIndex) indexCollections(r *studioChannel) {
 	if loop {
 		r.packs = append(r.packs, loops)
 	}
-	if event || sport || service {
+	r.Sports = i.sportLabels(r, sport, event)
+	if len(r.Sports) > 0 {
+		r.packs = append(r.packs, sportsHub)
+	}
+	if event || sport || service || len(r.Sports) > 0 {
 		r.schedule = listingSchedule(r)
 	}
 }
@@ -168,6 +172,7 @@ func (i *studioIndex) included(r *studioChannel, section string) bool {
 func (i *studioIndex) auditCollections() {
 	reasons := map[string]int{}
 	events := map[string]int{}
+	sports, availability := map[string]int{}, map[string]int{}
 	sourceCounts := map[string]int{}
 	groups := map[string]int{}
 	checked, numbered, merged := 0, 0, 0
@@ -185,6 +190,12 @@ func (i *studioIndex) auditCollections() {
 		if i.included(r, section) {
 			for _, pack := range r.packs {
 				sizes[pack]++
+				if pack == sportsHub {
+					for _, label := range r.Sports {
+						sports[label]++
+					}
+					availability[r.schedule]++
+				}
 				if pack == specials {
 					events[r.schedule]++
 				}
@@ -247,6 +258,7 @@ func (i *studioIndex) auditCollections() {
 	log.Printf("Collections audit: everyday=%d full=%d additional=%d singleProviderAdditional=%d visible=%v beyondEveryday=%v", core, full, extras, unique, sizes, added)
 	log.Printf("Collection services: music=%v streaming=%v", radio, services)
 	log.Printf("Event inventory: %v", events)
+	log.Printf("Sports inventory: tags=%v coverage=%v", sports, availability)
 }
 
 func gapReason(r *studioChannel, section string) string {

@@ -4,7 +4,7 @@ import {Tv,Layers,Inbox,Search,Undo2,RotateCcw,ChevronRight,ChevronLeft,ChevronD
 import './studio.css'
 import {Sun,Moon,SlidersHorizontal,FolderTree,Download} from 'lucide-react'
 import {Radio,LockKeyhole,MonitorPlay} from 'lucide-react'
-const packIcons:Record<string,typeof Tv>={'Streaming':MonitorPlay,'Sports extras':Trophy,'Music & radio':Radio,'Events & PPV':CalendarDays,'24/7 channels':Clock,'Adult 18+':LockKeyhole}
+const packIcons:Record<string,typeof Tv>={'All sports':Trophy,'Streaming':MonitorPlay,'Sports extras':Trophy,'Music & radio':Radio,'Events & PPV':CalendarDays,'24/7 channels':Clock,'Adult 18+':LockKeyhole}
 
 function setTheme(dark:boolean){
  document.documentElement.dataset.theme=dark?'dark':'light'
@@ -14,9 +14,9 @@ try{setTheme(localStorage.getItem('studio.theme')!=='light')}catch{setTheme(true
 
 type Group={ID:string;Provider:string;Name:string;Count:number;Examples:string[];Route:string}
 type Source={Group:string;Name:string;Suggestion:string;Why:string;Evidence:string}
-type Station={Collection:string;Service:string;ID:string;Name:string;Category:string;Now:string;Next:string;Sources:Source[];Why:string;Path:string;Review:string;Family:string;Related:number;Held:number;HoldReason:string}
+type Station={Sports?:string[];Collection:string;Service:string;ID:string;Name:string;Category:string;Now:string;Next:string;Sources:Source[];Why:string;Path:string;Review:string;Family:string;Related:number;Held:number;HoldReason:string}
 type Directory={paths:Record<string,number>;order:string[];checked:number;merged:number;unresolved:number}
-type Result={indexed:number;full:number;collections:Record<string,number>;collectionOrder:string[];services:Record<string,number>;originals:Record<string,number>;focus:number;preview:number;base:number;impact:number[];filters:string[];before:Record<string,number>;rows:Station[];groups:Group[];providers:{ID:string;Name:string;Count:number;Enabled:boolean;At:string}[];names:Record<string,Group>;found:number;raw:number;stations:number;on:number;groupCount:number;counts:Record<string,number>;shelves:string[];outside:string[];at:string;revision:number;undo:boolean;changes:number}
+type Result={sports:Record<string,number>;indexed:number;full:number;collections:Record<string,number>;collectionOrder:string[];services:Record<string,number>;originals:Record<string,number>;focus:number;preview:number;base:number;impact:number[];filters:string[];before:Record<string,number>;rows:Station[];groups:Group[];providers:{ID:string;Name:string;Count:number;Enabled:boolean;At:string}[];names:Record<string,Group>;found:number;raw:number;stations:number;on:number;groupCount:number;counts:Record<string,number>;shelves:string[];outside:string[];at:string;revision:number;undo:boolean;changes:number}
 const icons:Record<string,typeof Tv>={'Local TV':RadioTower,News:Newspaper,Sports:Trophy,Entertainment:Clapperboard,Movies:Film,Kids:Baby,Discovery:Globe2,Lifestyle:House,Music,Review:Inbox,Hidden:EyeOff,International:Globe2,Events:CalendarDays,'24/7':Clock,'Other markets':MapPin}
 const views=[['guide','My guide',Tv],['directory','Directory',FolderTree],['outside','Set aside',Inbox],['groups','Provider groups',Layers]] as const
 type View=typeof views[number][0]|'group'
@@ -35,6 +35,7 @@ function Studio(){
  const [preview,previewMask]=useState<number|null>(null)
  const [view,setView]=useState<View>('guide')
  const [pack,setPack]=useState('full')
+ const [sport,setSport]=useState('')
  const [service,setService]=useState('')
  const [origin,setOrigin]=useState('')
  const [category,setCategory]=useState('')
@@ -53,7 +54,7 @@ function Studio(){
  const [refresh,reload]=useState(0)
  const [info,explain]=useState(false)
  const input=useRef<HTMLInputElement>(null)
- const request=new URLSearchParams({view,category,pack,service,provider,coverage,path,scope,family,issue,preview:preview===null?'':String(preview),group:group?.ID||origin,q,offset:String(page*50)}).toString()
+ const request=new URLSearchParams({view,category,pack,sport,service,provider,coverage,path,scope,family,issue,preview:preview===null?'':String(preview),group:group?.ID||origin,q,offset:String(page*50)}).toString()
  useEffect(()=>{
   const controller=new AbortController()
   load(true)
@@ -85,7 +86,7 @@ function Studio(){
   go('guide');setProvider('');setPack(label)
  }
  function reset(){clear();setPage(0)}
- function go(next:View,c='',g?:Group){if(pack==='Adult 18+')setData(undefined);setPack('');setService('');setOrigin('');setPath('');setFamily('');previewMask(null);setView(next);setGroup(g);setCategory(c);search('');quality('');reset();window.scrollTo(0,0)}
+ function go(next:View,c='',g?:Group){if(pack==='Adult 18+')setData(undefined);setPack('');setSport('');setService('');setOrigin('');setPath('');setFamily('');previewMask(null);setView(next);setGroup(g);setCategory(c);search('');quality('');reset();window.scrollTo(0,0)}
  function browse(p:string){setPath(p);setFamily('');reset();search('');setProvider('');window.scrollTo(0,0)}
  function toggle(id:string){select(old=>old.includes(id)?old.filter(x=>x!==id):[...old,id])}
  async function edit(action:string,ids=selected,to=target){
@@ -158,7 +159,7 @@ function Studio(){
    <article>
     {group&&<button className="back" onClick={()=>go('groups')}><ArrowLeft size={15}/> Provider groups</button>}
     <div className="heading"><div><h1>{heading}</h1>
-     <p>{directory?'Suggested folders and flat playlist labels. No player changes.':pack==='full'?'Everyday TV and provider collections, counted once. Adult is separate.':pack==='Outside full guide'?'Filter by reason or original group. Adult, hidden and disabled listings are separate.':collection?pack==='Adult 18+'?'Private admin preview only. Not published to your players.':'Includes single-provider channels and feeds without schedules.':group?providerName(group.Provider)+' · '+fmt(group.Count)+' original listings':inside?(data.manual?'My picks only':'Suggested lineup')+' · Program snapshot '+when(data.at):raw?'Original provider labels, before ChanMesh sorting. Open a group or select several to move together.':'Outside Everyday TV. Some listings are available in collections.'}</p></div>
+     <p>{directory?'Suggested folders and flat playlist labels. No player changes.':pack==='full'?'Everyday TV and provider collections, counted once. Adult is separate.':pack==='All sports'?'Networks, leagues and event slots, including off-season feeds. Tags overlap. Schedule data is a snapshot, not live status.':pack==='Outside full guide'?'Filter by reason or original group. Adult, hidden and disabled listings are separate.':collection?pack==='Adult 18+'?'Private admin preview only. Not published to your players.':'Includes single-provider channels and feeds without schedules.':group?providerName(group.Provider)+' · '+fmt(group.Count)+' original listings':inside?(data.manual?'My picks only':'Suggested lineup')+' · Program snapshot '+when(data.at):raw?'Original provider labels, before ChanMesh sorting. Open a group or select several to move together.':'Outside Everyday TV. Some listings are available in collections.'}</p></div>
      <div className="buttons">{guide&&!collection&&<button className="slim" aria-expanded={preview!==null} disabled={saving} onClick={()=>{if(pack==='full')openPack('');reset();previewMask(preview===null?data.focus:null)}}><SlidersHorizontal/>Slim everyday TV{data.focus!==0?' · On':''}</button>}<button disabled={!data.undo||blocked} onClick={()=>edit('undo')}><Undo2/>Undo</button>
       <button disabled={blocked||(!data.focus&&!data.manual&&!data.changes&&!data.shelves.slice(9).length)} onClick={()=>{if(confirm('Remove your draft choices and return to the original suggestions?'))void edit('clear')}}><RotateCcw/>Reset draft</button></div>
     </div>
@@ -187,7 +188,17 @@ function Studio(){
     {pack==='full'&&<div className="packlinks">{data.collectionOrder.filter(label=>label!=='Adult 18+').map(label=>{const Icon=packIcons[label]||Folder;return <button key={label} onClick={()=>openPack(label)}><Icon size={16}/>{label} <small>{fmt(data.collections[label]||0)}</small></button>})}</div>}
     {pack==='Outside full guide'&&<section className="note"><b>{fmt(data.indexed)} of {fmt(data.raw)} source listings indexed</b><p>All providers, after grouping: {fmt(data.full)} in Full guide · {fmt(data.collections['Outside full guide']||0)} outside · {fmt(data.collections['Adult 18+']||0)} adult · {fmt((data.counts.Hidden||0)-(data.collections['Adult 18+']||0))} hidden or disabled.</p></section>}
     {collection&&<section className="collectionbar">
-     {Object.keys(data.services).length>0&&<div className="presets"><button aria-pressed={!service} onClick={()=>{setService('');setOrigin('');reset()}}>{pack==='Outside full guide'?'All reasons':'All services'}</button>
+     {pack==='All sports'&&<>
+       <div className="presets sportbuttons">{['','NFL','NBA','MLB','NHL','College','Soccer','Regional networks','Other sports'].map(t=><button key={t} aria-pressed={sport===t} onClick={()=>{setSport(t);setService('');setOrigin('');reset()}}>{t?t+' · '+fmt(data.sports[t]||0):'All sports'}</button>)}</div>
+       <div className="sportfilters">
+        <select aria-label="Sport or league" value={sport} onChange={e=>{setSport(e.target.value);setService('');setOrigin('');reset()}}><option value="">Browse all sports & leagues</option>
+        {sport&&!data.sports[sport]&&<option value={sport}>{sport} (0)</option>}
+        {Object.keys(data.sports).sort().map(t=><option key={t} value={t}>{t} ({fmt(data.sports[t])})</option>)}</select>
+        <select aria-label="Sports service" value={service} onChange={e=>{setService(e.target.value);setOrigin('');reset()}}><option value="">All services & networks</option>
+        {Object.keys(data.services).sort().map(t=><option key={t} value={t}>{t} ({fmt(data.services[t])})</option>)}</select>
+       </div>
+      </>}
+     {pack!=='All sports'&&Object.keys(data.services).length>0&&<div className="presets"><button aria-pressed={!service} onClick={()=>{setService('');setOrigin('');reset()}}>{pack==='Outside full guide'?'All reasons':'All services'}</button>
      {Object.entries(data.services).sort(([a],[b])=>a.localeCompare(b)).map(([label,n])=><button key={label} aria-pressed={service===label} onClick={()=>{setService(label);setOrigin('');reset()}}>{label} · {fmt(n)}</button>)}</div>}
      {pack==='Music & radio'&&<div className="mode"><label><input type="checkbox" checked={coverage==='audio'} onChange={e=>{quality(e.target.checked?'audio':'');setService('');setOrigin('');reset()}}/>Audio stations only</label></div>}
      <select aria-label="Original provider group" value={origin} onChange={e=>{setOrigin(e.target.value);reset()}}><option value="">All original groups ({fmt(Object.keys(data.originals).length)})</option>
@@ -195,8 +206,8 @@ function Studio(){
      </section>}
     <section className="table">
      <div className="tools"><label><Search size={17}/><input ref={input} type="search" placeholder={raw?'Search original groups':'Find a channel or programme'} aria-label="Search" value={q} onChange={e=>{search(e.target.value);reset()}}/><kbd>/</kbd></label>
-      {!group&&<label className="filter"><ListFilter size={16}/><select aria-label="Filter by provider" value={provider} onChange={e=>{setProvider(e.target.value);setOrigin('');reset()}}><option value="">All providers</option>{data.providers.map(p=><option key={p.ID} value={p.ID}>{p.Name}</option>)}</select></label>}
-      {!raw&&!directory&&pack!=='Music & radio'&&<label className="filter"><select aria-label="Coverage" value={coverage} onChange={e=>{quality(e.target.value);reset()}}><option value="">All coverage</option>{['Events & PPV','Sports extras','Streaming'].includes(pack)&&<optgroup label="Snapshot evidence"><option value="schedule:scheduled">Current or next title</option><option value="schedule:named">Date or matchup only</option><option value="schedule:placeholder">Placeholder</option><option value="schedule:unknown">No schedule evidence</option></optgroup>}<option value="epg">With listings</option><option value="missing">Missing listings</option><option value="backups">Multiple sources</option><option value="single">Single source</option><option value="review">Check matches</option></select></label>}
+      {!group&&<label className="filter"><ListFilter size={16}/><select aria-label="Filter by provider" value={provider} onChange={e=>{setProvider(e.target.value);if(pack==='All sports'){setSport('');setService('')}setOrigin('');reset()}}><option value="">All providers</option>{data.providers.map(p=><option key={p.ID} value={p.ID}>{p.Name}</option>)}</select></label>}
+      {!raw&&!directory&&pack!=='Music & radio'&&<label className="filter"><select aria-label="Coverage" value={coverage} onChange={e=>{quality(e.target.value);setOrigin('');if(pack==='All sports')setService('');reset()}}><option value="">All coverage</option>{pack==='All sports'&&<optgroup label="Sports lineup"><option value="no-empty">Hide explicit placeholders</option><option value="non-events">Non-event channels</option><option value="events">Event feeds only</option></optgroup>}{['All sports','Events & PPV','Sports extras','Streaming'].includes(pack)&&<optgroup label="Snapshot evidence"><option value="schedule:scheduled">Current or next title</option><option value="schedule:named">Date or matchup only</option><option value="schedule:placeholder">Placeholder</option><option value="schedule:unknown">No schedule evidence</option></optgroup>}<option value="epg">With listings</option><option value="missing">Missing listings</option><option value="backups">Multiple sources</option><option value="single">Single source</option><option value="review">Check matches</option></select></label>}
       <span className="found">{loading?'Updating…':fmt(data.found)+(raw?' group':' channel')+(data.found===1?'':'s')}</span>
      </div>
      {failure&&<div role="alert">{failure}<button onClick={()=>{clear();reload(x=>x+1)}}>Refresh</button></div>}
@@ -215,11 +226,12 @@ function Studio(){
        <button className="cells" aria-expanded={family?open!==c.ID:open===c.ID} onClick={()=>expand(open===c.ID?'':c.ID)}>
         <span className="station"><span className="logo" style={{color:color(c.Name)}}>{c.Name.replace(/[^A-Za-z0-9]/g,'').slice(0,2).toUpperCase()||'TV'}</span><span><b title={c.Name}>{c.Category==='Local TV'?c.Name.split(' · ').slice(0,2).join(' · '):c.Name}</b><small title={c.Path}>{c.HoldReason?'Separate · Check schedule':directory?c.Path:c.Collection?(data.names[c.Sources[0].Group].Name||'Ungrouped')+' · '+providerName(data.names[c.Sources[0].Group].Provider):providerName(data.names[c.Sources[0].Group].Provider)+(c.Sources.length>1?' + '+(c.Sources.length-1):'')}{c.Held>0&&<span className="held"> · {c.Held} held</span>}</small></span></span>
         <span className="show">{c.Now||<small>No current listing</small>}{c.Next&&<small>Next: {c.Next}</small>}</span>
-        <span><em title={c.Service||c.Collection||c.Category} style={{color:color(c.Collection||c.Category)}}>{c.Collection?(c.Service||c.Collection):c.Category}</em></span>
+        <span><em title={c.Service||c.Collection||c.Category} style={{color:color(c.Collection||c.Category)}}>{pack==='All sports'&&c.Sports?.length?(sport||c.Sports[0]):c.Collection?(c.Service||c.Collection):c.Category}</em></span>
         <span className="copies">{c.Sources.length}</span>{(family?open!==c.ID:open===c.ID)?<ChevronDown/>:<ChevronRight/>}
        </button>
       </div>
       {(family?open!==c.ID:open===c.ID)&&<section className="details">
+       {c.Sports?.length?<div className="sporttags">{c.Sports.join(' · ')}{c.Service?' · '+c.Service:''}</div>:null}
        <div className="reason"><b>{c.Collection?c.Collection+' · Everyday TV: ':''}{c.Category} · {c.Why}</b><button onClick={()=>{select([c.ID]);choose('');window.scrollTo({top:0,behavior:'smooth'})}}><Plus/>Change category</button></div>
        <p>Suggested label: <b>{c.Path}</b></p>
        {c.Related>0&&<div className="reviewnote">{c.Held>0?c.Held+' additional source(s) held for review, not counted as backups.':c.HoldReason||c.Review}{!family&&<button onClick={()=>{go('directory');setProvider('');setScope('all');setFamily(c.Family);quality('review')}}>Compare {c.Related+1} rows</button>}</div>}
@@ -228,7 +240,7 @@ function Studio(){
        {c.Sources.map((s,n)=><div className="source" key={n}><span><b>{s.Name}</b><small>{providerName(data.names[s.Group].Provider)} · {data.names[s.Group].Name||'Ungrouped'} · {s.Suggestion} ({s.Why})</small></span><span>{s.Evidence}</span></div>)}
       </section>}
      </div>)}</div>
-     {!ids.length&&!loading&&<div className="empty"><Inbox size={28}/><b>No matches here</b><p>Try another filter or look through the original groups.</p><button onClick={()=>{setProvider('');go('groups')}}>Browse provider groups</button></div>}
+     {!ids.length&&!loading&&<div className="empty"><Inbox size={28}/><b>No matches here</b><p>{pack==='All sports'?'No matching labels in this snapshot. Try all coverage or check the original provider groups.':'Try another filter or look through the original groups.'}</p>{pack==='All sports'&&<button onClick={()=>openPack('All sports')}>Clear sports filters</button>}<button onClick={()=>{setProvider('');go('groups')}}>Browse provider groups</button></div>}
      <footer><span>{data.found?fmt(page*50+1)+'–'+fmt(page*50+ids.length)+' of '+fmt(data.found):'0 results'}</span>
       <button disabled={!page||blocked} onClick={()=>{setPage(page-1);clear();window.scrollTo(0,0)}}><ChevronLeft/>Previous</button><button disabled={blocked||(page+1)*50>=data.found} onClick={()=>{setPage(page+1);clear();window.scrollTo(0,0)}}>Next<ChevronRight/></button></footer>
     </section>

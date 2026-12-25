@@ -1,5 +1,16 @@
 # Guide Studio
 
+## All sports
+
+Open My guide → All sports. The default includes recognized event slots, networks,
+off-season feeds, and listings with no EPG. Choose a league shortcut or use the
+sport dropdown, then narrow to a service, original group, or provider. Sport
+counts reflect the provider and schedule coverage filters, before filtering by
+service, group or search text. Tags overlap and never authorize a backup match.
+Other sports includes specialty sports and sports feeds without a specific tag.
+Snapshot title matches are not proof that a game is live. Hide explicit
+placeholders is optional and keeps feeds with unknown schedules.
+
 ## Coverage checks
 
 Outside full guide lists only rows not already included in Full guide, excluding
