@@ -8,8 +8,9 @@ import (
 
 // Schedule evidence stays in the temporary builder, never in the serving index.
 type studioSignal struct {
-	guide []Programme
-	tvg   string
+	numbered bool
+	guide    []Programme
+	tvg      string
 }
 type studioPool struct {
 	row     *studioChannel
@@ -88,6 +89,11 @@ func studioIdentity(s Source, cat, market string, home map[string]string, flags 
 		}
 		return "station:" + id, display, true
 	}
+	if flags&8 != 0 && flags&3 == 0 && cat != "24/7" && cat != "International" {
+		if id := audioStationKey(s); id != "" {
+			return id, "", false
+		}
+	}
 	n := studioStem(s.Name)
 	if len(n) < 2 || slotPatternStudio(n) || slotTitle.MatchString(n) || n == "channel" || n == "unknown" || n == "live" || n == "sports" || n == "news" {
 		return
@@ -136,7 +142,18 @@ func (p *studioPool) candidate(in studioSignal, local bool, at time.Time) (int, 
 		best, why = 1, "Station + network · no confirmed schedule"
 	}
 	for _, other := range p.signals {
+		if in.numbered && other.numbered {
+			if in.tvg != "" && other.tvg != "" && in.tvg != other.tvg {
+				return -1, "Different audio guide IDs"
+			}
+			if best == 0 {
+				best, why = 1, audioEvidence
+			}
+		}
 		check := compareTitles(other.guide, in.guide, at, studioTitle)
+		if in.numbered && check.Compared > check.Same {
+			return -1, "Schedule mismatch · " + check.label()
+		}
 		if check.conflict() || check.Compared >= 2 && check.Same*2 < check.Compared {
 			return -1, "Schedule mismatch · " + check.label()
 		}

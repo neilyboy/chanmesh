@@ -98,6 +98,7 @@ type studioGroup struct {
 }
 type studioSource struct{ Group, Name, Suggestion, Why, Evidence string }
 type studioChannel struct {
+	schedule            string
 	radio               string
 	audio               bool
 	packs               []string
@@ -204,7 +205,7 @@ func makeStudio(s *State, at time.Time, market string) *studioIndex {
 			oldKey := key
 			flags := sourceFlags(src, guide, cat)
 			key, label, isLocal := studioIdentity(src, cat, market, home, flags)
-			signal := studioSignal{guide, tvg}
+			signal := studioSignal{guide: guide, tvg: tvg, numbered: strings.HasPrefix(key, "radio-number|")}
 			if cat == "24/7" {
 				signal.tvg = ""
 			}
@@ -365,6 +366,7 @@ func (i *studioIndex) list(w http.ResponseWriter, r *http.Request) {
 	collectionView := pages == "guide" && pack != ""
 	sizes, services, originals := map[string]int{}, map[string]int{}, map[string]int{}
 	full := 0
+	indexed := 0
 	coverage := params.Get("coverage")
 	path := params.Get("path")
 	family := params.Get("family")
@@ -398,6 +400,7 @@ func (i *studioIndex) list(w http.ResponseWriter, r *http.Request) {
 		rows = i.directory
 	}
 	for _, row := range rows {
+		indexed += len(row.Sources)
 		section, why := i.basePlacement(row)
 		if !slices.Contains(studioOff, section) {
 			before[section]++
@@ -428,6 +431,8 @@ func (i *studioIndex) list(w http.ResponseWriter, r *http.Request) {
 		}
 		if common {
 			full++
+		} else if section != "Hidden" {
+			sizes[outsideFull]++
 		}
 		tag := ""
 		brand := row.service
@@ -435,7 +440,13 @@ func (i *studioIndex) list(w http.ResponseWriter, r *http.Request) {
 			brand = row.radio
 		}
 		if collectionView {
-			if pack == "full" {
+			if pack == outsideFull {
+				if common || section == "Hidden" {
+					continue
+				}
+				tag = outsideFull
+				brand = gapReason(row, section)
+			} else if pack == "full" {
 				if !common {
 					continue
 				}
@@ -448,13 +459,19 @@ func (i *studioIndex) list(w http.ResponseWriter, r *http.Request) {
 				}
 				tag = pack
 			}
+			if pack != "full" && pid != "" && !slices.ContainsFunc(row.Sources, func(s studioSource) bool { return i.groups[s.Group].Provider == pid }) {
+				continue
+			}
+			if pack == audioStations && coverage == "audio" && !row.audio {
+				continue
+			}
+			if strings.HasPrefix(coverage, "schedule:") && row.schedule != strings.TrimPrefix(coverage, "schedule:") {
+				continue
+			}
 			if brand != "" {
 				services[brand]++
 			}
 			if service != "" && brand != service {
-				continue
-			}
-			if pack == audioStations && coverage == "audio" && !row.audio {
 				continue
 			}
 			if pack != "full" {
@@ -542,6 +559,7 @@ func (i *studioIndex) list(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	found := len(visible) + len(groups)
+
 	a, b := page(r, found)
 	names := map[string]*studioGroup{}
 	for id := range originals {
@@ -557,7 +575,7 @@ func (i *studioIndex) list(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	textJSON(w, 200, map[string]any{"full": full, "collections": sizes, "collectionOrder": collectionOrder, "services": services, "originals": originals, "paths": paths, "order": directoryOrder, "checked": checked, "merged": merged, "unresolved": unresolved, "focus": i.draft.Focus, "preview": mask, "before": before, "base": baseTotal, "impact": impact, "filters": focusLabels, "manual": i.draft.Manual, "rows": visible, "groups": groups, "names": names, "providers": i.providers, "found": found, "raw": i.raw, "stations": len(i.rows), "on": total, "groupCount": len(i.groups), "counts": counts, "shelves": append(slices.Clone(studioShelves), i.draft.Custom...), "outside": studioOff, "at": i.at, "revision": i.draft.Revision, "undo": i.previous != nil, "changes": len(i.draft.Routes)})
+	textJSON(w, 200, map[string]any{"indexed": indexed, "full": full, "collections": sizes, "collectionOrder": collectionOrder, "services": services, "originals": originals, "paths": paths, "order": directoryOrder, "checked": checked, "merged": merged, "unresolved": unresolved, "focus": i.draft.Focus, "preview": mask, "before": before, "base": baseTotal, "impact": impact, "filters": focusLabels, "manual": i.draft.Manual, "rows": visible, "groups": groups, "names": names, "providers": i.providers, "found": found, "raw": i.raw, "stations": len(i.rows), "on": total, "groupCount": len(i.groups), "counts": counts, "shelves": append(slices.Clone(studioShelves), i.draft.Custom...), "outside": studioOff, "at": i.at, "revision": i.draft.Revision, "undo": i.previous != nil, "changes": len(i.draft.Routes)})
 }
 
 func (i *studioIndex) edit(w http.ResponseWriter, r *http.Request) {

@@ -60,3 +60,52 @@ func TestStudioCollections(t *testing.T) {
 	check(streaming, "", 2)
 	check("full", "", 7)
 }
+
+func TestStudioInventoryBalance(t *testing.T) {
+	s := collectionFixture()
+	p := s.Providers["one"]
+	p.Streams = append(p.Streams, Source{ID: "mystery", Name: "Mystery Feed Alpha", Group: "Unsorted", Provider: p.ID})
+	idx := makeStudio(s, time.Now(), "")
+	idx.draft.Manual = true
+	idx.draft.Routes[studioID("g", "one\x00Hulu")] = "Hidden"
+	w := httptest.NewRecorder()
+	idx.list(w, httptest.NewRequest("GET", "/studio/list?view=guide&pack="+url.QueryEscape(outsideFull), nil))
+	var res struct {
+		Indexed, Raw, Full, Found, Stations      int
+		Counts, Collections, Services, Originals map[string]int
+		Rows                                     []struct{ Name string }
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Indexed != 11 || res.Indexed != res.Raw || res.Full+res.Found+res.Counts["Hidden"] != res.Stations || res.Found != res.Collections[outsideFull] || res.Counts["Hidden"] != 3 || res.Services["Review"] != 1 || res.Originals[studioID("g", "one\x00Unsorted")] != 1 || len(res.Rows) != 1 || res.Rows[0].Name != "Mystery Feed Alpha" {
+		t.Fatalf("%+v", res)
+	}
+}
+
+func TestStudioAudioEvidence(t *testing.T) {
+	if listingSchedule(&studioChannel{Now: "No event scheduled", Next: "College Basketball"}) != "scheduled" || listingSchedule(&studioChannel{Now: "Off air"}) != "placeholder" || listingSchedule(&studioChannel{}) != "unknown" || listingSchedule(&studioChannel{Sources: []studioSource{{Name: "Chicago vs Dallas"}}}) != "named" {
+		t.Error("incorrect schedule classification")
+	}
+	makePair := func(name, group, id1, id2 string) *studioIndex {
+		s := newState()
+		for k, v := range []Source{{Name: "SiriusXM 007 | The Bridge", Group: "SiriusXM Radio", TVG: id1}, {Name: name, Group: group, TVG: id2}} {
+			v.Provider = fmt.Sprint(k)
+			v.ID = "one"
+			s.Providers[v.Provider] = &Provider{Enabled: true, ID: v.Provider, Streams: []Source{v}}
+		}
+		return makeStudio(s, time.Now(), "")
+	}
+	idx := makePair("SXM Ch 7 - The Bridge", "Sirius XM", "", "")
+	if len(idx.rows) != 1 || len(idx.rows[0].Sources) != 2 || idx.rows[0].Sources[1].Evidence != audioEvidence {
+		t.Fatalf("audio evidence missing: %+v", idx.rows[0])
+	}
+	for _, name := range []string{"7", "007 Other Station", "008 The Bridge", "7 The Bridge Live", "7 The Bridge +1", "7 The Bridge West", "The Bridge"} {
+		if len(makePair(name, "Sirius XM", "", "").rows) != 2 {
+			t.Errorf("unsafe match %q", name)
+		}
+	}
+	if len(makePair("7 The Bridge", "Music Choice", "", "").rows) != 2 || len(makePair("7 The Bridge", "Sirius XM", "one.us", "two.us").rows) != 2 {
+		t.Error("ignored service or guide mismatch")
+	}
+}

@@ -14,6 +14,7 @@ const (
 	specials      = "Events & PPV"
 	loops         = "24/7 channels"
 	privateTV     = "Adult 18+"
+	outsideFull   = "Outside full guide"
 )
 
 var collectionOrder = []string{streaming, extraSports, audioStations, specials, loops, privateTV}
@@ -114,6 +115,36 @@ func (i *studioIndex) indexCollections(r *studioChannel) {
 	if loop {
 		r.packs = append(r.packs, loops)
 	}
+	if event || sport || service {
+		r.schedule = listingSchedule(r)
+	}
+}
+
+func listingSchedule(r *studioChannel) string {
+	placeholder := false
+	for _, title := range []string{r.Now, r.Next} {
+		if title == "" {
+			continue
+		}
+		if emptyEvent.MatchString(title) || studioTitle(title) == "" {
+			placeholder = true
+			continue
+		}
+		return "scheduled"
+	}
+	for _, s := range r.Sources {
+		if emptyEvent.MatchString(s.Name) {
+			placeholder = true
+			continue
+		}
+		if matchup.MatchString(s.Name) || datedEvent.MatchString(s.Name) || dayMonthEvent.MatchString(s.Name) || monthDayEvent.MatchString(s.Name) {
+			return "named"
+		}
+	}
+	if placeholder {
+		return "placeholder"
+	}
+	return "unknown"
 }
 
 func (i *studioIndex) included(r *studioChannel, section string) bool {
@@ -135,6 +166,11 @@ func (i *studioIndex) included(r *studioChannel, section string) bool {
 }
 
 func (i *studioIndex) auditCollections() {
+	reasons := map[string]int{}
+	events := map[string]int{}
+	sourceCounts := map[string]int{}
+	groups := map[string]int{}
+	checked, numbered, merged := 0, 0, 0
 	radio, services := map[string]int{}, map[string]int{}
 	sizes := map[string]int{}
 	added := map[string]int{}
@@ -149,6 +185,9 @@ func (i *studioIndex) auditCollections() {
 		if i.included(r, section) {
 			for _, pack := range r.packs {
 				sizes[pack]++
+				if pack == specials {
+					events[r.schedule]++
+				}
 				if pack == audioStations {
 					radio[r.radio]++
 				}
@@ -172,7 +211,47 @@ func (i *studioIndex) auditCollections() {
 				}
 			}
 		}
+		bucket := "Full"
+		if !main {
+			bucket = outsideFull
+			if section == "Hidden" {
+				bucket = "Hidden"
+				if i.included(r, section) {
+					bucket = privateTV
+				}
+			} else {
+				reasons[gapReason(r, section)]++
+			}
+		}
+		sourceCounts[bucket] += len(r.Sources)
+		for _, s := range r.Sources {
+			groups[s.Group]++
+			checked++
+		}
+		if r.radio != "" && len(r.Sources) > 1 {
+			merged++
+			for _, s := range r.Sources {
+				if s.Evidence == audioEvidence {
+					numbered++
+				}
+			}
+		}
 	}
+	unbalanced := 0
+	for id, g := range i.groups {
+		if groups[id] != g.Count {
+			unbalanced++
+		}
+	}
+	log.Printf("Inventory audit: indexed=%d expected=%d groups=%d unbalancedGroups=%d sources=%v outsideRows=%v groupedMusicRows=%d numberNameMatches=%d", checked, i.raw, len(i.groups), unbalanced, sourceCounts, reasons, merged, numbered)
 	log.Printf("Collections audit: everyday=%d full=%d additional=%d singleProviderAdditional=%d visible=%v beyondEveryday=%v", core, full, extras, unique, sizes, added)
 	log.Printf("Collection services: music=%v streaming=%v", radio, services)
+	log.Printf("Event inventory: %v", events)
+}
+
+func gapReason(r *studioChannel, section string) string {
+	if r.HoldReason != "" {
+		return "Held for review"
+	}
+	return section
 }

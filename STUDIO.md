@@ -1,5 +1,19 @@
 # Guide Studio
 
+## Coverage checks
+
+Outside full guide lists only rows not already included in Full guide, excluding
+adult, manually hidden and disabled rows. Use a reason, provider and original
+group together to track down a missing station. Source totals count each input
+listing, while the four guide buckets count grouped rows. The startup inventory
+audit also reconciles every original group's input and indexed source counts.
+
+Streaming, Sports extras and Events & PPV can be filtered by schedule evidence.
+A current or next title takes priority over a dated name or matchup, then an
+explicit placeholder, then unknown. None of those states verifies live playback.
+For supported audio brands the same service, number and title can establish
+a match without schedules. Conflicting guide IDs or compared programs veto it.
+
 ## Full guide and Everyday TV
 
 My guide opens on Full guide. Everyday TV comes first, followed by additional
