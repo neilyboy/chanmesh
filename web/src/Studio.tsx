@@ -21,6 +21,7 @@ type Result={sports:Record<string,number>;indexed:number;full:number;collections
 const icons:Record<string,typeof Tv>={'Local TV':RadioTower,News:Newspaper,Sports:Trophy,Entertainment:Clapperboard,Movies:Film,Kids:Baby,Discovery:Globe2,Lifestyle:House,Music,Review:Inbox,Hidden:EyeOff,International:Globe2,Events:CalendarDays,'24/7':Clock,'Other markets':MapPin}
 const views=[['guide','My guide',Tv],['directory','Directory',FolderTree],['outside','Set aside',Inbox],['groups','Provider groups',Layers]] as const
 type View=typeof views[number][0]|'group'
+type Mirror={Enabled:boolean;Checked:string;Applied:string;Building:boolean;Held:boolean;Offline:boolean;Revision:number;NewGroups:number;RemovedGroups:number}
 const fmt=(v:number)=>v.toLocaleString('en-US')
 const when=(date:string)=>date.startsWith('0001')?'Unavailable':new Date(date).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})
 const color=(name:string)=>['#3d6699','#7363a2','#a36542','#33837b','#677e43','#a35171'][[...name].reduce((s,ch)=>s+ch.charCodeAt(0),0)%6]
@@ -54,6 +55,30 @@ function Studio(){
  const [saving,save]=useState(false)
  const [loading,load]=useState(true)
  const [refresh,reload]=useState(0)
+ const [mirror,setMirror]=useState<Mirror>()
+ const [syncError,syncFail]=useState(false)
+ const seenMirror=useRef('')
+ useEffect(()=>{
+  const ac=new AbortController()
+  async function check(){
+   if(document.hidden)return
+   try{
+    const res=await fetch('/studio/mirror',{signal:ac.signal})
+    if(!res.ok)throw Error()
+    const next:Mirror=await res.json()
+    if(!ac.signal.aborted){setMirror(next);syncFail(false)}
+   }catch{if(!ac.signal.aborted)syncFail(true)}
+  }
+  void check()
+  const timer=window.setInterval(check,30000)
+  document.addEventListener('visibilitychange',check)
+  return ()=>{ac.abort();window.clearInterval(timer);document.removeEventListener('visibilitychange',check)}
+ },[])
+ useEffect(()=>{
+  if(!mirror?.Enabled||selected.length||saving||preview!==null||mirror.Applied===seenMirror.current)return
+  if(seenMirror.current)reload(n=>n+1)
+  seenMirror.current=mirror.Applied
+ },[mirror,selected.length,saving,preview])
  const [info,explain]=useState(false)
  const input=useRef<HTMLInputElement>(null)
  const request=new URLSearchParams({view,category,pack,sport,service,provider,coverage,path,scope,family,issue,preview:preview===null?'':String(preview),group:group?.ID||origin,q,offset:String(page*50)}).toString()
@@ -137,7 +162,8 @@ function Studio(){
    <button className="draft" onClick={()=>explain(!info)} aria-expanded={info}><span/>Private draft<Info size={15}/></button></div>
   </header>
   {info&&<section className="note"><b>How this draft works</b><p>This is a new sort of {fmt(data.raw)} saved listings across {data.providers.length} providers. Local matches use call sign, network and market. Other matches use names and guide evidence. Multiple sources are candidates, not playback checks.</p>
-    <p>Programme times use a fixed snapshot from {when(data.at)}. Nothing here updates your players or contacts a provider. A channel choice takes priority over a group choice.</p>
+    <p>Catalog timestamp: {when(data.at)}. Nothing here updates your players or contacts a provider. A channel choice takes priority over a group choice.</p>
+    {mirror?.Enabled&&<p>Read-only production mirror · Last check: {when(mirror.Checked)} · Applied: {when(mirror.Applied)} · Latest change: {mirror.NewGroups} new groups, {mirror.RemovedGroups} removed. Your draft stays in Studio.</p>}
     <button onClick={()=>explain(false)}>Close</button></section>}
   <main>
    <aside>
@@ -161,6 +187,7 @@ function Studio(){
      <button onClick={()=>{setProvider('');go(raw?'guide':'groups')}}>{raw?'Back to guide':'View original groups'} <MoveRight size={15}/></button></div>
    </aside>
    <article>
+    {mirror?.Enabled&&<div className="syncbar" role="status"><span className={syncError||mirror.Held||mirror.Offline?'held':''}>{syncError?'Sync status unavailable':mirror.Held?'Update held · previous catalog in use':mirror.Offline?'Mirror delayed · using saved data':mirror.Building?'Updating guide in background':mirror.Applied.startsWith('0001')?'Waiting for first import':'Production mirror · read only'}</span><button onClick={()=>explain(!info)}>Catalog: {when(data.at)} <Info size={13}/></button></div>}
     {games?<GameCenter onSports={()=>openPack('All sports')}/>:<>
     {group&&<button className="back" onClick={()=>go('groups')}><ArrowLeft size={15}/> Provider groups</button>}
     <div className="heading"><div><h1>{heading}</h1>

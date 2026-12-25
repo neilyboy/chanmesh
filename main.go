@@ -45,6 +45,10 @@ func main() {
 	addr := flag.String("listen", "127.0.0.1:8080", "HTTP listen address")
 	dir := flag.String("data", "data", "private database directory")
 	flag.Parse()
+	if os.Getenv("CHANMESH_MIRROR") == "1" {
+		runCatalogMirror("/source", "/exchange")
+		return
+	}
 	pass := os.Getenv("CHANMESH_ADMIN_PASSWORD")
 	store, err := openStore(*dir)
 	if err != nil {

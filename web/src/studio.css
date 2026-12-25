@@ -1,5 +1,9 @@
 :root{font:14px/1.45 Inter,ui-sans-serif,system-ui,sans-serif;color:#1d2c37;background:#f6f8f9;--muted:#667580;--border:#dfe6e8;--teal:#096957;--mint:#e2f3ed}
 *{box-sizing:border-box}
+.syncbar .held{color:#a24312}
+[data-theme=dark] .syncbar .held{color:#ffbc80}
+.syncbar{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px;margin-bottom:14px;font-size:12px;color:var(--teal)}
+.syncbar button{display:flex;align-items:center;gap:6px;color:var(--muted)}
 [data-theme=dark] .rail[aria-pressed=true]:hover{background:var(--mint);color:var(--teal)}
 .sportfilters{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
 .sportfilters select{min-width:0;flex:1 1 210px}

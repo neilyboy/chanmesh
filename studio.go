@@ -676,11 +676,7 @@ func (i *studioIndex) edit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unknown change", 400)
 		return
 	}
-	payload, err := i.store.encrypt(next)
-	if err == nil {
-		_, err = i.store.db.Exec("INSERT OR REPLACE INTO studio_draft VALUES(1,?)", payload)
-	}
-	if err != nil {
+	if err := i.saveDraft(next); err != nil {
 		http.Error(w, "Could not save draft", 500)
 		return
 	}
@@ -737,9 +733,11 @@ func runStudio(db *Store, addr, pass string) {
 	files := http.FileServer(http.FS(web))
 	root := http.NewServeMux()
 	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { textJSON(w, 200, map[string]string{"status": "ok"}) })
-	root.Handle("GET /studio/list", app.authorize(http.HandlerFunc(idx.list)))
-	root.Handle("GET /studio/games", app.authorize(http.HandlerFunc(idx.gameList)))
-	root.Handle("POST /studio/edit", app.authorize(http.HandlerFunc(idx.edit)))
+	feed := &studioFeed{current: idx, dir: os.Getenv("STUDIO_EXCHANGE"), market: zipMarket(os.Getenv("STUDIO_ZIP"))}
+	root.Handle("GET /studio/list", app.authorize(feed.serve((*studioIndex).list)))
+	root.Handle("GET /studio/games", app.authorize(feed.serve((*studioIndex).gameList)))
+	root.Handle("POST /studio/edit", app.authorize(feed.serve((*studioIndex).edit)))
+	root.Handle("GET /studio/mirror", app.authorize(http.HandlerFunc(feed.info)))
 	root.Handle("GET /", app.authorize(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/" {
 			index, err := fs.ReadFile(web, "studio.html")
@@ -768,5 +766,8 @@ func runStudio(db *Store, addr, pass string) {
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		root.ServeHTTP(w, r)
 	})}
+	if feed.dir != "" {
+		go feed.follow()
+	}
 	log.Fatal(srv.ListenAndServe())
 }

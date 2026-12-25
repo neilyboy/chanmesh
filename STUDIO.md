@@ -1,5 +1,33 @@
 # Guide Studio
 
+## Optional read-only catalog mirror
+
+Start with a working snapshot preview and its separate draft volume. Set
+STUDIO_SOURCE_VOLUME to the existing production Docker volume name, never
+the Studio volume. Keep your existing Studio bind address, ZIP, project name
+and admin environment. Example from the Studio checkout:
+
+    studio() { docker compose -p chanmesh-studio -f compose.studio.yaml -f compose.mirror.yaml "$@"; }
+    studio up -d --build --wait mirror
+    studio up -d --build --wait studio
+    studio logs --tail 50 studio
+
+The network-disabled helper opens SQLite read-only every five minutes. It
+needs access to the production key and readable WAL and shared-memory files.
+If checks fail, do not grant write access. Only catalog and schedule metadata
+cross to Studio. Treat the compressed exchange volume as private plaintext.
+Studio checks for changes every minute. The catalog time is the most recent
+provider success, not the mirror heartbeat or a guarantee of EPG freshness.
+
+Open Private draft for check time, import time and group deltas. An invalid
+export, older timestamp, failed inventory reconciliation or drop of at least
+half of an enabled provider's 20+ listings holds the previous in-memory index.
+Check the production catalog before accepting a deliberate large change.
+Restarting starts from the original Studio snapshot and rechecks the export.
+Draft choices stay local. To revert, run `studio stop mirror` then recreate
+Studio using only compose.studio.yaml and the same project and environment.
+Keep the Studio volume. No player or provider configuration needs to change.
+
 ## Game Center
 
 My guide → Game Center compares matchup listings in a rolling 48-hour window

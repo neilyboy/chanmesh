@@ -247,14 +247,22 @@ func openStore(dir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
+	box, err := storeBox(key)
+	if err != nil {
+		return nil, err
+	}
+	return openWritableStore(dir, box)
+}
+
+func storeBox(key []byte) (cipher.AEAD, error) {
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, err
 	}
-	box, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, err
-	}
+	return cipher.NewGCM(block)
+}
+
+func openWritableStore(dir string, box cipher.AEAD) (*Store, error) {
 	db, err := sql.Open("sqlite", filepath.Join(dir, "chanmesh.db"))
 	if err != nil {
 		return nil, err
