@@ -129,6 +129,7 @@ function App() {
     <aside className="rail">
       <a href="#dashboard" className="brand"><img src="/mesh.svg" width="42" height="42" alt=""/><span>Chan<span className="brand-accent">Mesh</span><small>CONTROL PLANE</small></span></a>
       <div className="nav-group">WORKSPACE</div>
+      <nav><a href="/studio.html"><Layers size={17}/>Guide Studio</a></nav>
       <nav>{nav.map(({id,name,icon:Icon})=><div key={id}>{id==='devices'&&<div className="nav-group secondary">SYSTEM</div>}<a className={section===id?'active':''} href={'#'+id} aria-current={section===id?'page':undefined}><Icon size={17}/><span>{name}</span>{id==='discovery'&&!!data?.unseen&&<small>{fmt.format(data.unseen)}</small>}{id==='review'&&!!data?.review&&<small>{fmt.format(data.review)}</small>}</a></div>)}</nav>
       <div className="rail-bottom"><span className={'dot '+(live?'':'offline')}/><div>{live?'Live connection':'Connecting'}<small>Self-hosted workspace</small></div></div>
     </aside>
@@ -165,7 +166,7 @@ function Heading({title,detail,action}:{title:string;detail:string;action?:React
 }
 
 type Sample={At:string;Clients:number;Feeds:number;Shared:number}
-type Load={Used:number;Limit:number;Draining:boolean;Pending:boolean}
+type Load={Used:number;Limit:number;Draining:boolean;Pending:boolean;Observed:number;RecentFailures:number;Stalls:number}
 type Ops=Sample & {Mode:string;Disabled:boolean;Loads:Record<string,Load>;History:Sample[]|null
   Sessions:{Name:string;ID:number;Provider:string;Users:string[]|null;Since:string;Last:string;Height:number;Bitrate:number}[]|null
   Incidents:{At:string;Channel:string;Provider:string;Reason:string;ChannelID:number;DurationMS:number}[]|null}
@@ -245,6 +246,7 @@ function Dashboard({data,go,run}:View & {go:(s:Section)=>void}) {
         <div className="capacity">{data.providers.map(p=>{
           const load=ops?.Loads[p.ID]
           return <div className="line" key={p.ID}><div className="grow"><b>{p.Name}</b>
+            {load&&!ops?.Disabled&&<small>{load.Observed?load.Observed+' feeds observed · '+load.RecentFailures+' failed in 24h · '+load.Stalls+' recorded stalls':'Awaiting playback history'}</small>}
             <progress aria-label={p.Name+' capacity'} value={load?.Used||0} max={load?.Limit||1}/></div>
             {load?.Draining?<Pill tone="amber">Draining</Pill>:<Health p={p}/>}
             <b>{load?load.Used+' / '+load.Limit:'–'}</b></div>

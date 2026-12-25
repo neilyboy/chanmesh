@@ -33,6 +33,10 @@ var (
 )
 
 type SourceHealth struct {
+	identity           [32]byte
+	provider           string
+	observed           time.Time
+	credit             float64
 	Width, Height      int
 	FPS                float64
 	Codec              string
@@ -398,10 +402,17 @@ func (e *StreamEngine) run(b *broadcast) {
 		e.releaseProvider(source.Provider)
 		b.providerID = ""
 		health := e.health[source.ID]
-		health.Watched += watched
+		if health.identity != sourceFingerprint(source) {
+			// A catalog replacement reused this ID while the old feed was open.
+			e.mu.Unlock()
+			continue
+		}
+		now := time.Now()
+		health.credit = min(120, health.minutes(now)+max(0, watched.Minutes()))
+		health.observed = now
+		health.Watched += max(0, watched)
 		failed := b.ctx.Err() == nil
 		if failed {
-			now := time.Now()
 			health.Failures++
 			if stalled {
 				health.Stalls++
@@ -440,6 +451,11 @@ func (e *StreamEngine) reserveOrRetry(original Channel, tried map[string]bool, p
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	candidates := append([]Source(nil), ch.Sources...)
+	for _, src := range candidates {
+		if h, ok := e.health[src.ID]; ok && h.identity != [32]byte{} && h.identity != sourceFingerprint(src) {
+			delete(e.health, src.ID)
+		}
+	}
 	// Apply a consistent total ordering even when a provider disappeared.
 	if state.LiveRouting != "" {
 		candidates = slices.DeleteFunc(candidates, func(s Source) bool { return state.Providers[s.Provider] == nil })
@@ -466,7 +482,7 @@ func (e *StreamEngine) reserveOrRetry(original Channel, tried map[string]bool, p
 			}
 		}
 		stability := func(h SourceHealth) float64 {
-			return (1 + h.Watched.Minutes()) / (1 + 10*h.recentFailures(now))
+			return (1 + math.Log1p(h.minutes(now))) / (1 + 10*h.recentFailures(now))
 		}
 		if sa, sb := stability(a), stability(b); sa != sb {
 			return sa > sb
@@ -503,6 +519,9 @@ func (e *StreamEngine) reserveOrRetry(original Channel, tried map[string]bool, p
 			continue
 		}
 		if e.reserveProvider(provider) {
+			h := e.health[source.ID]
+			h.identity, h.provider = sourceFingerprint(source), source.Provider
+			e.health[source.ID] = h
 			return source, time.Time{}, true
 		}
 	}

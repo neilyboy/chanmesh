@@ -39,9 +39,10 @@ type liveFeed struct {
 	Since, Last    time.Time
 }
 type providerLoad struct {
-	Pending     bool
-	Used, Limit int
-	Draining    bool
+	Observed, RecentFailures, Stalls int
+	Pending                          bool
+	Used, Limit                      int
+	Draining                         bool
 }
 type operationView struct {
 	trafficSample
@@ -116,6 +117,18 @@ func operations(s *State, e *StreamEngine, now time.Time) operationView {
 	}
 	if e != nil {
 		e.mu.Lock()
+		for _, h := range e.health {
+			load, ok := v.Loads[h.provider]
+			if !ok || now.Sub(h.observed) >= evidenceTTL {
+				continue
+			}
+			load.Observed++
+			if now.Sub(h.lastFailure) < 24*time.Hour {
+				load.RecentFailures++
+			}
+			load.Stalls += h.Stalls
+			v.Loads[h.provider] = load
+		}
 		for id, load := range v.Loads {
 			load.Used = e.inUse[id]
 			v.Loads[id] = load

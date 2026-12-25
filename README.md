@@ -1,5 +1,11 @@
 # ChanMesh
 
+Open **Guide Studio** from Operations to explore the saved provider inventory, including entries outside the everyday lineup. It runs under the same admin login, reads the local catalog without upstream probes and stores edits in a separate encrypted draft. The draft does not publish to devices. Standalone Studio has a separate draft; do not overwrite a production database to move one.
+
+**Before publishing a fork:** use a private data directory outside the checkout. Never attach real playlists, database volumes, encryption keys, screenshots of live accounts, guide exports or support logs. With Gitleaks installed, run `bash check-release.sh origin/main` against your outgoing commits, review the diff and commit metadata manually, then package only the checked commit with `git archive`. The script runs locally, not automatically on GitHub. It cannot recognize every secret or personal detail, or remove earlier history.
+
+**Passive routing history:** completed playback attempts contribute to a local encrypted checkpoint every two minutes and at orderly exit. Up to 4,096 recently observed feeds are restored, excluding observations inactive for 14 days. Watch credit is capped at two hours and decays with a 24-hour half-life, as do failure penalties. Provider capacity, scheduled windows, explicit pins and priority mode still apply. Changing a stream address or name starts new evidence. No synthetic playback is scheduled.
+
 **Operations edition:** Start with the [five-provider setup, migration and rollback guide](OPERATIONS.md). The home screen is now a live operations console. Use Guide inbox to review provider changes, Categories to consolidate the guide, and Users & devices to provision viewers. Older screenshots below illustrate the original workflows.
 
 **Self-hosted IPTV catalog control: many authorized sources in, one clean device-ready lineup out.**

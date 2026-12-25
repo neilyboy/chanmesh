@@ -50,6 +50,7 @@ func (c *mirrorCatalog) validate() (int, error) {
 }
 func (c *mirrorCatalog) state() *State {
 	s := newState()
+	s.Revision = c.Revision
 	for id, m := range c.Providers {
 		p := &Provider{ID: id, Name: m.Name, Enabled: m.Enabled, RefreshMinutes: m.RefreshMinutes, LastSuccess: m.LastSuccess, LastGuideAttempt: m.LastGuideAttempt, LastGuideSuccess: m.LastGuideSuccess, GuideError: m.GuideError, Guide: m.Guide, Streams: make([]Source, len(m.Streams))}
 		for j, v := range m.Streams {

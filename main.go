@@ -74,6 +74,7 @@ func main() {
 	app.preview = os.Getenv("CHANMESH_PREVIEW") == "1"
 	if !app.preview && os.Getenv("CHANMESH_DISABLE_PLAYBACK") != "1" {
 		engine := newStreamEngine(ctx, func() *State { s, _ := store.snapshot(); return s })
+		defer engine.checkpoint(store)()
 		go engine.trackTraffic()
 		app.tuner = engine
 		app.hls = newHLS(engine, os.Getenv("CHANMESH_ENABLE_NVENC") == "1")
@@ -98,6 +99,7 @@ func main() {
 
 func (a *App) handler() http.Handler {
 	m := http.NewServeMux()
+	m.Handle("/studio/", a.integratedStudio())
 	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { textJSON(w, 200, map[string]string{"status": "ok"}) })
 	m.Handle("GET /output/m3u", http.HandlerFunc(a.playlist))
 	m.Handle("GET /get.php", http.HandlerFunc(a.playlist))
@@ -143,7 +145,7 @@ func (a *App) handler() http.Handler {
 		if a.preview {
 			// Expose only local administration, not player, image or debug routes.
 			p := r.URL.Path
-			if p != "/" && p != "/healthz" && p != "/mesh.svg" && !strings.HasPrefix(p, "/assets/") && !strings.HasPrefix(p, "/api/") {
+			if p != "/" && p != "/healthz" && p != "/mesh.svg" && p != "/studio.html" && !strings.HasPrefix(p, "/studio/") && !strings.HasPrefix(p, "/assets/") && !strings.HasPrefix(p, "/api/") {
 				http.NotFound(w, r)
 				return
 			}

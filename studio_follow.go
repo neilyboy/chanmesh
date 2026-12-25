@@ -24,6 +24,7 @@ type studioFeed struct {
 	inbox       []catalogChange
 }
 type mirrorStatus struct {
+	Integrated                       bool
 	Enabled, Building, Held, Offline bool
 	Checked, Applied                 time.Time
 	NewGroups, RemovedGroups         int
@@ -43,8 +44,8 @@ func (f *studioFeed) info(w http.ResponseWriter, r *http.Request) {
 	f.gate.RLock()
 	out := f.status
 	f.gate.RUnlock()
-	out.Enabled = f.dir != ""
-	if out.Enabled {
+	out.Enabled = f.dir != "" || out.Integrated
+	if f.dir != "" {
 		info, err := os.Stat(filepath.Join(f.dir, "checked"))
 		if err == nil {
 			out.Checked = info.ModTime()
@@ -69,7 +70,15 @@ func (f *studioFeed) replace(c *mirrorCatalog) error {
 			return errors.New("large provider reduction")
 		}
 	}
-	next := makeStudio(c.state(), at, f.market)
+	return f.install(c.state(), at, f.market, false)
+}
+
+func (f *studioFeed) install(s *State, at time.Time, market string, integrated bool) error {
+	old := f.current
+	next := makeStudio(s, at, market)
+	if !next.reconciles(s) {
+		return errors.New("source identities do not reconcile")
+	}
 	total := 0
 	byGroup := map[string]int{}
 	for _, r := range next.rows {
@@ -78,7 +87,7 @@ func (f *studioFeed) replace(c *mirrorCatalog) error {
 			total++
 		}
 	}
-	if total == 0 || total != next.raw || len(byGroup) != len(next.groups) {
+	if total == 0 && !integrated || total != next.raw || len(byGroup) != len(next.groups) {
 		return errors.New("source totals do not reconcile")
 	}
 	added, removed := 0, 0
@@ -118,12 +127,12 @@ func (f *studioFeed) replace(c *mirrorCatalog) error {
 	}
 	f.current = next
 	f.inbox = inbox
-	f.status = mirrorStatus{Applied: time.Now(), Revision: c.Revision, NewGroups: added, RemovedGroups: removed}
+	f.status = mirrorStatus{Integrated: integrated, Applied: time.Now(), Revision: s.Revision, NewGroups: added, RemovedGroups: removed}
 	f.status.Changes = len(inbox)
 	f.status.Baseline = f.base.at
 	f.gate.Unlock()
 	log.Printf("Studio inbox: netChanges=%d baseline=%s", len(inbox), f.base.at.UTC().Format(time.RFC3339))
-	log.Printf("Studio mirror applied: revision=%d snapshot=%s providers=%d groups=%d listings=%d groupedRows=%d newGroups=%d removedGroups=%d", c.Revision, at.UTC().Format(time.RFC3339), len(next.providers), len(next.groups), total, len(next.rows), added, removed)
+	log.Printf("Studio mirror applied: revision=%d snapshot=%s providers=%d groups=%d listings=%d groupedRows=%d newGroups=%d removedGroups=%d", s.Revision, at.UTC().Format(time.RFC3339), len(next.providers), len(next.groups), total, len(next.rows), added, removed)
 	next.lock.RLock()
 	next.auditCollections()
 	next.auditGames()
