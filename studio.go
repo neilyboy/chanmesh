@@ -97,10 +97,12 @@ type studioGroup struct {
 	search             string
 }
 type studioSource struct {
+	Guide                                  *sourceSchedule `json:",omitempty"`
 	Group, Name, Suggestion, Why, Evidence string
 	sourceID                               string
 }
 type studioChannel struct {
+	GuideStatus         string   `json:",omitempty"`
 	Sports              []string `json:",omitempty"`
 	schedule            string
 	radio               string
@@ -215,7 +217,7 @@ func makeStudio(s *State, at time.Time, market string) *studioIndex {
 			oldKey := key
 			flags := sourceFlags(src, guide, cat)
 			key, label, isLocal := studioIdentity(src, cat, market, home, flags)
-			signal := studioSignal{guide: guide, tvg: tvg, numbered: strings.HasPrefix(key, "radio-number|")}
+			signal := studioSignal{guide: guide, tvg: tvg, rawID: strings.ToLower(strings.TrimSpace(src.TVG)), numbered: strings.HasPrefix(key, "radio-number|")}
 			if cat == "24/7" {
 				signal.tvg = ""
 			}
@@ -253,7 +255,7 @@ func makeStudio(s *State, at time.Time, market string) *studioIndex {
 			if key != "" {
 				idx.aliases[studioID("c", oldKey+"\x00"+pr.ID+"\x00"+src.ID)] = row.ID
 			}
-			row.Sources = append(row.Sources, studioSource{g.ID, src.Name, cat, why, evidence, src.ID})
+			row.Sources = append(row.Sources, studioSource{Group: g.ID, Name: src.Name, Suggestion: cat, Why: why, Evidence: evidence, sourceID: src.ID})
 			if cat != "Hidden" {
 				board.collect(row, g, src, guide, at)
 			}
@@ -295,6 +297,7 @@ func makeStudio(s *State, at time.Time, market string) *studioIndex {
 		}
 		idx.consensus(identity, pools, at)
 	}
+	idx.validateGuides(matched, at)
 	for _, row := range idx.rows {
 		idx.describe(row)
 	}
@@ -393,6 +396,7 @@ func (i *studioIndex) list(w http.ResponseWriter, r *http.Request) {
 	directory := pages == "directory"
 	paths := map[string]int{}
 	checked, merged, unresolved := 0, 0, 0
+	guideCounts := map[string]int{}
 	counts := map[string]int{}
 	mask := i.draft.Focus
 	if v, err := strconv.Atoi(params.Get("preview")); err == nil && v >= 0 && v < 1<<17 {
@@ -540,11 +544,17 @@ func (i *studioIndex) list(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			checked++
+			if row.GuideStatus != "" {
+				guideCounts[row.GuideStatus]++
+			}
 			if row.Related > 0 {
 				unresolved++
 			}
 			if len(row.Sources) > 1 {
 				merged++
+			}
+			if strings.HasPrefix(coverage, "guide:") && row.GuideStatus != strings.TrimPrefix(coverage, "guide:") {
+				continue
 			}
 			if coverage == "review" && row.Related == 0 || coverage == "backups" && len(row.Sources) < 2 || coverage == "single" && len(row.Sources) > 1 {
 				continue
@@ -618,7 +628,7 @@ func (i *studioIndex) list(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	textJSON(w, 200, map[string]any{"sports": sports, "indexed": indexed, "full": full, "collections": sizes, "collectionOrder": collectionOrder, "services": services, "originals": originals, "paths": paths, "order": directoryOrder, "checked": checked, "merged": merged, "unresolved": unresolved, "focus": i.draft.Focus, "preview": mask, "before": before, "base": baseTotal, "impact": impact, "filters": focusLabels, "manual": i.draft.Manual, "rows": visible, "groups": groups, "names": names, "providers": i.providers, "found": found, "raw": i.raw, "stations": len(i.rows), "on": total, "groupCount": len(i.groups), "counts": counts, "shelves": append(slices.Clone(studioShelves), i.draft.Custom...), "outside": studioOff, "at": i.at, "revision": i.draft.Revision, "undo": i.previous != nil, "changes": len(i.draft.Routes)})
+	textJSON(w, 200, map[string]any{"guideCounts": guideCounts, "sports": sports, "indexed": indexed, "full": full, "collections": sizes, "collectionOrder": collectionOrder, "services": services, "originals": originals, "paths": paths, "order": directoryOrder, "checked": checked, "merged": merged, "unresolved": unresolved, "focus": i.draft.Focus, "preview": mask, "before": before, "base": baseTotal, "impact": impact, "filters": focusLabels, "manual": i.draft.Manual, "rows": visible, "groups": groups, "names": names, "providers": i.providers, "found": found, "raw": i.raw, "stations": len(i.rows), "on": total, "groupCount": len(i.groups), "counts": counts, "shelves": append(slices.Clone(studioShelves), i.draft.Custom...), "outside": studioOff, "at": i.at, "revision": i.draft.Revision, "undo": i.previous != nil, "changes": len(i.draft.Routes)})
 }
 
 func (i *studioIndex) edit(w http.ResponseWriter, r *http.Request) {

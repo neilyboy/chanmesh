@@ -14,9 +14,12 @@ function setTheme(dark:boolean){
 try{setTheme(localStorage.getItem('studio.theme')!=='light')}catch{setTheme(true)}
 
 type Group={ID:string;Provider:string;Name:string;Count:number;Examples:string[];Route:string}
-type Source={Group:string;Name:string;Suggestion:string;Why:string;Evidence:string}
-type Station={Sports?:string[];Collection:string;Service:string;ID:string;Name:string;Category:string;Now:string;Next:string;Sources:Source[];Why:string;Path:string;Review:string;Family:string;Related:number;Held:number;HoldReason:string}
-type Directory={paths:Record<string,number>;order:string[];checked:number;merged:number;unresolved:number}
+type Source={Group:string;Name:string;Suggestion:string;Why:string;Evidence:string;Guide?:{Now:string;Next:string;Fills?:{Start:string;Stop:string;Title:string;From:string;Proof:string}[]}}
+const guideLabels:Record<string,string>={filled:'Gaps filled',gap:'Missing now',held:'Withheld',aligned:'Aligned',limited:'Limited evidence'}
+const guideHelp:Record<string,string>={filled:'Preview only. Expand the borrowed listings to check each time, source and reason.',gap:'At least one source lacks a current title. No gap passed the checks.',held:'Schedules differ or a competing channel identity exists. Nothing was borrowed.',aligned:'At least two providers match on three or more distinct titles. This does not verify video.',limited:'Not enough independent schedule evidence to confirm this match.'}
+type Station={GuideStatus?:string}&BaseStation
+type BaseStation={Sports?:string[];Collection:string;Service:string;ID:string;Name:string;Category:string;Now:string;Next:string;Sources:Source[];Why:string;Path:string;Review:string;Family:string;Related:number;Held:number;HoldReason:string}
+type Directory={guideCounts:Record<string,number>;paths:Record<string,number>;order:string[];checked:number;merged:number;unresolved:number}
 type Result={sports:Record<string,number>;indexed:number;full:number;collections:Record<string,number>;collectionOrder:string[];services:Record<string,number>;originals:Record<string,number>;focus:number;preview:number;base:number;impact:number[];filters:string[];before:Record<string,number>;rows:Station[];groups:Group[];providers:{ID:string;Name:string;Count:number;Enabled:boolean;At:string}[];names:Record<string,Group>;found:number;raw:number;stations:number;on:number;groupCount:number;counts:Record<string,number>;shelves:string[];outside:string[];at:string;revision:number;undo:boolean;changes:number}
 const icons:Record<string,typeof Tv>={'Local TV':RadioTower,News:Newspaper,Sports:Trophy,Entertainment:Clapperboard,Movies:Film,Kids:Baby,Discovery:Globe2,Lifestyle:House,Music,Review:Inbox,Hidden:EyeOff,International:Globe2,Events:CalendarDays,'24/7':Clock,'Other markets':MapPin}
 const views=[['guide','My guide',Tv],['directory','Directory',FolderTree],['outside','Set aside',Inbox],['groups','Provider groups',Layers]] as const
@@ -259,6 +262,8 @@ function Studio(){
      <div className="presets"><select aria-label="Directory scope" value={scope} onChange={e=>{setScope(e.target.value);browse('')}}><option value="all">Catalog except hidden</option><option value="guide">My guide only</option></select>
      {([['','All',data.checked],['backups','Grouped',data.merged],['review','Check matches',data.unresolved]] as const).map(([key,label,n])=><button key={key} aria-pressed={key===coverage&&!family} onClick={()=>{quality(key);browse('')}}>{label} · {fmt(n)}</button>)}
      <button title="Download all flat labels in this scope and match filter" disabled={loading||!ordered.length} onClick={downloadLabels}><Download size={14}/>Labels</button></div>
+     {!family&&<div className="presets guideAudit"><b>Guide checks</b>{Object.entries(guideLabels).map(([id,label])=><button key={id} title={guideHelp[id]} aria-pressed={coverage==='guide:'+id} onClick={()=>{quality(coverage==='guide:'+id?'':'guide:'+id);browse('')}}>{label} · {fmt(data.guideCounts?.[id]||0)}</button>)}</div>}
+     {coverage.startsWith('guide:')&&<p>{guideHelp[coverage.slice(6)]} Counts are grouped linear channels and affiliates in this scope.</p>}
      <div className="crumbs"><button onClick={()=>browse('')}>All categories</button>{parts.map((p,j)=><button key={j} onClick={()=>browse(parts.slice(0,j+1).join(' | '))}><ChevronRight size={15}/>{p}</button>)}{family&&<button onClick={()=>{quality('review');browse('')}}><ArrowLeft size={15}/>Return to review</button>}</div>
      {path&&<p>Flat label: <b>{path}</b></p>}
      {coverage==='review'&&<><p>{family?'Sources are shown together for comparison, not joined.':'Similar identities that stayed separate. Expand a row for evidence.'} Different programs can mean different feeds.</p>
@@ -325,7 +330,14 @@ function Studio(){
        {c.Related>0&&<div className="reviewnote">{c.Held>0?c.Held+' additional source(s) held for review, not counted as backups.':c.HoldReason||c.Review}{!family&&<button onClick={()=>{go('directory');setProvider('');setScope('all');setFamily(c.Family);quality('review')}}>Compare {c.Related+1} rows</button>}</div>}
        <p>{c.Now||'No programme at snapshot time'}{c.Next&&' · Next: '+c.Next}</p>
        <p>{c.Sources.length} {c.Sources.length===1?'source':'sources'} · {new Set(c.Sources.map(s=>data.names[s.Group].Provider)).size} distinct provider(s) · Preview only, not ranked for playback</p>
-       {c.Sources.map((s,n)=><div className="source" key={n}><span><b>{s.Name}</b><small>{providerName(data.names[s.Group].Provider)} · {data.names[s.Group].Name||'Ungrouped'} · {s.Suggestion} ({s.Why})</small></span><span>{s.Evidence}</span></div>)}
+       {c.GuideStatus&&<p className="guideVerdict"><b>{guideLabels[c.GuideStatus]}</b> · {guideHelp[c.GuideStatus]}</p>}
+       {c.Sources.map((s,n)=><div key={n}>
+        <div className="source"><span><b>{s.Name}</b><small>{providerName(data.names[s.Group].Provider)} · {data.names[s.Group].Name||'Ungrouped'} · {s.Suggestion} ({s.Why})</small></span><span>{s.Evidence}</span></div>
+        {s.Guide&&<div className="nativeGuide">Original at snapshot: {s.Guide.Now||'No usable title'}{s.Guide.Next&&' · Next: '+s.Guide.Next}
+         {s.Guide.Fills?.length?<details><summary>{fmt(s.Guide.Fills.length)} borrowed listing{s.Guide.Fills.length===1?'':'s'} · 24-hour preview</summary>
+          {s.Guide.Fills.map(f=><p key={f.Start}><b>{f.Title}</b> · {when(f.Start)} to {when(f.Stop)}<br/>From {f.From} · {f.Proof}</p>)}
+         </details>:null}</div>}
+       </div>)}
       </section>}
      </div>)}</div>
      {!ids.length&&!loading&&<div className="empty"><Inbox size={28}/><b>No matches here</b><p>{sportsView?'No matching labels in this snapshot. Try all coverage or check the original provider groups.':'Try another filter or look through the original groups.'}</p>{sportsView&&<button onClick={resetSports}>Clear sports filters</button>}<button onClick={()=>{setProvider('');go('groups')}}>Browse provider groups</button></div>}

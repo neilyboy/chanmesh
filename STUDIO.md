@@ -1,5 +1,21 @@
 # Guide Studio
 
+## Directory guide checks
+
+Directory → Guide checks compares grouped linear channels and affiliates.
+Expand a row to see each source's own snapshot titles and any borrowed
+listings starting within the next 24 hours or in progress. Times are relative
+to the saved catalog. A fill is a Studio projection only, not an edit to XMLTV,
+game evidence, stream routing or player output.
+
+An empty slot requires another provider and either three matching distinct
+scheduled titles or an exact guide ID with two independently agreeing donors
+that also match on at least three distinct titles. Multiple resolutions from
+one provider count once. Occupied slots, including placeholders, are never
+overwritten. Ambiguous channel families and conflicting comparisons withhold
+fills. The categories describe rows, not individual listings: Gaps filled
+means at least one slot was filled, not that every source has a complete day.
+
 ## My Sports and Primetime
 
 Expand a timed, non-review matchup to star either team or the competition.

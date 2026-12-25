@@ -1,5 +1,10 @@
 :root{font:14px/1.45 Inter,ui-sans-serif,system-ui,sans-serif;color:#1d2c37;background:#f6f8f9;--muted:#667580;--border:#dfe6e8;--teal:#096957;--mint:#e2f3ed}
 *{box-sizing:border-box}
+.guideAudit,.nativeGuide{font-size:13px}
+.nativeGuide{color:var(--muted);margin:6px 0}
+.nativeGuide summary,.guideVerdict b{font-weight:600;color:var(--teal)}
+.nativeGuide summary{cursor:pointer;margin:7px 0}
+.nativeGuide details p{padding:7px 12px;border-left:2px solid var(--teal)}
 .sportModes{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
 .sportModes .presets{margin:0}
 .sportReset{font-weight:600;color:var(--teal);padding:6px}
