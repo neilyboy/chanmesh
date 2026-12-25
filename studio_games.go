@@ -296,6 +296,12 @@ func (i *studioIndex) boardAt(mode, league, q string, clock time.Time) gameResul
 	return i.filteredBoard(mode, league, q, clock, "", "", "")
 }
 func (i *studioIndex) filteredBoard(mode, league, q string, clock time.Time, window, provider, evidence string) gameResult {
+	return i.sportsBoard(mode, league, q, clock, window, provider, evidence, "")
+}
+
+func (i *studioIndex) sportsBoard(mode, league, q string, clock time.Time, window, provider, evidence, shelf string) gameResult {
+	year, month, day := clock.Date()
+	midnight := time.Date(year, month, day+1, 0, 0, 0, 0, clock.Location())
 	result := gameResult{Health: i.guideHealth, Clock: clock, Games: []studioGame{}, At: i.at, Counts: map[string]int{}, Leagues: map[string]int{}}
 	names := map[string]string{}
 	for _, p := range i.providers {
@@ -340,12 +346,8 @@ func (i *studioIndex) filteredBoard(mode, league, q string, clock time.Time, win
 			continue
 		}
 		game.Providers = len(providers)
-		result.Leagues[game.League]++
-		if league != "" && game.League != league {
-			continue
-		}
 		switch {
-		case game.Reason != "":
+		case game.Reason != "" || game.Start.IsZero():
 			game.Phase = "review"
 		case game.Start.After(clock.Add(time.Hour)):
 			game.Phase = "later"
@@ -357,6 +359,14 @@ func (i *studioIndex) filteredBoard(mode, league, q string, clock time.Time, win
 			game.Phase = "estimated"
 		}
 		flags := map[string]bool{"all": true, "matched": game.Providers > 1 && game.Reason == "", "review": game.Reason != "", "single": game.Providers == 1 && game.Reason == "", "upcoming": game.Reason == "" && game.Start.After(clock), "compare": len(game.Feeds) > 1, "now": game.Phase == "now", "soon": game.Phase == "soon"}
+		flags["today"] = flags["now"] || flags["upcoming"] && game.Start.Before(midnight)
+		if shelf != "" && !flags[shelf] {
+			continue
+		}
+		result.Leagues[game.League]++
+		if league != "" && game.League != league {
+			continue
+		}
 		for k, v := range flags {
 			if v {
 				result.Counts[k]++
@@ -380,7 +390,28 @@ func (i *studioIndex) gameList(w http.ResponseWriter, r *http.Request) {
 	if archive {
 		clock = i.at
 	}
-	result := i.filteredBoard(params.Get("mode"), params.Get("league"), strings.ToLower(strings.TrimSpace(params.Get("q"))), clock, params.Get("window"), params.Get("provider"), params.Get("evidence"))
+	shelf := params.Get("shelf")
+	if shelf != "" && shelf != "now" && shelf != "soon" && shelf != "today" {
+		http.Error(w, "Unknown sports category", 400)
+		return
+	}
+	if shelf != "" || params.Get("mode") == "summary" {
+		clock = now
+		archive = false
+	}
+	zone := params.Get("zone")
+	if zone == "" {
+		zone = "America/Chicago"
+	}
+	if loc, err := time.LoadLocation(zone); err == nil {
+		clock = clock.In(loc)
+	}
+	result := i.sportsBoard(params.Get("mode"), params.Get("league"), strings.ToLower(strings.TrimSpace(params.Get("q"))), clock, params.Get("window"), params.Get("provider"), params.Get("evidence"), shelf)
+	w.Header().Set("Cache-Control", "private, no-store")
+	if params.Get("mode") == "summary" {
+		textJSON(w, 200, result.Counts)
+		return
+	}
 	result.Archived, result.Stale = archive, stale
 	a, b := page(r, result.Found)
 	result.Games = result.Games[a:b]
@@ -388,6 +419,9 @@ func (i *studioIndex) gameList(w http.ResponseWriter, r *http.Request) {
 }
 func (i *studioIndex) auditGames() {
 	now := time.Now()
+	if loc, err := time.LoadLocation("America/Chicago"); err == nil {
+		now = now.In(loc)
+	}
 	current := i.boardAt("", "", "", now)
 	log.Printf("Schedule clock: snapshot=%s localCounts=%v", i.at.UTC().Format(time.RFC3339), current.Counts)
 	log.Printf("Game filters: threeHours=%d sixHours=%d sixHoursWithGuide=%d", i.filteredBoard("all", "", "", current.Clock, "3", "", "").Found, i.filteredBoard("all", "", "", current.Clock, "6", "", "").Found, i.filteredBoard("all", "", "", current.Clock, "6", "", "guide").Found)

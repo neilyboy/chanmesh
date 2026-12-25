@@ -1,5 +1,5 @@
 import {useEffect,useState} from 'react'
-import {ChevronLeft,ChevronRight,ChevronDown,Search,Trophy} from 'lucide-react'
+import {ChevronLeft,ChevronRight,ChevronDown,Search,Trophy,Radio,Clock,CalendarDays} from 'lucide-react'
 import './games.css'
 
 type Feed={Stop:string;Provider:string;Group:string;Name:string;Title:string;Edition:string;Evidence:string}
@@ -18,20 +18,49 @@ function phase(g:Game,b:Board){
 const fmt=(n:number)=>n.toLocaleString('en-US')
 const date=(t:string)=>new Date(t).toLocaleString('en-US',{weekday:'short',month:'short',day:'numeric'})
 const hour=(t:string)=>new Date(t).toLocaleString('en-US',{hour:'numeric',minute:'2-digit',timeZoneName:'short'})
-export default function GameCenter({onSports}:{onSports:()=>void}){
+const shelves=[
+ {id:'now',name:'Live Now',icon:Radio,help:'Games inside an active guide window. Listings drop out when guide coverage ends.'},
+ {id:'soon',name:'Starting Soon',icon:Clock,help:'Starts in the next 60 minutes, including starts after midnight.'},
+ {id:'today',name:'Today’s Games',icon:CalendarDays,help:'Underway now or starting before local midnight. Finished games drop out.'}
+]
+const zone=Intl.DateTimeFormat().resolvedOptions().timeZone||'America/Chicago'
+export function SportsShelves({active,choose,revision}:{active:string|boolean;choose:(id:string)=>void;revision:number}){
+ const [counts,set]=useState<Record<string,number>>()
+ useEffect(()=>{
+  let ac:AbortController|undefined
+  async function tick(){
+   if(document.hidden)return
+   ac?.abort()
+   const controller=ac=new AbortController()
+   try{
+    const res=await fetch('/studio/games?'+new URLSearchParams({mode:'summary',zone}),{signal:controller.signal})
+    if(!res.ok)throw Error()
+    const body=await res.json()
+    if(!controller.signal.aborted)set(body)
+   }catch{if(!controller.signal.aborted)set(undefined)}
+  }
+  void tick()
+  const timer=window.setInterval(tick,30000)
+  document.addEventListener('visibilitychange',tick)
+  return ()=>{ac?.abort();window.clearInterval(timer);document.removeEventListener('visibilitychange',tick)}
+ },[revision])
+ return <div className="sportsShelves"><h2>Sports</h2>{shelves.map(({id,name,icon:Icon,help})=><button key={id} title={help} className="rail" aria-pressed={active===id} onClick={()=>choose(id)}><Icon/>{name}<small>{counts?fmt(counts[id]||0):'…'}</small></button>)}</div>
+}
+export default function GameCenter({onSports,shelf,revision}:{onSports:()=>void;shelf:string;revision:number}){
+ const category=shelves.find(s=>s.id===shelf)
  const [board,show]=useState<Board>()
  const [mode,filter]=useState('all'),[league,choose]=useState(''),[q,search]=useState(''),[open,expand]=useState('')
  const [page,turn]=useState(0),[loading,load]=useState(true),[error,fail]=useState(false),[retry,reload]=useState(0)
  const [clock,setClock]=useState('auto')
  const [windowFilter,setWindow]=useState(''),[provider,setProvider]=useState(''),[evidence,setEvidence]=useState('')
- const request=new URLSearchParams({q,mode,league,clock,window:windowFilter,provider,evidence,offset:String(page*50)}).toString()
+ const request=new URLSearchParams({q,mode,league,clock,shelf,zone,window:windowFilter,provider,evidence,offset:String(page*50)}).toString()
  useEffect(()=>{
   if(board?.Archived)return
   const tick=()=>{if(!document.hidden)reload(n=>n+1)}
-  const timer=window.setInterval(tick,60000)
+  const timer=window.setInterval(tick,category?30000:60000)
   document.addEventListener('visibilitychange',tick)
   return ()=>{window.clearInterval(timer);document.removeEventListener('visibilitychange',tick)}
- },[board?.Archived])
+ },[board?.Archived,category])
  useEffect(()=>{
   const controller=new AbortController()
   load(true);fail(false)
@@ -48,20 +77,20 @@ export default function GameCenter({onSports}:{onSports:()=>void}){
    finally{if(!controller.signal.aborted)load(false)}
   },q?160:0)
   return ()=>{clearTimeout(timer);controller.abort()}
- },[request,retry])
+ },[request,retry,revision])
  function reset(){turn(0);expand('')}
  function clear(){reset();setWindow('');setProvider('');setEvidence('');filter('all');choose('');search('')}
  function move(n:number){turn(n);expand('');window.scrollTo(0,0)}
  return <div className="games">
-  <div className="heading"><div><h1>Game Center</h1>
-   <p>{board?'Saved catalog: '+stamp(board.At)+' · 48-hour window plus undated matchups':'Reading the lineup…'}</p></div>
+  <div className="heading"><div><h1>{category?.name||'Game Center'}</h1>
+   <p>{category?.help||(board?'Saved catalog: '+stamp(board.At)+' · 48-hour window plus undated matchups':'Reading the lineup…')}</p></div>
    <button className="slim" onClick={onSports}><Trophy size={16}/>All sports</button></div>
   {board&&<>
    <div className="gameclock">
     <div><b>{board.Archived?'Snapshot replay':'Current clock'} · {stamp(board.Clock)}</b>
-     <p>{board.Archived?'Times are relative to the saved catalog, not today.':'Rechecks saved schedules every minute while visible. No provider requests.'} Schedule only, not verified playback.</p>
+     <p>{category?zone+' · Updates every 30 seconds · Catalog: '+stamp(board.At):board.Archived?'Times are relative to the saved catalog, not today.':'Rechecks saved schedules every minute while visible. No provider requests.'} Schedule only, not verified playback.</p>
     </div>
-    <button onClick={()=>{setClock(board.Archived?'current':'snapshot');reset();filter('all')}}>{board.Archived?'Use current time':'Replay snapshot'}</button>
+    {!category&&<button onClick={()=>{setClock(board.Archived?'current':'snapshot');reset();filter('all')}}>{board.Archived?'Use current time':'Replay snapshot'}</button>}
    </div>
    {board.Stale&&<p className="held">The saved catalog is outside the freshness window. Recent schedule changes may be missing.</p>}
    <details className="guidehealth"><summary>Provider guide coverage · {board.Health?.length||0} providers</summary>
@@ -74,16 +103,16 @@ export default function GameCenter({onSports}:{onSports:()=>void}){
    </details>
   </>}
   <div className="sportfilters">
-   <select aria-label="Game window" value={windowFilter} onChange={e=>{reset();setWindow(e.target.value);if(mode==='review')filter('all')}}>
+   {!category&&<select aria-label="Game window" value={windowFilter} onChange={e=>{reset();setWindow(e.target.value);if(mode==='review')filter('all')}}>
     <option value="">All times & undated</option><option value="timed">Timed · no review cases</option>
     {[3,6,12,24].map(n=><option key={n} value={n}>Underway + next {n} hours</option>)}
-   </select>
+   </select>}
    <select aria-label="Game provider" value={provider} onChange={e=>{reset();setProvider(e.target.value)}}><option value="">Any provider</option>{board?.Health?.map((h,i)=><option key={i}>{h.Name}</option>)}</select>
    <select aria-label="Timing source" value={evidence} onChange={e=>{reset();setEvidence(e.target.value)}}><option value="">All timing sources</option><option value="guide">Has guide feed</option><option value="label">Has label-based feed</option></select>
    <button className="sportReset" onClick={clear}>Reset filters</button>
   </div>
   {(provider||evidence)&&<p className="ghelp">Matching games keep all available feeds for comparison.</p>}
-  <div className="presets">{tabs.map(([id,label])=><button key={id} aria-pressed={mode===id} onClick={()=>{reset();if(id==='review')setWindow('');filter(id)}}>{label} · {fmt(board?.Counts[id]||0)}</button>)}</div>
+  <div className="presets">{tabs.filter(([id])=>!category||['all','matched','compare','single'].includes(id)||shelf==='today'&&['now','soon','upcoming'].includes(id)).map(([id,label])=><button key={id} aria-pressed={mode===id} onClick={()=>{reset();if(id==='review')setWindow('');filter(id)}}>{label} · {fmt(board?.Counts[id]||0)}</button>)}</div>
   <p className="ghelp">{mode==='review'?'These feeds need a schedule or identity check. Similar names alone do not confirm the same game.':'Compare listings by opponents, competition and start time. Provider counts are not verified backups. Expand a row to see each broadcast.'}</p>
   <section className="table">
    <div className="tools"><label><Search size={17}/><input type="search" aria-label="Search games" placeholder="Team, matchup or provider" value={q} onChange={e=>{reset();search(e.target.value)}}/></label>

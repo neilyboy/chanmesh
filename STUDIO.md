@@ -1,5 +1,20 @@
 # Guide Studio
 
+## Dynamic sports categories
+
+In My guide, the Sports shortcuts count consolidated matchups, not feeds.
+Live Now requires a current guide window. Starting Soon shows the next
+60 minutes, even across midnight. Today’s Games includes ongoing games
+and remaining starts before midnight in the browser time zone. The three
+counts overlap. A label-only start can appear ahead of time but does not
+establish live status. Expired feeds drop out individually.
+
+The sidebar and open category recheck saved metadata every 30 seconds
+while visible and on return. The categories always use the current clock,
+even if Game Center was set to replay. Uncertain games stay in Needs review.
+These are Studio views only: no playlist changes, stream probes or new
+provider requests. Scheduled times cannot confirm actual playback.
+
 ## Sports filters
 
 Sports, Sports extras and All sports combine feed type, schedule evidence,

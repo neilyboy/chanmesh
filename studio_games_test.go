@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -8,6 +9,67 @@ import (
 )
 
 var fixtureAt = time.Date(2026, 12, 24, 16, 0, 0, 0, time.UTC)
+
+func TestDynamicShelves(t *testing.T) {
+	idx := makeStudio(gameFixture(), fixtureAt, "")
+	original := idx.board("matched", "NBA", "").Games[0]
+	idx.games = []*studioGame{&original}
+	at := original.Start
+	check := func(clock time.Time, now, soon, today int) {
+		t.Helper()
+		for shelf, want := range map[string]int{"now": now, "soon": soon, "today": today} {
+			b := idx.sportsBoard("all", "", "", clock, "", "", "", shelf)
+			if b.Found != want || b.Counts["all"] != want || b.Leagues["NBA"] != want || idx.boardAt("summary", "", "", clock).Counts[shelf] != want {
+				t.Fatalf("%s at %v got %+v want %d", shelf, clock, b, want)
+			}
+		}
+	}
+	check(at.Add(-time.Hour-time.Second), 0, 0, 1)
+	check(at.Add(-time.Hour), 0, 1, 1)
+	check(at, 1, 0, 1)
+	check(at.Add(3*time.Hour), 0, 0, 0)
+	original.Reason = "Replay or related coverage"
+	check(at, 0, 0, 0)
+	original.Reason = ""
+	for j := range original.Feeds {
+		original.Feeds[j].Evidence = "Label"
+	}
+	check(at, 0, 0, 0)
+	check(at.Add(-time.Minute), 0, 1, 1)
+	for j := range original.Feeds {
+		idx.draft.Routes[original.Feeds[j].groupID] = "Hidden"
+	}
+	check(at.Add(-time.Minute), 0, 0, 0)
+	idx.draft.Routes = map[string]string{}
+	zone, err := time.LoadLocation("America/Chicago")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []time.Time{time.Date(2026, 3, 8, 0, 0, 0, 0, zone), time.Date(2026, 11, 1, 0, 0, 0, 0, zone)} {
+		midnight := d.AddDate(0, 0, 1)
+		original.Start = midnight
+		for j := range original.Feeds {
+			original.Feeds[j].Evidence = "Guide"
+			original.Feeds[j].Stop = midnight.Add(time.Hour)
+		}
+		check(d, 0, 0, 0)
+		check(midnight.Add(-15*time.Minute), 0, 1, 0)
+		check(midnight, 1, 0, 1)
+		original.Start = midnight.Add(-time.Minute)
+		check(d, 0, 0, 1)
+		check(midnight, 1, 0, 1)
+	}
+}
+func TestShelvesIgnoreArchivedClock(t *testing.T) {
+	i := makeStudio(gameFixture(), fixtureAt, "")
+	i.at = time.Now().Add(-72 * time.Hour)
+	w := httptest.NewRecorder()
+	i.gameList(w, httptest.NewRequest("GET", "/studio/games?shelf=today&clock=snapshot&zone=America%2FChicago", nil))
+	var got gameResult
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got.Archived || !got.Stale || time.Since(got.Clock) > time.Minute {
+		t.Fatal("unexpected category clock", err, got.Clock)
+	}
+}
 
 func TestGameTimeZones(t *testing.T) {
 	key, _ := gameTeams("CHI vs GB 2026-12-24 12:00 CT", "NFL")
