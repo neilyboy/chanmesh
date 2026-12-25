@@ -203,6 +203,7 @@ func (f *Fetcher) xtream(ctx context.Context, p *Provider) ([]Source, error) {
 		return nil, err
 	}
 	p.Expiry, p.Active, p.AccountMax = account.User.Expiry.number(), max(0, int(account.User.Active.number())), max(0, int(account.User.Max.number()))
+	p.AccountChecked = time.Now()
 	p.AccountStatus = strings.TrimSpace(account.User.Status)
 	p.AccountTrial = account.User.Trial == "1" || account.User.Trial == "true"
 	if account.User.Auth != "1" {

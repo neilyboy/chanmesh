@@ -3,10 +3,12 @@ import { createRoot } from 'react-dom/client'
 import type { FormEvent, ReactNode } from 'react'
 import { Activity, ArrowRight, Bell, Boxes, ChevronLeft, ChevronRight, CircleCheck, Globe2, Layers, ListFilter, Monitor, Plus, RadioTower, RefreshCw, Search, Server, Settings2, ShieldCheck, Split, Tv, X } from 'lucide-react'
 import './style.css'
+import {Moon,Sun} from 'lucide-react'
+import {useTheme} from './theme'
 
 const EmojiPicker = lazy(()=>import('./EmojiPicker'))
 
-type Provider = {LastGuideAttempt:string;LastGuideSuccess:string;GuideEligible:string;MetadataPause:string;GuideFailures:number;PauseReason:string;ID:string;Name:string;Kind:string;Origin:string;Enabled:boolean;HasEPG:boolean;Error:string;GuideError:string;Priority:number;RefreshMinutes:number;MaxConnections:number;Streams:number;GuideChannels:number;Active:number;AccountMax:number;AccountStatus:string;AccountTrial:boolean;Expiry:number;LastSuccess:string;Next:string}
+type Provider = {AccountChecked:string;LastGuideAttempt:string;LastGuideSuccess:string;GuideEligible:string;MetadataPause:string;GuideFailures:number;PauseReason:string;ID:string;Name:string;Kind:string;Origin:string;Enabled:boolean;HasEPG:boolean;Error:string;GuideError:string;Priority:number;RefreshMinutes:number;MaxConnections:number;Streams:number;GuideChannels:number;Active:number;AccountMax:number;AccountStatus:string;AccountTrial:boolean;Expiry:number;LastSuccess:string;Next:string}
 type Category = {Key:string;Name:string;Override:string;Number:number;Order:number;Hidden:boolean;Dynamic:boolean;FirstSeen:string;LastSeen:string}
 type Source = {Evidence:string;ID:string;Provider:string;Name:string;Group:string;TVG:string;Match:string;Placement:string}
 type HiddenSource = {ID:string;Provider:string;Name:string;Group:string;Reason:string;Detail:string;Canonical:string;Channel:number}
@@ -82,6 +84,7 @@ function Field({label,hint,children}:{label:string;hint?:string;children:ReactNo
 function arrayPage<T>():Page<T> {return {items:[],total:0}}
 
 function App() {
+  const [dark,setDark]=useTheme()
   const [data,setData]=useState<State>()
   const [section,setSection]=useState<Section>(()=>nav.find(n=>n.id===location.hash.slice(1))?.id || 'dashboard')
   const [notice,setNotice]=useState('')
@@ -135,7 +138,7 @@ function App() {
       <div className="rail-bottom"><span className={'dot '+(live?'':'offline')}/><div>{live?'Live connection':'Connecting'}<small>Self-hosted workspace</small></div></div>
     </aside>
     <main className="workspace">
-      <div className="top"><span>Workspace <ChevronRight size={13}/> <b>{title}</b></span><Pill tone={live?'green':'neutral'}><span className="dot"/>{live?'Live updates':'Reconnecting'}</Pill></div>
+      <div className="top"><span><span className="crumb">Workspace <ChevronRight size={13}/></span><b>{title}</b></span><div className="top-actions"><Pill tone={live?'green':'neutral'}><span className="dot"/>{live?'Live updates':'Reconnecting'}</Pill><button className="icon" aria-label={dark?'Switch to light theme':'Switch to dark theme'} title={dark?'Light theme':'Dark theme'} onClick={()=>setDark(!dark)}>{dark?<Sun size={18}/>:<Moon size={18}/>}</button></div></div>
       <div className="content">
         {data && 'preview' in data && data.preview===true && <div className="banner warn">Preview · Changes stay in this copy. Provider sync, playback and notifications are off.</div>}
         {problem&&<div className="banner error" role="alert">{problem}<button title="Dismiss error" className="icon" onClick={()=>setProblem('')}><X size={17}/></button></div>}
@@ -397,14 +400,15 @@ function Providers({data,run}:View) {
       </form>
     </Card>}
     {error&&<div role="alert" className="banner error">Provider monitor unavailable: {error}</div>}
-    <Card title="Connected providers" caption="Drain blocks new reservations without stopping active feeds. The number shows slots in use.">
+    <Card title="Connected providers" caption="ChanMesh checks local slots every 5 seconds. The provider snapshot can include other apps and stays unchanged until the next account check.">
       {data.providers.length?data.providers.map(p=><div key={p.ID} className="line provider-line">
         <span className="tile-icon"><Server size={17}/></span>
         <div className="grow"><b>{p.Name}</b><small>{p.Kind.toUpperCase()} · {p.Origin} · {fmt.format(p.Streams)} sources · {fmt.format(p.GuideChannels)} guide IDs</small>
           <small>Catalog · {p.RefreshMinutes} min · Last success: {stamp(p.LastSuccess)} · Next: {p.Enabled?stamp(p.Next):'Paused'}</small>
           {(p.Kind==='xtream'||p.HasEPG)&&<small>EPG · Last attempt: {stamp(p.LastGuideAttempt)} · Last success: {p.LastGuideSuccess.startsWith('0001')?'Not recorded':stamp(p.LastGuideSuccess)} · Eligible: {p.Enabled?(Date.parse(p.GuideEligible)>Date.now()?stamp(p.GuideEligible):'Next catalog refresh'):'Paused'}{p.GuideFailures>0?' · Consecutive failures: '+p.GuideFailures:''}</small>}
           {Date.parse(p.MetadataPause)>Date.now()&&<small className="warn">Background requests paused until {stamp(p.MetadataPause)} · {p.PauseReason}</small>}
-          {p.Kind==='xtream'&&<small>{p.AccountStatus||'Status unknown'}{p.AccountTrial?' (trial)':''} · {p.Active}/{p.AccountMax||'—'} active · Expires {p.Expiry?new Date(p.Expiry*1000).toLocaleDateString():'—'}</small>}
+          <small className="local-load">ChanMesh now · {error||!ops?.Loads[p.ID]?'Unavailable':ops.Disabled?'Playback disabled':ops.Loads[p.ID].Used+' / '+ops.Loads[p.ID].Limit+' slots in use'}</small>
+          {p.Kind==='xtream'&&<><small>Provider snapshot · {p.Active} / {p.AccountMax||'unknown'} connections · {p.AccountChecked&&!p.AccountChecked.startsWith('0001')?stamp(p.AccountChecked):'Check time unavailable'}</small><small>Account · {p.AccountStatus||'Status unknown'}{p.AccountTrial?' (trial)':''} · Expires {p.Expiry?new Date(p.Expiry*1000).toLocaleDateString():'Unknown'}</small></>}
           {(p.Error||p.GuideError)&&<small className="warn">{[p.Error,p.GuideError].filter(Boolean).join(' · ')}</small>}
         </div>
         <Health p={p}/>

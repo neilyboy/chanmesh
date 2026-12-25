@@ -7,11 +7,7 @@ import {Sun,Moon,SlidersHorizontal,FolderTree,Download} from 'lucide-react'
 import {Radio,LockKeyhole,MonitorPlay} from 'lucide-react'
 const packIcons:Record<string,typeof Tv>={'All sports':Trophy,'Streaming':MonitorPlay,'Sports extras':Trophy,'Music & radio':Radio,'Events & PPV':CalendarDays,'24/7 channels':Clock,'Adult 18+':LockKeyhole}
 
-function setTheme(dark:boolean){
- document.documentElement.dataset.theme=dark?'dark':'light'
- try{localStorage.setItem('studio.theme',dark?'dark':'light')}catch{}
-}
-try{setTheme(localStorage.getItem('studio.theme')!=='light')}catch{setTheme(true)}
+import {useTheme} from './theme'
 
 type Group={ID:string;Provider:string;Name:string;Count:number;Examples:string[];Route:string}
 type Source={Group:string;Name:string;Suggestion:string;Why:string;Evidence:string;Guide?:{Agreement?:number;Now:string;Next:string;Fills?:{Start:string;Stop:string;Title:string;From:string;Proof:string}[]}}
@@ -73,7 +69,7 @@ function ChangeInbox({mirror,visit}:{mirror:Mirror;visit:(g:Group)=>void}){
 }
 function Studio(){
  const favorites=useSportsPicks()
- const [dark,setDark]=useState(document.documentElement.dataset.theme==='dark')
+ const [dark,setDark]=useTheme()
  const [data,setData]=useState<Result & Directory & {manual:boolean}>()
  const [path,setPath]=useState('')
  const [scope,setScope]=useState('all')
@@ -102,6 +98,7 @@ function Studio(){
  const [open,expand]=useState('')
  const [message,notify]=useState('')
  const [failure,fail]=useState('')
+ const [building,buildingNow]=useState(false)
  const [saving,save]=useState(false)
  const [loading,load]=useState(true)
  const [refresh,reload]=useState(0)
@@ -135,18 +132,29 @@ function Studio(){
  useEffect(()=>{
   const controller=new AbortController()
   load(true)
-  const timer=window.setTimeout(async()=>{
+  let retry=0
+  fail('')
+  const read=async()=>{
    try{
-    const resp=await fetch('/studio/list?'+request,{signal:controller.signal})
-    if(!resp.ok)throw Error('Could not load the guide. Refresh to sign in again.')
+    const resp=await fetch('/studio/list?wait=short&'+request,{signal:controller.signal})
+    if(controller.signal.aborted)return
+    if(resp.status===202){
+     buildingNow(true)
+     retry=window.setTimeout(()=>{retry=0;void read()},3000)
+     return
+    }
+    if(resp.status===401)throw Error('Sign in again to open Guide Studio.')
+    if(resp.status===503)throw Error('The saved catalog could not be verified. Your published lineup has not changed.')
+    if(!resp.ok)throw Error('Guide Studio returned HTTP '+resp.status+'. Try again.')
     const result:Result & Directory & {manual:boolean}=await resp.json()
     if(controller.signal.aborted)return
     if(page>0&&result.found<=page*50){setPage(Math.max(0,Math.ceil(result.found/50)-1));return}
     setData(result);fail('')
    }catch(e){if(!controller.signal.aborted)fail((e as Error).message)}
-   finally{if(!controller.signal.aborted)load(false)}
-  },q?135:0)
-  return ()=>{clearTimeout(timer);controller.abort()}
+   finally{if(!controller.signal.aborted&&!retry){load(false);buildingNow(false)}}
+  }
+  const timer=window.setTimeout(read,q?135:0)
+  return ()=>{clearTimeout(timer);clearTimeout(retry);controller.abort()}
  },[request,refresh])
  useEffect(()=>{if(!message)return;const id=setTimeout(()=>notify(''),4000);return()=>clearTimeout(id)},[message])
  useEffect(()=>{
@@ -179,7 +187,7 @@ function Studio(){
    notify(action==='mode'?(data.manual?'Suggestions included':'Only your picks are included'):action==='undo'?'Last change undone':action==='clear'?'Original suggestions restored':value?'Saved to '+value:'Automatic sorting restored')
   }catch(e){fail((e as Error).message)}finally{save(false)}
  }
- if(!data)return <div className="splash">{failure||'Preparing your guide…'}{failure&&<button onClick={()=>reload(x=>x+1)}>Retry</button>}</div>
+ if(!data)return <div className="studio-loading"><section role="status"><h2>Guide Studio</h2><p>{failure||(building?'Grouping channels and checking the saved guide. This can take a minute after a refresh.':'Opening your saved guide…')}</p>{!failure&&<progress aria-label="Preparing guide"/>}{failure&&<button onClick={()=>reload(x=>x+1)}>Retry</button>}{location.pathname==='/studio.html'&&<a href="/#dashboard">Back to Operations</a>}</section></div>
  const raw=view==='groups'
  const guide=view==='guide'
  const inside=guide&&!pack
@@ -208,13 +216,14 @@ function Studio(){
  return <>
   <header><div className="brand"><img src="/mesh.svg" width="34" height="34" alt=""/>ChanMesh<span>Studio</span></div>
    <nav>{views.map(([key,label,Icon])=><button key={key} aria-pressed={key===view||key==='groups'&&!!group} onClick={()=>{setProvider('');go(key);if(key==='guide')setPack('full')}}><Icon size={17}/>{label}{key!=='directory'&&<small>{fmt(metrics[key])}</small>}</button>)}</nav>
-   <div className="prefs"><button className="theme" aria-label={dark?'Switch to light theme':'Switch to dark theme'} title={dark?'Light theme':'Dark theme'} onClick={()=>{setTheme(!dark);setDark(!dark)}}>{dark?<Sun size={18}/>:<Moon size={18}/>}</button>
+   <div className="prefs"><button className="theme" aria-label={dark?'Switch to light theme':'Switch to dark theme'} title={dark?'Light theme':'Dark theme'} onClick={()=>setDark(!dark)}>{dark?<Sun size={18}/>:<Moon size={18}/>}</button>
    <button className="draft" onClick={()=>explain(!info)} aria-expanded={info}><span/>Private draft<Info size={15}/></button></div>
   </header>
   {info&&<section className="note"><b>How this draft works</b><p>This is a new sort of {fmt(data.raw)} saved listings across {data.providers.length} providers. Local matches use call sign, network and market. Other matches use names and guide evidence. Multiple sources are candidates, not playback checks.</p>
     <p>Catalog timestamp: {when(data.at)}. Nothing here updates your players or contacts a provider. A channel choice takes priority over a group choice.</p>
     {mirror?.Integrated?<p>Using the saved Operations catalog. Edits stay in this encrypted draft, separate from the published lineup.</p>:mirror?.Enabled&&<p>Read-only production mirror · Last check: {when(mirror.Checked)} · Applied: {when(mirror.Applied)} · Latest change: {mirror.NewGroups} new groups, {mirror.RemovedGroups} removed. Your draft stays in Studio.</p>}
     <button onClick={()=>explain(false)}>Close</button></section>}
+  {building&&<div className="syncbar" role="status">Updating the guide from the saved catalog…</div>}
   <main>
    <aside>
     {directory?<><h2>Browse by category</h2><button className="rail" aria-pressed={!path&&!family} onClick={()=>browse('')}><FolderTree/>All categories</button>

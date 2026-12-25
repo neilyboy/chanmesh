@@ -21,6 +21,7 @@ type providerForm struct {
 var errReviewNotFound = errors.New("review group is no longer pending")
 
 type providerView struct {
+	AccountChecked                                                                       time.Time
 	LastGuideAttempt, LastGuideSuccess, GuideEligible, MetadataPause                     time.Time
 	GuideFailures                                                                        int
 	PauseReason                                                                          string
@@ -38,7 +39,7 @@ func publicProvider(p *Provider) providerView {
 	if u, e := webURL(p.URL); e == nil {
 		origin = u.Hostname()
 	}
-	return providerView{p.LastGuideAttempt, p.LastGuideSuccess, p.guideEligible(), p.MetadataPause, p.GuideFailures, p.PauseReason, p.AccountStatus, p.AccountTrial, p.ID, p.Name, p.Kind, origin, p.Error, p.GuideError, p.Enabled, p.EPG != "", p.MaxConnections, p.Priority, p.RefreshMinutes, p.Active, p.AccountMax, len(p.Streams), len(p.Guide), p.Expiry, p.LastAttempt, p.LastSuccess, p.Next}
+	return providerView{p.AccountChecked, p.LastGuideAttempt, p.LastGuideSuccess, p.guideEligible(), p.MetadataPause, p.GuideFailures, p.PauseReason, p.AccountStatus, p.AccountTrial, p.ID, p.Name, p.Kind, origin, p.Error, p.GuideError, p.Enabled, p.EPG != "", p.MaxConnections, p.Priority, p.RefreshMinutes, p.Active, p.AccountMax, len(p.Streams), len(p.Guide), p.Expiry, p.LastAttempt, p.LastSuccess, p.Next}
 }
 
 type sourceView struct{ ID, Provider, Name, Group, TVG, Match, Placement, Evidence string }
@@ -708,6 +709,7 @@ func updateProvider(previous *Provider, id string, form providerForm) (*Provider
 	if previous != nil && (p.URL != previous.URL || p.Kind != previous.Kind || p.Username != previous.Username || p.Password != previous.Password || p.EPG != previous.EPG) {
 		if p.URL != previous.URL || p.Kind != previous.Kind || p.Username != previous.Username || p.Password != previous.Password {
 			p.AccountStatus, p.AccountTrial, p.Expiry, p.Active, p.AccountMax = "", false, 0, 0, 0
+			p.AccountChecked = time.Time{}
 		}
 		p.LastGuideAttempt = time.Time{}
 		p.LastGuideSuccess = time.Time{}
@@ -767,7 +769,7 @@ func (a *App) readAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		textJSON(w, 200, map[string]any{"Version": provider.PendingVersion, "Count": len(provider.PendingStreams), "Missing": len(missing), "Examples": missing[:min(50, len(missing))]})
 	case "/api/library":
-		textJSON(w,200,a.vod.coverage(s,r,a.preview))
+		textJSON(w, 200, a.vod.coverage(s, r, a.preview))
 	case "/api/operations":
 		engine, _ := a.tuner.(*StreamEngine)
 		textJSON(w, 200, operations(s, engine, time.Now()))

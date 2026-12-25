@@ -98,8 +98,50 @@ func (a *App) integratedStudio() http.Handler {
 		last = stamp
 		return nil
 	}
+	// A large cold index can exceed a proxy timeout. Let interactive clients
+	// check back without cancelling or duplicating that build.
+	type job struct {
+		done chan struct{}
+		err  error
+	}
+	var gate sync.Mutex
+	var pending *job
 	return a.authorize(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if err := prepare(); err != nil {
+		gate.Lock()
+		work := pending
+		if work == nil {
+			work = &job{done: make(chan struct{})}
+			pending = work
+			go func() {
+				defer func() {
+					if recover() != nil {
+						work.err = errors.New("guide build failed")
+					}
+					gate.Lock()
+					pending = nil
+					close(work.done)
+					gate.Unlock()
+				}()
+				work.err = prepare()
+			}()
+		}
+		gate.Unlock()
+		var timeout <-chan time.Time
+		if r.Method == "GET" && r.URL.Path == "/studio/list" && r.URL.Query().Get("wait") == "short" {
+			t := time.NewTimer(time.Second)
+			defer t.Stop()
+			timeout = t.C
+		}
+		select {
+		case <-work.done:
+		case <-r.Context().Done():
+			return
+		case <-timeout:
+			w.Header().Set("Retry-After", "3")
+			textJSON(w, http.StatusAccepted, map[string]bool{"building": true})
+			return
+		}
+		if work.err != nil {
 			textJSON(w, 503, map[string]string{"error": "Studio could not verify the saved catalog"})
 			return
 		}

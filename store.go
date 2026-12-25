@@ -40,6 +40,7 @@ type Provider struct {
 	Failures         int
 	Expiry           int64
 	Active           int
+	AccountChecked   time.Time
 	AccountMax       int
 	AccountStatus    string
 	AccountTrial     bool

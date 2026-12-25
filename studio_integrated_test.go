@@ -9,6 +9,38 @@ import (
 	"time"
 )
 
+func TestIntegratedStudioBusyRetry(t *testing.T) {
+	db, err := openStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.db.Close()
+	db.state = directoryFixture()
+	a := App{store: db, preview: true, admin: sha256.Sum256([]byte("fixture-only"))}
+	h := a.handler()
+	request := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", "/studio/list?wait=short", nil)
+		req.SetBasicAuth("admin", "fixture-only")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		return w
+	}
+	tx, err := db.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	busy := request()
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if busy.Code != 202 || busy.Header().Get("Retry-After") != "3" {
+		t.Fatal("cold index should report progress")
+	}
+	if w := request(); w.Code != 200 || !strings.Contains(w.Body.String(), `"raw":10`) {
+		t.Fatal("retry did not finish")
+	}
+}
+
 func TestIntegratedStudioIsolation(t *testing.T) {
 	db, err := openStore(t.TempDir())
 	if err != nil {
