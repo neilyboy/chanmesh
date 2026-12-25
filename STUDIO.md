@@ -1,5 +1,16 @@
 # Guide Studio
 
+## What's new
+
+After the first mirror import, open What's new to compare all provider
+listings with the original Studio snapshot. This is a net comparison, not
+an event log: reverted changes disappear. The baseline survives restarts
+until the underlying snapshot is replaced. Search both old and current labels.
+Group changes count separately from individual listings. A reused unique
+provider ID indicates a changed label or group, not proof of station identity.
+Missing or repeated IDs are compared by occurrence, without guessing moves.
+Restricted groups are hidden by default. Schedule-only updates do not count.
+
 ## Optional read-only catalog mirror
 
 Start with a working snapshot preview and its separate draft volume. Set

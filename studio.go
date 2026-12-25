@@ -96,7 +96,10 @@ type studioGroup struct {
 	Examples           []string
 	search             string
 }
-type studioSource struct{ Group, Name, Suggestion, Why, Evidence string }
+type studioSource struct {
+	Group, Name, Suggestion, Why, Evidence string
+	sourceID                               string
+}
 type studioChannel struct {
 	Sports              []string `json:",omitempty"`
 	schedule            string
@@ -250,7 +253,7 @@ func makeStudio(s *State, at time.Time, market string) *studioIndex {
 			if key != "" {
 				idx.aliases[studioID("c", oldKey+"\x00"+pr.ID+"\x00"+src.ID)] = row.ID
 			}
-			row.Sources = append(row.Sources, studioSource{g.ID, src.Name, cat, why, evidence})
+			row.Sources = append(row.Sources, studioSource{g.ID, src.Name, cat, why, evidence, src.ID})
 			if cat != "Hidden" {
 				board.collect(row, g, src, guide, at)
 			}
@@ -734,6 +737,7 @@ func runStudio(db *Store, addr, pass string) {
 	root := http.NewServeMux()
 	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { textJSON(w, 200, map[string]string{"status": "ok"}) })
 	feed := &studioFeed{current: idx, dir: os.Getenv("STUDIO_EXCHANGE"), market: zipMarket(os.Getenv("STUDIO_ZIP"))}
+	root.Handle("GET /studio/changes", app.authorize(http.HandlerFunc(feed.changes)))
 	root.Handle("GET /studio/list", app.authorize(feed.serve((*studioIndex).list)))
 	root.Handle("GET /studio/games", app.authorize(feed.serve((*studioIndex).gameList)))
 	root.Handle("POST /studio/edit", app.authorize(feed.serve((*studioIndex).edit)))

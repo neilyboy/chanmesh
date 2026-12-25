@@ -1,5 +1,20 @@
 :root{font:14px/1.45 Inter,ui-sans-serif,system-ui,sans-serif;color:#1d2c37;background:#f6f8f9;--muted:#667580;--border:#dfe6e8;--teal:#096957;--mint:#e2f3ed}
 *{box-sizing:border-box}
+.inboxOpen,.inboxRow button,.inbox .privateDelta{display:inline-flex;gap:5px;align-items:center;color:var(--teal);font-weight:600;font-size:13px}
+.inboxOpen{margin:0 0 15px;background:var(--mint);padding:8px 12px;border-radius:8px}
+dialog.inbox{background:var(--panel,#fff);color:inherit;border:1px solid var(--border);border-radius:16px;width:min(800px,96vw);padding:20px;box-shadow:0 18px 70px #0003}
+.inbox::backdrop{background:#020b18aa}
+.inboxTop,.inboxTools{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.inboxTop h2{font-size:22px;margin:0;letter-spacing:-.5px;text-transform:none;color:inherit}
+.inboxTop button{padding:7px}
+.inbox p,.inbox small,.inboxTop span{color:var(--muted);font-size:13px;display:block}
+.inboxTools input,.inboxTools select{padding:10px;background:transparent;border:1px solid var(--border);border-radius:8px;color:inherit;font:inherit;min-width:0}
+.inboxTools input{flex:1 1 200px}
+.inboxList{height:48vh;overflow:auto;overscroll-behavior:contain;margin:12px 0;border-block:1px solid var(--border)}
+.inboxRow{display:grid;grid-template-columns:110px 1fr auto;padding:14px 0;gap:10px;align-items:center;border-bottom:1px solid var(--border);overflow-wrap:anywhere}
+.inboxRow strong{color:var(--teal);font-size:12px}
+.inbox .privateDelta{margin-top:10px}
+@media(max-width:600px){.inboxRow{grid-template-columns:1fr}.inboxRow button{justify-self:start}}
 .syncbar .held{color:#a24312}
 [data-theme=dark] .syncbar .held{color:#ffbc80}
 .syncbar{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px;margin-bottom:14px;font-size:12px;color:var(--teal)}

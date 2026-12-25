@@ -26,6 +26,47 @@ const fmt=(v:number)=>v.toLocaleString('en-US')
 const when=(date:string)=>date.startsWith('0001')?'Unavailable':new Date(date).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})
 const color=(name:string)=>['#3d6699','#7363a2','#a36542','#33837b','#677e43','#a35171'][[...name].reduce((s,ch)=>s+ch.charCodeAt(0),0)%6]
 
+type Delta={Kind:string;Name:string;Before:string;Group:string;GroupID:string;Provider:string;Restricted:boolean}
+function ChangeInbox({mirror,visit}:{mirror:Mirror;visit:(g:Group)=>void}){
+ const dialog=useRef<HTMLDialogElement>(null)
+ const [open,show]=useState(false),[privateRows,reveal]=useState(false)
+ const [query,search]=useState(''),[kind,filter]=useState(''),[page,jump]=useState(0)
+ const [error,fail]=useState(false)
+ const [result,set]=useState<{items:Delta[];total:number;counts:Record<string,number>;hidden:number}>()
+ useEffect(()=>{
+  if(!open)return
+  const ac=new AbortController()
+  set(undefined);fail(false)
+  const timer=setTimeout(async()=>{
+   try{
+    const url=new URLSearchParams({kind,q:query,offset:String(page*40),restricted:privateRows?'1':'0'})
+    const response=await fetch('/studio/changes?'+url,{signal:ac.signal})
+    if(!response.ok)throw Error()
+    const body=await response.json()
+    if(!ac.signal.aborted)set(body)
+   }catch{if(!ac.signal.aborted)fail(true)}
+  },150)
+  return ()=>{clearTimeout(timer);ac.abort()}
+ },[open,privateRows,query,page,kind,mirror.Applied])
+ return <><button className="inboxOpen" onClick={()=>{show(true);dialog.current?.showModal()}}><Inbox size={16}/> What’s new · {fmt(mirror.Changes)}</button>
+ <dialog className="inbox" ref={dialog} aria-label="Catalog changes" onClose={()=>{show(false);set(undefined);reveal(false);search('');filter('');jump(0)}}>
+  <div className="inboxTop"><h2>What’s new</h2><button aria-label="Close changes" onClick={()=>dialog.current?.close()}><X size={20}/></button></div>
+  <p>Net changes since {when(mirror.Baseline)} across all original groups. Group and listing changes count separately.</p>
+  <div className="inboxTools">
+   <input aria-label="Search changes" autoFocus placeholder="Provider, group or listing" value={query} onChange={e=>{search(e.target.value);jump(0)}}/>
+   <select aria-label="Change type" value={kind} onChange={e=>{filter(e.target.value);jump(0)}}><option value="">All changes</option>
+   {['New group','Removed group','Added','Moved','Label changed','Removed','Event update'].map(k=><option key={k}>{k}</option>)}</select>
+  </div>
+  {result&&(privateRows||result.hidden>0)&&<button className="privateDelta" onClick={()=>{if(privateRows||confirm('Include restricted and disabled listings in this view?')){set(undefined);reveal(!privateRows);jump(0)}}}>{privateRows?'Hide restricted changes':fmt(result.hidden)+' restricted changes hidden · Show'}</button>}
+  <div className="inboxList" key={page+kind+query}>
+   {!result?<p role="status">{error?'Changes unavailable. Close and reopen to retry.':'Loading changes…'}</p>:!result.items.length?<p>No changes on this page.</p>:result.items.map((c,i)=><div className="inboxRow" key={i}>
+    <strong>{c.Kind}</strong><div><b>{c.Name}</b><small>{c.Provider} · {c.Group||'Ungrouped'}</small>{c.Before&&<small>Previously: {c.Before}</small>}</div>
+    {c.GroupID&&<button onClick={()=>{dialog.current?.close();visit({ID:c.GroupID,Name:c.Group,Examples:[],Provider:'',Route:'',Count:0})}}>Open group <ChevronRight size={14}/></button>}
+   </div>)}
+  </div>
+  <div className="inboxTop"><span>{result?fmt(result.total)+' matches · Page '+(page+1):''}</span><div><button disabled={!page} onClick={()=>jump(page-1)}>Previous</button><button disabled={!result||(page+1)*40>=result.total} onClick={()=>jump(page+1)}>Next</button></div></div>
+ </dialog></>
+}
 function Studio(){
  const [dark,setDark]=useState(document.documentElement.dataset.theme==='dark')
  const [data,setData]=useState<Result & Directory & {manual:boolean}>()
@@ -188,6 +229,7 @@ function Studio(){
    </aside>
    <article>
     {mirror?.Enabled&&<div className="syncbar" role="status"><span className={syncError||mirror.Held||mirror.Offline?'held':''}>{syncError?'Sync status unavailable':mirror.Held?'Update held · previous catalog in use':mirror.Offline?'Mirror delayed · using saved data':mirror.Building?'Updating guide in background':mirror.Applied.startsWith('0001')?'Waiting for first import':'Production mirror · read only'}</span><button onClick={()=>explain(!info)}>Catalog: {when(data.at)} <Info size={13}/></button></div>}
+    {mirror?.Enabled&&mirror.Baseline&&!mirror.Baseline.startsWith('0001')&&<ChangeInbox mirror={mirror} visit={g=>{setProvider('');go('group','',g)}}/>}
     {games?<GameCenter onSports={()=>openPack('All sports')}/>:<>
     {group&&<button className="back" onClick={()=>go('groups')}><ArrowLeft size={15}/> Provider groups</button>}
     <div className="heading"><div><h1>{heading}</h1>

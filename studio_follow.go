@@ -20,12 +20,16 @@ type studioFeed struct {
 	dir, market string
 	last        os.FileInfo
 	status      mirrorStatus
+	base        *catalogBase
+	inbox       []catalogChange
 }
 type mirrorStatus struct {
 	Enabled, Building, Held, Offline bool
 	Checked, Applied                 time.Time
 	NewGroups, RemovedGroups         int
 	Revision                         uint64
+	Changes                          int
+	Baseline                         time.Time
 }
 
 func (f *studioFeed) serve(fn func(*studioIndex, http.ResponseWriter, *http.Request)) http.HandlerFunc {
@@ -91,6 +95,10 @@ func (f *studioFeed) replace(c *mirrorCatalog) error {
 			removed++
 		}
 	}
+	if f.base == nil {
+		f.base = inventory(old)
+	}
+	inbox := compareCatalog(f.base, inventory(next))
 	f.gate.Lock()
 	next.store = old.store
 	next.draft = old.draft
@@ -109,8 +117,12 @@ func (f *studioFeed) replace(c *mirrorCatalog) error {
 		return err
 	}
 	f.current = next
+	f.inbox = inbox
 	f.status = mirrorStatus{Applied: time.Now(), Revision: c.Revision, NewGroups: added, RemovedGroups: removed}
+	f.status.Changes = len(inbox)
+	f.status.Baseline = f.base.at
 	f.gate.Unlock()
+	log.Printf("Studio inbox: netChanges=%d baseline=%s", len(inbox), f.base.at.UTC().Format(time.RFC3339))
 	log.Printf("Studio mirror applied: revision=%d snapshot=%s providers=%d groups=%d listings=%d groupedRows=%d newGroups=%d removedGroups=%d", c.Revision, at.UTC().Format(time.RFC3339), len(next.providers), len(next.groups), total, len(next.rows), added, removed)
 	next.lock.RLock()
 	next.auditCollections()
@@ -120,7 +132,7 @@ func (f *studioFeed) replace(c *mirrorCatalog) error {
 }
 func (f *studioFeed) poll() {
 	file, err := os.Stat(filepath.Join(f.dir, "catalog.gz"))
-	if err != nil || f.last != nil && os.SameFile(f.last, file) && file.ModTime().Equal(f.last.ModTime()) {
+	if err != nil || f.last != nil && os.SameFile(f.last, file) && file.Size() == f.last.Size() && file.ModTime().Equal(f.last.ModTime()) {
 		return
 	}
 	f.gate.Lock()

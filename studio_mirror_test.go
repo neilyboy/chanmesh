@@ -105,8 +105,12 @@ func TestStudioMirror(t *testing.T) {
 	if f.current != good || !f.status.Held {
 		t.Fatal("bad data replaced last good guide")
 	}
-	good.providers[0].Enabled = true
-	good.providers[0].Count = 100
+	for j := range good.providers {
+		if good.providers[j].ID == "one" {
+			good.providers[j].Enabled = true
+			good.providers[j].Count = 100
+		}
+	}
 	if f.replace(c) == nil || f.current != good {
 		t.Fatal("accepted collapsed provider")
 	}
