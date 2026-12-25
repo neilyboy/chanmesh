@@ -1,5 +1,22 @@
 # Guide Studio
 
+## Full guide and Everyday TV
+
+My guide opens on Full guide. Everyday TV comes first, followed by additional
+listings from Streaming, Sports extras, Music & radio, Events & PPV and 24/7
+channels. Collections can overlap. ESPN+ can be found in two collections but
+each station appears once in Full guide. A collection is not a fallback pool.
+Numbered event slots are not assumed to be equivalent across providers.
+
+Slim everyday TV and My picks only affect Everyday TV, not collection browsing.
+Set aside means outside Everyday TV. Explicit hides and disabled providers are
+respected. Open a collection and use the original group selector to inspect
+provider categories. Audio stations only uses provider and station labels,
+not a live codec check. Adult 18+ is separate from Full guide and requires a
+confirmation to open the collection. This is not a parental control: the
+private admin inventory still contains original provider labels and samples.
+Studio uses a snapshot and does not publish these changes to players.
+
 ## Directory and match review
 
 Studio ignores common XMLTV New badges and equivalent clock formats in program titles. Where a strict majority of at least two distinct providers agrees on a local listing, a competing row goes to Review rather than joining the backup pool. Ties stay visible. Directory → Check matches → Held sources shows both sides in the full catalog. A schedule resembling a different station is a guide-mapping warning, not proof about the video. Explicit channel and group choices take precedence.

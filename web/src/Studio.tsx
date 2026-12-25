@@ -3,6 +3,8 @@ import {createRoot} from 'react-dom/client'
 import {Tv,Layers,Inbox,Search,Undo2,RotateCcw,ChevronRight,ChevronLeft,ChevronDown,RadioTower,Newspaper,Trophy,Clapperboard,Film,Baby,Globe2,House,Music,Folder,EyeOff,Check,X,Info,MoveRight,ArrowLeft,ListFilter,CalendarDays,Clock,MapPin,Plus} from 'lucide-react'
 import './studio.css'
 import {Sun,Moon,SlidersHorizontal,FolderTree,Download} from 'lucide-react'
+import {Radio,LockKeyhole,MonitorPlay} from 'lucide-react'
+const packIcons:Record<string,typeof Tv>={'Streaming':MonitorPlay,'Sports extras':Trophy,'Music & radio':Radio,'Events & PPV':CalendarDays,'24/7 channels':Clock,'Adult 18+':LockKeyhole}
 
 function setTheme(dark:boolean){
  document.documentElement.dataset.theme=dark?'dark':'light'
@@ -12,9 +14,9 @@ try{setTheme(localStorage.getItem('studio.theme')!=='light')}catch{setTheme(true
 
 type Group={ID:string;Provider:string;Name:string;Count:number;Examples:string[];Route:string}
 type Source={Group:string;Name:string;Suggestion:string;Why:string;Evidence:string}
-type Station={ID:string;Name:string;Category:string;Now:string;Next:string;Sources:Source[];Why:string;Path:string;Review:string;Family:string;Related:number;Held:number;HoldReason:string}
+type Station={Collection:string;Service:string;ID:string;Name:string;Category:string;Now:string;Next:string;Sources:Source[];Why:string;Path:string;Review:string;Family:string;Related:number;Held:number;HoldReason:string}
 type Directory={paths:Record<string,number>;order:string[];checked:number;merged:number;unresolved:number}
-type Result={focus:number;preview:number;base:number;impact:number[];filters:string[];before:Record<string,number>;rows:Station[];groups:Group[];providers:{ID:string;Name:string;Count:number;Enabled:boolean;At:string}[];names:Record<string,Group>;found:number;raw:number;stations:number;on:number;groupCount:number;counts:Record<string,number>;shelves:string[];outside:string[];at:string;revision:number;undo:boolean;changes:number}
+type Result={full:number;collections:Record<string,number>;collectionOrder:string[];services:Record<string,number>;originals:Record<string,number>;focus:number;preview:number;base:number;impact:number[];filters:string[];before:Record<string,number>;rows:Station[];groups:Group[];providers:{ID:string;Name:string;Count:number;Enabled:boolean;At:string}[];names:Record<string,Group>;found:number;raw:number;stations:number;on:number;groupCount:number;counts:Record<string,number>;shelves:string[];outside:string[];at:string;revision:number;undo:boolean;changes:number}
 const icons:Record<string,typeof Tv>={'Local TV':RadioTower,News:Newspaper,Sports:Trophy,Entertainment:Clapperboard,Movies:Film,Kids:Baby,Discovery:Globe2,Lifestyle:House,Music,Review:Inbox,Hidden:EyeOff,International:Globe2,Events:CalendarDays,'24/7':Clock,'Other markets':MapPin}
 const views=[['guide','My guide',Tv],['directory','Directory',FolderTree],['outside','Set aside',Inbox],['groups','Provider groups',Layers]] as const
 type View=typeof views[number][0]|'group'
@@ -32,6 +34,9 @@ function Studio(){
  const [coverage,quality]=useState('')
  const [preview,previewMask]=useState<number|null>(null)
  const [view,setView]=useState<View>('guide')
+ const [pack,setPack]=useState('full')
+ const [service,setService]=useState('')
+ const [origin,setOrigin]=useState('')
  const [category,setCategory]=useState('')
  const [provider,setProvider]=useState('')
  const [group,setGroup]=useState<Group>()
@@ -48,7 +53,7 @@ function Studio(){
  const [refresh,reload]=useState(0)
  const [info,explain]=useState(false)
  const input=useRef<HTMLInputElement>(null)
- const request=new URLSearchParams({view,category,provider,coverage,path,scope,family,issue,preview:preview===null?'':String(preview),group:group?.ID||'',q,offset:String(page*50)}).toString()
+ const request=new URLSearchParams({view,category,pack,service,provider,coverage,path,scope,family,issue,preview:preview===null?'':String(preview),group:group?.ID||origin,q,offset:String(page*50)}).toString()
  useEffect(()=>{
   const controller=new AbortController()
   load(true)
@@ -74,8 +79,13 @@ function Studio(){
   window.addEventListener('keydown',key);return()=>window.removeEventListener('keydown',key)
  },[])
  function clear(){select([]);choose('');name('');expand('')}
+ function openPack(label:string){
+  if(label==='Adult 18+'&&pack===label)return
+  if(label==='Adult 18+'&&!confirm('Show adult listings in this private admin view? They stay outside the full guide and player playlists.'))return
+  go('guide');setProvider('');setPack(label)
+ }
  function reset(){clear();setPage(0)}
- function go(next:View,c='',g?:Group){setPath('');setFamily('');previewMask(null);setView(next);setGroup(g);setCategory(c);search('');quality('');reset();window.scrollTo(0,0)}
+ function go(next:View,c='',g?:Group){if(pack==='Adult 18+')setData(undefined);setPack('');setService('');setOrigin('');setPath('');setFamily('');previewMask(null);setView(next);setGroup(g);setCategory(c);search('');quality('');reset();window.scrollTo(0,0)}
  function browse(p:string){setPath(p);setFamily('');reset();search('');setProvider('');window.scrollTo(0,0)}
  function toggle(id:string){select(old=>old.includes(id)?old.filter(x=>x!==id):[...old,id])}
  async function edit(action:string,ids=selected,to=target){
@@ -92,8 +102,10 @@ function Studio(){
  }
  if(!data)return <div className="splash">{failure||'Preparing your guide…'}{failure&&<button onClick={()=>reload(x=>x+1)}>Retry</button>}</div>
  const raw=view==='groups'
- const inside=view==='guide'
- const shelves=inside?data.shelves:data.outside
+ const guide=view==='guide'
+ const inside=guide&&!pack
+ const collection=guide&&!!pack&&pack!=='full'
+ const shelves=guide?data.shelves:data.outside
  const providerName=(id:string)=>data.providers.find(p=>p.ID===id)?.Name||'Unknown'
  const ids=(raw?data.groups:data.rows).map(r=>r.ID)
  const all=ids.length>0&&ids.every(id=>selected.includes(id))
@@ -110,13 +122,13 @@ function Studio(){
   const blob=new Blob([ordered.map(([label])=>label).join('\n')+'\n'],{type:'text/plain'})
   const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='ChanMesh-category-labels.txt';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
  }
- const metrics={guide:data.on,directory:0,outside:data.stations-data.on,groups:data.groupCount}
- const heading=directory?(family?'Compare matches':'Directory'):group?.Name||category||(inside?'My guide':raw?'Provider groups':'Set aside')
- const tally=inside?data.on:data.stations-data.on
+ const metrics={guide:data.full,directory:0,outside:data.stations-data.on,groups:data.groupCount}
+ const heading=directory?(family?'Compare matches':'Directory'):group?.Name||category||(pack==='full'?'Full guide':pack?pack:inside?'Everyday TV':raw?'Provider groups':'Set aside')
+ const tally=guide?data.on:data.stations-data.on
  const blocked=saving||loading||preview!==null
  return <>
   <header><div className="brand"><img src="/mesh.svg" width="34" height="34" alt=""/>ChanMesh<span>Studio</span></div>
-   <nav>{views.map(([key,label,Icon])=><button key={key} aria-pressed={key===view||key==='groups'&&!!group} onClick={()=>{setProvider('');go(key)}}><Icon size={17}/>{label}{key!=='directory'&&<small>{fmt(metrics[key])}</small>}</button>)}</nav>
+   <nav>{views.map(([key,label,Icon])=><button key={key} aria-pressed={key===view||key==='groups'&&!!group} onClick={()=>{setProvider('');go(key);if(key==='guide')setPack('full')}}><Icon size={17}/>{label}{key!=='directory'&&<small>{fmt(metrics[key])}</small>}</button>)}</nav>
    <div className="prefs"><button className="theme" aria-label={dark?'Switch to light theme':'Switch to dark theme'} title={dark?'Light theme':'Dark theme'} onClick={()=>{setTheme(!dark);setDark(!dark)}}>{dark?<Sun size={18}/>:<Moon size={18}/>}</button>
    <button className="draft" onClick={()=>explain(!info)} aria-expanded={info}><span/>Private draft<Info size={15}/></button></div>
   </header>
@@ -130,9 +142,14 @@ function Studio(){
       {[...children].map(([label,n])=><button key={label} className="rail branch" onClick={()=>browse([...parts,label].join(' | '))}><Folder/>{label}<small>{fmt(n)}</small></button>)}
     </>:raw||group?<><h2>Sources</h2><button className="rail" aria-pressed={!provider} onClick={()=>{setProvider('');go('groups')}}><Layers/>All providers<small>{fmt(data.raw)}</small></button>
       {data.providers.map(p=><button key={p.ID} className="rail provider" aria-pressed={provider===p.ID} onClick={()=>{setProvider(p.ID);go('groups')}}><span className="badge" style={{background:color(p.Name)}}>{p.Name.slice(0,1)}</span><span>{p.Name}<small>{p.Enabled?when(p.At):'Disabled'}</small></span><small>{fmt(p.Count)}</small></button>)}</>:
-      <><h2>{inside?'Categories':'Outside the guide'}</h2>
-       <button className="rail" aria-pressed={!category} onClick={()=>go(view)}><Layers/>{inside?'All channels':'All set aside'}<small>{fmt(tally)}</small></button>
-       {shelves.map(c=>{const Icon=icons[c]||Folder;return <button className="rail" key={c} aria-pressed={category===c} onClick={()=>go(view,c)}><Icon/>{c}<small>{fmt(data.counts[c]||0)}</small></button>})}
+      <>{guide&&<><h2>My guide</h2>
+       <button className="rail" aria-pressed={pack==='full'} onClick={()=>openPack('full')}><Layers/>Full guide<small>{fmt(data.full)}</small></button>
+       <button className="rail" aria-pressed={!pack&&!category} onClick={()=>openPack('')}><Tv/>Everyday TV<small>{fmt(data.on)}</small></button>
+       <h2 className="packtitle">Collections</h2>
+       {data.collectionOrder.map(label=>{const Icon=packIcons[label]||Folder;return <button key={label} className="rail" aria-pressed={pack===label} onClick={()=>openPack(label)}><Icon/>{label}<small>{fmt(data.collections[label]||0)}</small></button>})}
+       </>}<h2 className="packtitle">{guide?'Everyday categories':'Outside everyday TV'}</h2>
+       {!guide&&<button className="rail" aria-pressed={!category} onClick={()=>go(view)}><Layers/>{inside?'All channels':'All set aside'}<small>{fmt(tally)}</small></button>}
+       {shelves.map(c=>{const Icon=icons[c]||Folder;return <button className="rail" key={c} aria-pressed={category===c} onClick={()=>{setProvider('');go(view,c)}}><Icon/>{c}<small>{fmt(data.counts[c]||0)}</small></button>})}
       </>}
     <div className="foot"><b>{fmt(data.raw)} source listings</b><p>{fmt(data.groupCount)} original groups across {data.providers.length} providers</p>
      <button onClick={()=>{setProvider('');go(raw?'guide':'groups')}}>{raw?'Back to guide':'View original groups'} <MoveRight size={15}/></button></div>
@@ -140,13 +157,13 @@ function Studio(){
    <article>
     {group&&<button className="back" onClick={()=>go('groups')}><ArrowLeft size={15}/> Provider groups</button>}
     <div className="heading"><div><h1>{heading}</h1>
-     <p>{directory?'Suggested folders and flat playlist labels. No player changes.':group?providerName(group.Provider)+' · '+fmt(group.Count)+' original listings':inside?(data.manual?'My picks only':'Suggested lineup')+' · Program snapshot '+when(data.at):raw?'Original provider labels, before ChanMesh sorting. Open a group or select several to move together.':'Not in your guide. Nothing has been deleted.'}</p></div>
-     <div className="buttons">{inside&&<button className="slim" aria-expanded={preview!==null} disabled={saving} onClick={()=>{reset();previewMask(preview===null?data.focus:null)}}><SlidersHorizontal/>Slim guide{data.focus!==0?' · On':''}</button>}<button disabled={!data.undo||blocked} onClick={()=>edit('undo')}><Undo2/>Undo</button>
+     <p>{directory?'Suggested folders and flat playlist labels. No player changes.':pack==='full'?'Everyday TV and provider collections, counted once. Adult is separate.':collection?pack==='Adult 18+'?'Private admin preview only. Not published to your players.':'Includes single-provider channels and feeds without schedules.':group?providerName(group.Provider)+' · '+fmt(group.Count)+' original listings':inside?(data.manual?'My picks only':'Suggested lineup')+' · Program snapshot '+when(data.at):raw?'Original provider labels, before ChanMesh sorting. Open a group or select several to move together.':'Outside Everyday TV. Some listings are available in collections.'}</p></div>
+     <div className="buttons">{guide&&!collection&&<button className="slim" aria-expanded={preview!==null} disabled={saving} onClick={()=>{if(pack==='full')openPack('');reset();previewMask(preview===null?data.focus:null)}}><SlidersHorizontal/>Slim everyday TV{data.focus!==0?' · On':''}</button>}<button disabled={!data.undo||blocked} onClick={()=>edit('undo')}><Undo2/>Undo</button>
       <button disabled={blocked||(!data.focus&&!data.manual&&!data.changes&&!data.shelves.slice(9).length)} onClick={()=>{if(confirm('Remove your draft choices and return to the original suggestions?'))void edit('clear')}}><RotateCcw/>Reset draft</button></div>
     </div>
     {inside&&<div className="mode"><label><input type="checkbox" checked={data.manual} disabled={blocked} onChange={()=>{reset();void edit('mode')}}/>My picks only</label><span>{data.manual?'Pick channels or groups from Set aside and Provider groups.':'Switch on to exclude suggestions without losing your edits.'}</span></div>}
     {inside&&preview!==null&&<section className="focusbox" aria-label="Slim guide">
-     <div className="focushead"><div><b>Preview your full guide</b><p aria-live="polite">{loading||preview!==data.preview?'Recounting…':fmt(data.base)+' → '+fmt(data.on)+' channels · '+fmt(data.base-data.on)+' set aside'}</p></div><button aria-label="Close preview" onClick={()=>previewMask(null)}><X size={18}/></button></div>
+     <div className="focushead"><div><b>Preview Everyday TV only</b><p aria-live="polite">{loading||preview!==data.preview?'Recounting…':fmt(data.base)+' → '+fmt(data.on)+' channels · '+fmt(data.base-data.on)+' set aside'}</p></div><button aria-label="Close preview" onClick={()=>previewMask(null)}><X size={18}/></button></div>
      <div className="presets">{([['No filters',0],['US & English',3],['Everyday',63],['Multiple providers',95],['With listings',159]] as const).map(([label,m])=><button key={m} aria-pressed={preview===m} onClick={()=>previewMask(m)}>{label}</button>)}</div>
      <div className="focusgrid"><div><h2>Hide channels matching any rule</h2>
      {data.filters.map((label,k)=><label key={k}><input type="checkbox" checked={!!(preview&(1<<k))} onChange={()=>previewMask(preview^(1<<k))}/>{label}<small>{fmt(data.impact[k])}</small></label>)}
@@ -166,15 +183,23 @@ function Studio(){
      {coverage==='review'&&<><p>{family?'Sources are shown together for comparison, not joined.':'Similar identities that stayed separate. Expand a row for evidence.'} Different programs can mean different feeds.</p>
       {!family&&<div className="presets">{([['','All cases'],['conflict','Schedule conflicts'],['uncertain','Insufficient evidence'],['held','Held sources']] as const).map(([key,label])=><button key={key} aria-pressed={issue===key} onClick={()=>{setIssue(key);reset()}}>{label}</button>)}</div>}</>}
     </section>}
+    {pack==='full'&&<div className="packlinks">{data.collectionOrder.filter(label=>label!=='Adult 18+').map(label=>{const Icon=packIcons[label]||Folder;return <button key={label} onClick={()=>openPack(label)}><Icon size={16}/>{label} <small>{fmt(data.collections[label]||0)}</small></button>})}</div>}
+    {collection&&<section className="collectionbar">
+     {Object.keys(data.services).length>0&&<div className="presets"><button aria-pressed={!service} onClick={()=>{setService('');setOrigin('');reset()}}>All services</button>
+     {Object.entries(data.services).sort(([a],[b])=>a.localeCompare(b)).map(([label,n])=><button key={label} aria-pressed={service===label} onClick={()=>{setService(label);setOrigin('');reset()}}>{label} · {fmt(n)}</button>)}</div>}
+     {pack==='Music & radio'&&<div className="mode"><label><input type="checkbox" checked={coverage==='audio'} onChange={e=>{quality(e.target.checked?'audio':'');setService('');setOrigin('');reset()}}/>Audio stations only</label></div>}
+     <select aria-label="Original provider group" value={origin} onChange={e=>{setOrigin(e.target.value);reset()}}><option value="">All original groups ({fmt(Object.keys(data.originals).length)})</option>
+     {Object.entries(data.originals).sort(([a],[b])=>data.names[a].Name.localeCompare(data.names[b].Name)).map(([id,n])=><option key={id} value={id}>{data.names[id].Name||'Ungrouped'} · {providerName(data.names[id].Provider)} ({fmt(n)})</option>)}</select>
+     </section>}
     <section className="table">
      <div className="tools"><label><Search size={17}/><input ref={input} type="search" placeholder={raw?'Search original groups':'Find a channel or programme'} aria-label="Search" value={q} onChange={e=>{search(e.target.value);reset()}}/><kbd>/</kbd></label>
-      {!group&&<label className="filter"><ListFilter size={16}/><select aria-label="Filter by provider" value={provider} onChange={e=>{setProvider(e.target.value);reset()}}><option value="">All providers</option>{data.providers.map(p=><option key={p.ID} value={p.ID}>{p.Name}</option>)}</select></label>}
-      {!raw&&!directory&&<label className="filter"><select aria-label="Coverage" value={coverage} onChange={e=>{quality(e.target.value);reset()}}><option value="">All coverage</option><option value="epg">With listings</option><option value="missing">Missing listings</option><option value="backups">Multiple sources</option><option value="single">Single source</option><option value="review">Check matches</option></select></label>}
+      {!group&&<label className="filter"><ListFilter size={16}/><select aria-label="Filter by provider" value={provider} onChange={e=>{setProvider(e.target.value);setOrigin('');reset()}}><option value="">All providers</option>{data.providers.map(p=><option key={p.ID} value={p.ID}>{p.Name}</option>)}</select></label>}
+      {!raw&&!directory&&pack!=='Music & radio'&&<label className="filter"><select aria-label="Coverage" value={coverage} onChange={e=>{quality(e.target.value);reset()}}><option value="">All coverage</option><option value="epg">With listings</option><option value="missing">Missing listings</option><option value="backups">Multiple sources</option><option value="single">Single source</option><option value="review">Check matches</option></select></label>}
       <span className="found">{loading?'Updating…':fmt(data.found)+(raw?' group':' channel')+(data.found===1?'':'s')}</span>
      </div>
      {failure&&<div role="alert">{failure}<button onClick={()=>{clear();reload(x=>x+1)}}>Refresh</button></div>}
      {preview===null&&selected.length>0&&<div className="batch"><button aria-label="Deselect all" onClick={clear}><X size={16}/></button><b>{selected.length} selected</b>
-      <select value={target} aria-label="Destination" onChange={e=>choose(e.target.value)}><option value="">Move to…</option><optgroup label="My guide">{data.shelves.map(x=><option key={x}>{x}</option>)}</optgroup><option value="@create">+ New category</option><optgroup label="Set aside">{data.outside.map(x=><option key={x}>{x}</option>)}</optgroup><option value="@auto">Use suggestions</option></select>
+      <select value={target} aria-label="Destination" onChange={e=>choose(e.target.value)}><option value="">Move to…</option><optgroup label="Everyday TV">{data.shelves.map(x=><option key={x}>{x}</option>)}</optgroup><option value="@create">+ New category</option><optgroup label="Set aside">{data.outside.map(x=><option key={x}>{x}</option>)}</optgroup><option value="@auto">Use suggestions</option></select>
       {target==='@create'&&<input autoFocus value={custom} maxLength={48} onChange={e=>name(e.target.value)} placeholder="Category name"/>}
       <button disabled={!target||blocked||target==='@create'&&!custom.trim()} onClick={()=>edit('route')} className="primary">Apply</button>
       <button disabled={blocked} onClick={()=>edit('route',selected,'Hidden')}><EyeOff/>Hide</button>
@@ -186,14 +211,14 @@ function Studio(){
      </div>):data.rows.map(c=><div key={c.ID}>
       <div className="line"><input type="checkbox" aria-label={'Select '+c.Name} checked={selected.includes(c.ID)} onChange={()=>toggle(c.ID)}/>
        <button className="cells" aria-expanded={family?open!==c.ID:open===c.ID} onClick={()=>expand(open===c.ID?'':c.ID)}>
-        <span className="station"><span className="logo" style={{color:color(c.Name)}}>{c.Name.replace(/[^A-Za-z0-9]/g,'').slice(0,2).toUpperCase()||'TV'}</span><span><b title={c.Name}>{c.Category==='Local TV'?c.Name.split(' · ').slice(0,2).join(' · '):c.Name}</b><small title={c.Path}>{c.HoldReason?'Separate · Check schedule':directory?c.Path:providerName(data.names[c.Sources[0].Group].Provider)+(c.Sources.length>1?' + '+(c.Sources.length-1):'')}{c.Held>0&&<span className="held"> · {c.Held} held</span>}</small></span></span>
+        <span className="station"><span className="logo" style={{color:color(c.Name)}}>{c.Name.replace(/[^A-Za-z0-9]/g,'').slice(0,2).toUpperCase()||'TV'}</span><span><b title={c.Name}>{c.Category==='Local TV'?c.Name.split(' · ').slice(0,2).join(' · '):c.Name}</b><small title={c.Path}>{c.HoldReason?'Separate · Check schedule':directory?c.Path:c.Collection?(data.names[c.Sources[0].Group].Name||'Ungrouped')+' · '+providerName(data.names[c.Sources[0].Group].Provider):providerName(data.names[c.Sources[0].Group].Provider)+(c.Sources.length>1?' + '+(c.Sources.length-1):'')}{c.Held>0&&<span className="held"> · {c.Held} held</span>}</small></span></span>
         <span className="show">{c.Now||<small>No current listing</small>}{c.Next&&<small>Next: {c.Next}</small>}</span>
-        <span><em style={{color:color(c.Category)}}>{c.Category}</em></span>
+        <span><em title={c.Service||c.Collection||c.Category} style={{color:color(c.Collection||c.Category)}}>{c.Collection?(c.Service||c.Collection):c.Category}</em></span>
         <span className="copies">{c.Sources.length}</span>{(family?open!==c.ID:open===c.ID)?<ChevronDown/>:<ChevronRight/>}
        </button>
       </div>
       {(family?open!==c.ID:open===c.ID)&&<section className="details">
-       <div className="reason"><b>{c.Category} · {c.Why}</b><button onClick={()=>{select([c.ID]);choose('');window.scrollTo({top:0,behavior:'smooth'})}}><Plus/>Change category</button></div>
+       <div className="reason"><b>{c.Collection?c.Collection+' · Everyday TV: ':''}{c.Category} · {c.Why}</b><button onClick={()=>{select([c.ID]);choose('');window.scrollTo({top:0,behavior:'smooth'})}}><Plus/>Change category</button></div>
        <p>Suggested label: <b>{c.Path}</b></p>
        {c.Related>0&&<div className="reviewnote">{c.Held>0?c.Held+' additional source(s) held for review, not counted as backups.':c.HoldReason||c.Review}{!family&&<button onClick={()=>{go('directory');setProvider('');setScope('all');setFamily(c.Family);quality('review')}}>Compare {c.Related+1} rows</button>}</div>}
        <p>{c.Now||'No programme at snapshot time'}{c.Next&&' · Next: '+c.Next}</p>

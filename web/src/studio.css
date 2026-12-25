@@ -1,5 +1,13 @@
 :root{font:14px/1.45 Inter,ui-sans-serif,system-ui,sans-serif;color:#1d2c37;background:#f6f8f9;--muted:#667580;--border:#dfe6e8;--teal:#096957;--mint:#e2f3ed}
 *{box-sizing:border-box}
+.packlinks{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:20px}
+.packlinks button{border:1px solid var(--border);border-radius:9px;padding:10px;font-size:13px}
+.packlinks button:hover{background:var(--mint)}
+.packlinks svg{color:var(--teal)}
+.packlinks small{color:var(--muted);font-variant-numeric:tabular-nums}
+.collectionbar{margin-bottom:14px}
+.collectionbar select{max-width:100%;text-overflow:ellipsis}
+.packtitle{border-top:1px solid var(--border);margin:15px 10px 6px;padding-top:14px}
 .held{color:#92570b;font-weight:600}
 [data-theme=dark] .held{color:#eeb86a}
 .directory{font-size:13px;margin-bottom:16px}
