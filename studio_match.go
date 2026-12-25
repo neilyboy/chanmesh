@@ -136,7 +136,7 @@ func (p *studioPool) candidate(in studioSignal, local bool, at time.Time) (int, 
 		best, why = 1, "Station + network · no confirmed schedule"
 	}
 	for _, other := range p.signals {
-		check := compareGuides(other.guide, in.guide, at)
+		check := compareTitles(other.guide, in.guide, at, studioTitle)
 		if check.conflict() || check.Compared >= 2 && check.Same*2 < check.Compared {
 			return -1, "Schedule mismatch · " + check.label()
 		}

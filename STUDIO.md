@@ -2,6 +2,8 @@
 
 ## Directory and match review
 
+Studio ignores common XMLTV New badges and equivalent clock formats in program titles. Where a strict majority of at least two distinct providers agrees on a local listing, a competing row goes to Review rather than joining the backup pool. Ties stay visible. Directory → Check matches → Held sources shows both sides in the full catalog. A schedule resembling a different station is a guide-mapping warning, not proof about the video. Explicit channel and group choices take precedence.
+
 The Directory tab is a preview of category paths, not a playlist change. Browse the non-hidden catalog or switch to My guide only. Choose Locals, network and state, or Streaming and service. Labels downloads the ordered flat paths for the scope and match filter, not stream addresses. Original source names and groups remain visible when a row is expanded.
 
 Grouped shows stations with more than one listing, not necessarily more than one provider. Check matches shows rows sharing an identity but kept separate. Use Compare to see the source labels, group origins and schedule evidence together. A missing guide is not proof that two feeds are identical. A schedule mismatch can also be bad metadata.

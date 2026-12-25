@@ -12,7 +12,7 @@ try{setTheme(localStorage.getItem('studio.theme')!=='light')}catch{setTheme(true
 
 type Group={ID:string;Provider:string;Name:string;Count:number;Examples:string[];Route:string}
 type Source={Group:string;Name:string;Suggestion:string;Why:string;Evidence:string}
-type Station={ID:string;Name:string;Category:string;Now:string;Next:string;Sources:Source[];Why:string;Path:string;Review:string;Family:string;Related:number}
+type Station={ID:string;Name:string;Category:string;Now:string;Next:string;Sources:Source[];Why:string;Path:string;Review:string;Family:string;Related:number;Held:number;HoldReason:string}
 type Directory={paths:Record<string,number>;order:string[];checked:number;merged:number;unresolved:number}
 type Result={focus:number;preview:number;base:number;impact:number[];filters:string[];before:Record<string,number>;rows:Station[];groups:Group[];providers:{ID:string;Name:string;Count:number;Enabled:boolean;At:string}[];names:Record<string,Group>;found:number;raw:number;stations:number;on:number;groupCount:number;counts:Record<string,number>;shelves:string[];outside:string[];at:string;revision:number;undo:boolean;changes:number}
 const icons:Record<string,typeof Tv>={'Local TV':RadioTower,News:Newspaper,Sports:Trophy,Entertainment:Clapperboard,Movies:Film,Kids:Baby,Discovery:Globe2,Lifestyle:House,Music,Review:Inbox,Hidden:EyeOff,International:Globe2,Events:CalendarDays,'24/7':Clock,'Other markets':MapPin}
@@ -164,7 +164,7 @@ function Studio(){
      <div className="crumbs"><button onClick={()=>browse('')}>All categories</button>{parts.map((p,j)=><button key={j} onClick={()=>browse(parts.slice(0,j+1).join(' | '))}><ChevronRight size={15}/>{p}</button>)}{family&&<button onClick={()=>{quality('review');browse('')}}><ArrowLeft size={15}/>Return to review</button>}</div>
      {path&&<p>Flat label: <b>{path}</b></p>}
      {coverage==='review'&&<><p>{family?'Sources are shown together for comparison, not joined.':'Similar identities that stayed separate. Expand a row for evidence.'} Different programs can mean different feeds.</p>
-      {!family&&<div className="presets">{([['','All cases'],['conflict','Schedule conflicts'],['uncertain','Insufficient evidence']] as const).map(([key,label])=><button key={key} aria-pressed={issue===key} onClick={()=>{setIssue(key);reset()}}>{label}</button>)}</div>}</>}
+      {!family&&<div className="presets">{([['','All cases'],['conflict','Schedule conflicts'],['uncertain','Insufficient evidence'],['held','Held sources']] as const).map(([key,label])=><button key={key} aria-pressed={issue===key} onClick={()=>{setIssue(key);reset()}}>{label}</button>)}</div>}</>}
     </section>}
     <section className="table">
      <div className="tools"><label><Search size={17}/><input ref={input} type="search" placeholder={raw?'Search original groups':'Find a channel or programme'} aria-label="Search" value={q} onChange={e=>{search(e.target.value);reset()}}/><kbd>/</kbd></label>
@@ -186,7 +186,7 @@ function Studio(){
      </div>):data.rows.map(c=><div key={c.ID}>
       <div className="line"><input type="checkbox" aria-label={'Select '+c.Name} checked={selected.includes(c.ID)} onChange={()=>toggle(c.ID)}/>
        <button className="cells" aria-expanded={family?open!==c.ID:open===c.ID} onClick={()=>expand(open===c.ID?'':c.ID)}>
-        <span className="station"><span className="logo" style={{color:color(c.Name)}}>{c.Name.replace(/[^A-Za-z0-9]/g,'').slice(0,2).toUpperCase()||'TV'}</span><span><b>{c.Name}</b><small title={c.Path}>{directory?c.Path:providerName(data.names[c.Sources[0].Group].Provider)+(c.Sources.length>1?' + '+(c.Sources.length-1):'')}</small></span></span>
+        <span className="station"><span className="logo" style={{color:color(c.Name)}}>{c.Name.replace(/[^A-Za-z0-9]/g,'').slice(0,2).toUpperCase()||'TV'}</span><span><b title={c.Name}>{c.Category==='Local TV'?c.Name.split(' · ').slice(0,2).join(' · '):c.Name}</b><small title={c.Path}>{c.HoldReason?'Separate · Check schedule':directory?c.Path:providerName(data.names[c.Sources[0].Group].Provider)+(c.Sources.length>1?' + '+(c.Sources.length-1):'')}{c.Held>0&&<span className="held"> · {c.Held} held</span>}</small></span></span>
         <span className="show">{c.Now||<small>No current listing</small>}{c.Next&&<small>Next: {c.Next}</small>}</span>
         <span><em style={{color:color(c.Category)}}>{c.Category}</em></span>
         <span className="copies">{c.Sources.length}</span>{(family?open!==c.ID:open===c.ID)?<ChevronDown/>:<ChevronRight/>}
@@ -195,7 +195,7 @@ function Studio(){
       {(family?open!==c.ID:open===c.ID)&&<section className="details">
        <div className="reason"><b>{c.Category} · {c.Why}</b><button onClick={()=>{select([c.ID]);choose('');window.scrollTo({top:0,behavior:'smooth'})}}><Plus/>Change category</button></div>
        <p>Suggested label: <b>{c.Path}</b></p>
-       {c.Related>0&&<div className="reviewnote">{c.Review}{!family&&<button onClick={()=>{go('directory');setProvider('');setScope('all');setFamily(c.Family);quality('review')}}>Compare {c.Related+1} rows</button>}</div>}
+       {c.Related>0&&<div className="reviewnote">{c.Held>0?c.Held+' additional source(s) held for review, not counted as backups.':c.HoldReason||c.Review}{!family&&<button onClick={()=>{go('directory');setProvider('');setScope('all');setFamily(c.Family);quality('review')}}>Compare {c.Related+1} rows</button>}</div>}
        <p>{c.Now||'No programme at snapshot time'}{c.Next&&' · Next: '+c.Next}</p>
        <p>{c.Sources.length} {c.Sources.length===1?'source':'sources'} · {new Set(c.Sources.map(s=>data.names[s.Group].Provider)).size} distinct provider(s) · Preview only, not ranked for playback</p>
        {c.Sources.map((s,n)=><div className="source" key={n}><span><b>{s.Name}</b><small>{providerName(data.names[s.Group].Provider)} · {data.names[s.Group].Name||'Ungrouped'} · {s.Suggestion} ({s.Why})</small></span><span>{s.Evidence}</span></div>)}

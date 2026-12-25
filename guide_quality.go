@@ -32,6 +32,10 @@ func (c guideCheck) label() string {
 // Sorted XMLTV, one-to-one comparisons. Do not treat missing listings,
 // repeating placeholder titles or unrelated time windows as disagreement.
 func compareGuides(a, b []Programme, now time.Time) guideCheck {
+	return compareTitles(a, b, now, normalProgramme)
+}
+
+func compareTitles(a, b []Programme, now time.Time, titleKey func(string) string) guideCheck {
 	var check guideCheck
 	if len(a) == 0 || len(b) == 0 {
 		return check
@@ -58,7 +62,7 @@ func compareGuides(a, b []Programme, now time.Time) guideCheck {
 		}
 		q := b[j]
 		j++
-		x, y := normalProgramme(p.Title), normalProgramme(q.Title)
+		x, y := titleKey(p.Title), titleKey(q.Title)
 		if x == "" || y == "" || seenA[x] || seenB[y] {
 			continue
 		}

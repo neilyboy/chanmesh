@@ -1,5 +1,7 @@
 :root{font:14px/1.45 Inter,ui-sans-serif,system-ui,sans-serif;color:#1d2c37;background:#f6f8f9;--muted:#667580;--border:#dfe6e8;--teal:#096957;--mint:#e2f3ed}
 *{box-sizing:border-box}
+.held{color:#92570b;font-weight:600}
+[data-theme=dark] .held{color:#eeb86a}
 .directory{font-size:13px;margin-bottom:16px}
 .directory p{color:var(--muted);margin-top:6px}
 .directory .presets select{padding:6px 9px}

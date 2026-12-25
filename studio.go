@@ -95,6 +95,8 @@ type studioGroup struct {
 }
 type studioSource struct{ Group, Name, Suggestion, Why, Evidence string }
 type studioChannel struct {
+	Held                int
+	HoldReason          string
 	conflict            bool
 	Family              string
 	Path                string
@@ -237,11 +239,11 @@ func makeStudio(s *State, at time.Time, market string) *studioIndex {
 			if row.Now == "" {
 				for _, show := range guide {
 					if show.Start.After(at) {
-						row.Next = show.Title
+						row.Next = cleanShow(show.Title)
 						break
 					}
 					if show.Stop.After(at) {
-						row.Now = show.Title
+						row.Now = cleanShow(show.Title)
 					}
 				}
 			}
@@ -270,6 +272,7 @@ func makeStudio(s *State, at time.Time, market string) *studioIndex {
 				}
 			}
 		}
+		idx.consensus(identity, pools, at)
 	}
 	for _, row := range idx.rows {
 		idx.describe(row)
@@ -292,6 +295,7 @@ func makeStudio(s *State, at time.Time, market string) *studioIndex {
 	})
 	sort.SliceStable(idx.ordered, func(i, j int) bool { return idx.ordered[i].search < idx.ordered[j].search })
 	idx.finishFocus()
+	idx.checkAlternates()
 	return idx
 }
 
@@ -322,6 +326,9 @@ func (i *studioIndex) basePlacement(c *studioChannel) (string, string) {
 	}
 	if group != "" {
 		return group, "Your group choice"
+	}
+	if c.HoldReason != "" {
+		return "Review", c.HoldReason
 	}
 	if c.suggested != "" {
 		cat, why = c.suggested, c.reason
@@ -403,6 +410,9 @@ func (i *studioIndex) list(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if coverage == "review" && family == "" && (issue == "conflict" && !row.conflict || issue == "uncertain" && row.conflict) {
+				continue
+			}
+			if coverage == "review" && family == "" && issue == "held" && row.Held == 0 && row.HoldReason == "" {
 				continue
 			}
 			paths[row.Path]++
@@ -577,7 +587,8 @@ func runStudio(db *Store, addr, pass string) {
 			for _, src := range row.Sources {
 				providers[idx.groups[src.Group].Provider] = true
 			}
-			log.Printf("Local station %.72q: %d sources, %d providers; %s", row.Name, len(row.Sources), len(providers), row.Review)
+			cat, _ := idx.placement(row)
+			log.Printf("Local station %.72q: %d sources, %d providers; %s; %s", row.Name, len(row.Sources), len(providers), cat, row.Review)
 		}
 	}
 	app := &App{store: db, admin: sha256.Sum256([]byte(pass))}
