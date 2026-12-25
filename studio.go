@@ -125,6 +125,7 @@ type studioDraft struct {
 	Custom   []string
 }
 type studioIndex struct {
+	games     []*studioGame
 	directory []*studioChannel
 	aliases   map[string]string
 	lock      sync.RWMutex
@@ -170,6 +171,7 @@ func makeStudio(s *State, at time.Time, market string) *studioIndex {
 	})
 	idx.aliases = map[string]string{}
 	matched := map[string][]*studioPool{}
+	board := gameBuilder{}
 	for _, pr := range idx.providers {
 		p := s.Providers[pr.ID]
 		cache := map[string]*studioGroup{}
@@ -245,6 +247,9 @@ func makeStudio(s *State, at time.Time, market string) *studioIndex {
 				idx.aliases[studioID("c", oldKey+"\x00"+pr.ID+"\x00"+src.ID)] = row.ID
 			}
 			row.Sources = append(row.Sources, studioSource{g.ID, src.Name, cat, why, evidence})
+			if cat != "Hidden" {
+				board.collect(row, g, src, guide, at)
+			}
 			if row.Now == "" {
 				for _, show := range guide {
 					if show.Start.After(at) {
@@ -308,6 +313,7 @@ func makeStudio(s *State, at time.Time, market string) *studioIndex {
 		idx.indexCollections(r)
 	}
 	idx.checkAlternates()
+	idx.games = board.finish()
 	return idx
 }
 
@@ -711,6 +717,7 @@ func runStudio(db *Store, addr, pass string) {
 	idx.logFocus()
 	idx.auditDirectory()
 	idx.auditCollections()
+	idx.auditGames()
 	for _, row := range idx.rows {
 		if row.Sources[0].Suggestion == "Local TV" {
 			providers := map[string]bool{}
@@ -727,6 +734,7 @@ func runStudio(db *Store, addr, pass string) {
 	root := http.NewServeMux()
 	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { textJSON(w, 200, map[string]string{"status": "ok"}) })
 	root.Handle("GET /studio/list", app.authorize(http.HandlerFunc(idx.list)))
+	root.Handle("GET /studio/games", app.authorize(http.HandlerFunc(idx.gameList)))
 	root.Handle("POST /studio/edit", app.authorize(http.HandlerFunc(idx.edit)))
 	root.Handle("GET /", app.authorize(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/" {

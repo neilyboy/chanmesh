@@ -1,5 +1,22 @@
 # Guide Studio
 
+## Game Center
+
+My guide → Game Center compares matchup listings in a fixed 48-hour window
+from the provider snapshot, plus undated labels for review. It is not a live
+scoreboard. Use Multiple providers for timed candidates, Compare feeds for
+all multi-feed rows (including review cases), and Needs review for uncertain
+listings. The time shown uses the browser's time zone. Expand a row to read the
+original provider, channel, program, and any edition or commentary labels.
+
+Opponents are compared in either order, with NFL-only aliases. A timed
+candidate requires matching competition, opponents, variant and UTC minute.
+Conflicting guide and label evidence, missing zones on name-only feeds,
+ambiguous regional daylight-saving timestamps and replays require review.
+Undated comparison rows can encompass different occurrences of a matchup.
+No comparison changes the source pool, ranking, failover or playlist. Channels
+without parseable matchups remain accessible through All sports or inventory.
+
 ## All sports
 
 Open My guide → All sports. The default includes recognized event slots, networks,

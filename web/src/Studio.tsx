@@ -2,6 +2,7 @@ import {useEffect,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
 import {Tv,Layers,Inbox,Search,Undo2,RotateCcw,ChevronRight,ChevronLeft,ChevronDown,RadioTower,Newspaper,Trophy,Clapperboard,Film,Baby,Globe2,House,Music,Folder,EyeOff,Check,X,Info,MoveRight,ArrowLeft,ListFilter,CalendarDays,Clock,MapPin,Plus} from 'lucide-react'
 import './studio.css'
+import GameCenter from './GameCenter'
 import {Sun,Moon,SlidersHorizontal,FolderTree,Download} from 'lucide-react'
 import {Radio,LockKeyhole,MonitorPlay} from 'lucide-react'
 const packIcons:Record<string,typeof Tv>={'All sports':Trophy,'Streaming':MonitorPlay,'Sports extras':Trophy,'Music & radio':Radio,'Events & PPV':CalendarDays,'24/7 channels':Clock,'Adult 18+':LockKeyhole}
@@ -34,6 +35,7 @@ function Studio(){
  const [coverage,quality]=useState('')
  const [preview,previewMask]=useState<number|null>(null)
  const [view,setView]=useState<View>('guide')
+ const [games,setGames]=useState(false)
  const [pack,setPack]=useState('full')
  const [sport,setSport]=useState('')
  const [service,setService]=useState('')
@@ -81,12 +83,13 @@ function Studio(){
  },[])
  function clear(){select([]);choose('');name('');expand('')}
  function openPack(label:string){
+  setGames(false)
   if(label==='Adult 18+'&&pack===label)return
   if(label==='Adult 18+'&&!confirm('Show adult listings in this private admin view? They stay outside the full guide and player playlists.'))return
   go('guide');setProvider('');setPack(label)
  }
  function reset(){clear();setPage(0)}
- function go(next:View,c='',g?:Group){if(pack==='Adult 18+')setData(undefined);setPack('');setSport('');setService('');setOrigin('');setPath('');setFamily('');previewMask(null);setView(next);setGroup(g);setCategory(c);search('');quality('');reset();window.scrollTo(0,0)}
+ function go(next:View,c='',g?:Group){setGames(false);if(pack==='Adult 18+')setData(undefined);setPack('');setSport('');setService('');setOrigin('');setPath('');setFamily('');previewMask(null);setView(next);setGroup(g);setCategory(c);search('');quality('');reset();window.scrollTo(0,0)}
  function browse(p:string){setPath(p);setFamily('');reset();search('');setProvider('');window.scrollTo(0,0)}
  function toggle(id:string){select(old=>old.includes(id)?old.filter(x=>x!==id):[...old,id])}
  async function edit(action:string,ids=selected,to=target){
@@ -144,7 +147,8 @@ function Studio(){
     </>:raw||group?<><h2>Sources</h2><button className="rail" aria-pressed={!provider} onClick={()=>{setProvider('');go('groups')}}><Layers/>All providers<small>{fmt(data.raw)}</small></button>
       {data.providers.map(p=><button key={p.ID} className="rail provider" aria-pressed={provider===p.ID} onClick={()=>{setProvider(p.ID);go('groups')}}><span className="badge" style={{background:color(p.Name)}}>{p.Name.slice(0,1)}</span><span>{p.Name}<small>{p.Enabled?when(p.At):'Disabled'}</small></span><small>{fmt(p.Count)}</small></button>)}</>:
       <>{guide&&<><h2>My guide</h2>
-       <button className="rail" aria-pressed={pack==='full'} onClick={()=>openPack('full')}><Layers/>Full guide<small>{fmt(data.full)}</small></button>
+       <button className="rail" aria-pressed={pack==='full'&&!games} onClick={()=>openPack('full')}><Layers/>Full guide<small>{fmt(data.full)}</small></button>
+       <button className="rail" aria-pressed={games} onClick={()=>{openPack('full');setGames(true)}}><CalendarDays/>Game Center</button>
        <button className="rail" aria-pressed={!pack&&!category} onClick={()=>openPack('')}><Tv/>Everyday TV<small>{fmt(data.on)}</small></button>
        <button className="rail" aria-pressed={pack==='Outside full guide'} onClick={()=>openPack('Outside full guide')}><Inbox/>Outside full guide<small>{fmt(data.collections['Outside full guide']||0)}</small></button>
        <h2 className="packtitle">Collections</h2>
@@ -157,6 +161,7 @@ function Studio(){
      <button onClick={()=>{setProvider('');go(raw?'guide':'groups')}}>{raw?'Back to guide':'View original groups'} <MoveRight size={15}/></button></div>
    </aside>
    <article>
+    {games?<GameCenter onSports={()=>openPack('All sports')}/>:<>
     {group&&<button className="back" onClick={()=>go('groups')}><ArrowLeft size={15}/> Provider groups</button>}
     <div className="heading"><div><h1>{heading}</h1>
      <p>{directory?'Suggested folders and flat playlist labels. No player changes.':pack==='full'?'Everyday TV and provider collections, counted once. Adult is separate.':pack==='All sports'?'Networks, leagues and event slots, including off-season feeds. Tags overlap. Schedule data is a snapshot, not live status.':pack==='Outside full guide'?'Filter by reason or original group. Adult, hidden and disabled listings are separate.':collection?pack==='Adult 18+'?'Private admin preview only. Not published to your players.':'Includes single-provider channels and feeds without schedules.':group?providerName(group.Provider)+' · '+fmt(group.Count)+' original listings':inside?(data.manual?'My picks only':'Suggested lineup')+' · Program snapshot '+when(data.at):raw?'Original provider labels, before ChanMesh sorting. Open a group or select several to move together.':'Outside Everyday TV. Some listings are available in collections.'}</p></div>
@@ -185,7 +190,7 @@ function Studio(){
      {coverage==='review'&&<><p>{family?'Sources are shown together for comparison, not joined.':'Similar identities that stayed separate. Expand a row for evidence.'} Different programs can mean different feeds.</p>
       {!family&&<div className="presets">{([['','All cases'],['conflict','Schedule conflicts'],['uncertain','Insufficient evidence'],['held','Held sources']] as const).map(([key,label])=><button key={key} aria-pressed={issue===key} onClick={()=>{setIssue(key);reset()}}>{label}</button>)}</div>}</>}
     </section>}
-    {pack==='full'&&<div className="packlinks">{data.collectionOrder.filter(label=>label!=='Adult 18+').map(label=>{const Icon=packIcons[label]||Folder;return <button key={label} onClick={()=>openPack(label)}><Icon size={16}/>{label} <small>{fmt(data.collections[label]||0)}</small></button>})}</div>}
+    {(pack==='full'||pack==='All sports')&&<div className="packlinks"><button onClick={()=>{openPack('full');setGames(true)}}><CalendarDays size={16}/>Game Center</button>{pack==='full'&&data.collectionOrder.filter(label=>label!=='Adult 18+').map(label=>{const Icon=packIcons[label]||Folder;return <button key={label} onClick={()=>openPack(label)}><Icon size={16}/>{label} <small>{fmt(data.collections[label]||0)}</small></button>})}</div>}
     {pack==='Outside full guide'&&<section className="note"><b>{fmt(data.indexed)} of {fmt(data.raw)} source listings indexed</b><p>All providers, after grouping: {fmt(data.full)} in Full guide · {fmt(data.collections['Outside full guide']||0)} outside · {fmt(data.collections['Adult 18+']||0)} adult · {fmt((data.counts.Hidden||0)-(data.collections['Adult 18+']||0))} hidden or disabled.</p></section>}
     {collection&&<section className="collectionbar">
      {pack==='All sports'&&<>
@@ -244,7 +249,7 @@ function Studio(){
      <footer><span>{data.found?fmt(page*50+1)+'–'+fmt(page*50+ids.length)+' of '+fmt(data.found):'0 results'}</span>
       <button disabled={!page||blocked} onClick={()=>{setPage(page-1);clear();window.scrollTo(0,0)}}><ChevronLeft/>Previous</button><button disabled={blocked||(page+1)*50>=data.found} onClick={()=>{setPage(page+1);clear();window.scrollTo(0,0)}}>Next<ChevronRight/></button></footer>
     </section>
-   </article>
+   </>}</article>
   </main>
   {message&&<div className="toast" role="status"><Check size={18}/>{message}</div>}
  </>

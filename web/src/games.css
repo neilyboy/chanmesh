@@ -1,0 +1,18 @@
+.ghelp,.gdetail p{font-size:13px;color:var(--muted);margin:5px 0 16px}
+.game{border-top:1px solid var(--border)}
+.gamehead,.gfeed{display:grid;grid-template-columns:126px minmax(0,1fr) 105px 18px;align-items:center;gap:12px;width:100%;padding:17px 20px;text-align:left;overflow-wrap:anywhere;font-size:13px}
+.gamehead:hover,.gdetail{background:color-mix(in srgb,var(--mint) 40%,transparent)}
+.gamehead b{font-size:15px}
+.game small{display:block;color:var(--muted);font-size:12px;margin-top:4px}
+.gmatch,.gdetail>b{color:var(--teal);font-weight:600}
+.gdetail{padding:20px;border-top:1px solid var(--border)}
+.gfeed{grid-template-columns:1fr 2fr 1fr;padding:13px 0;border-top:1px solid var(--border)}
+.games .filter select{max-width:235px}
+@media(max-width:800px){
+ .gamehead{grid-template-columns:minmax(0,1fr) 18px;gap:6px;padding:14px}
+ .gamehead>span:nth-child(2){grid-area:1/1}
+ .gamehead>svg{grid-area:1/2}
+ .gamehead>span:first-child,.gamehead>span:nth-child(3){grid-column:1/-1;font-size:12px}
+ .gamehead>span:not(:nth-child(2)) small{display:inline;margin-left:10px}
+ .gfeed{grid-template-columns:1fr;gap:6px}
+}
