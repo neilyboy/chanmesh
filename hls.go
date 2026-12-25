@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -23,15 +22,14 @@ type hlsKey struct {
 	profile string
 }
 type hlsSession struct {
-	ctx        context.Context
-	stop       context.CancelFunc
-	done       chan struct{}
-	timer      *time.Timer
-	dir        string
-	broadcast  atomic.Pointer[broadcast]
-	pin        string
-	idleSlot   bool
-	sourceBusy atomic.Bool
+	ctx       context.Context
+	stop      context.CancelFunc
+	done      chan struct{}
+	timer     *time.Timer
+	dir       string
+	broadcast atomic.Pointer[broadcast]
+	pin       string
+	idleSlot  bool
 }
 
 func (s *hlsSession) active() bool {
@@ -67,10 +65,7 @@ func (h *HLS) get(ctx context.Context, ch Channel, profile, pin string) (*hlsSes
 				existing.stop()
 			}
 			if existing.active() {
-				if pin != "" && existing.pin != pin {
-					h.mu.Unlock()
-					return nil, errSourceBusy
-				}
+				// A manual choice only selects the source for a new broadcast.
 				existing.timer.Reset(h.idle)
 				h.mu.Unlock()
 				return existing, nil
@@ -110,7 +105,6 @@ func (h *HLS) run(key hlsKey, ch Channel, session *hlsSession) {
 	}()
 	broadcast, detach, err := h.engine.attachSource(session.ctx, ch, "", session.pin)
 	if err != nil {
-		session.sourceBusy.Store(errors.Is(err, errSourceBusy))
 		return
 	}
 	defer detach()
@@ -227,10 +221,6 @@ func (h *HLS) serve(w http.ResponseWriter, r *http.Request, ch Channel, user str
 	}
 	session, err := h.get(ctx, ch, profile, pin)
 	if err != nil {
-		if errors.Is(err, errSourceBusy) {
-			http.Error(w, errSourceBusy.Error(), http.StatusConflict)
-			return
-		}
 		http.Error(w, "HLS unavailable", 503)
 		return
 	}
@@ -238,10 +228,6 @@ func (h *HLS) serve(w http.ResponseWriter, r *http.Request, ch Channel, user str
 	defer tick.Stop()
 	for {
 		if !session.active() {
-			if session.sourceBusy.Load() {
-				http.Error(w, errSourceBusy.Error(), http.StatusConflict)
-				return
-			}
 			http.Error(w, "HLS source unavailable", 503)
 			return
 		}

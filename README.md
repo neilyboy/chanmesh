@@ -1,5 +1,7 @@
 # ChanMesh
 
+**Shared live TV:** The first viewer can select a source for an idle channel. While that channel is open, a later viewer selecting another valid source joins the existing feed instead of changing it for everyone or using another provider slot. This applies across TS and HLS. The source marked “Playing now” is the feed being measured, not necessarily the last option clicked. Stop all viewers and let HLS expire before comparing a different source. Distinct channel IDs (including different affiliates) still have separate feeds.
+
 Optional local release guard: install Gitleaks and, if you have no other Git hooks configured, run `git config --local core.hooksPath .githooks`. Push from the branch you have checked out. Check new branches against an already reviewed main branch. This hook is not server-side enforcement.
 
 Open **Guide Studio** from Operations to explore the saved provider inventory, including entries outside the everyday lineup. It runs under the same admin login, reads the local catalog without upstream probes and stores edits in a separate encrypted draft. The draft does not publish to devices. Standalone Studio has a separate draft; do not overwrite a production database to move one.

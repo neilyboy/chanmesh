@@ -29,7 +29,6 @@ const (
 var (
 	errClosed      = errors.New("stream ended")
 	errUnavailable = errors.New("no available upstream")
-	errSourceBusy  = errors.New("channel already has a shared playback session")
 )
 
 type SourceHealth struct {
@@ -179,10 +178,8 @@ func (e *StreamEngine) attachSource(ctx context.Context, ch Channel, device, pin
 				continue
 			}
 		}
-		if pin != "" && b.pin != pin {
-			e.mu.Unlock()
-			return nil, nil, errSourceBusy
-		}
+		// The first viewer chooses routing. A later valid source selection
+		// joins the same broadcast without repinning or opening a second feed.
 		b.viewers++
 		if device != "" {
 			e.devices[device]++
@@ -753,10 +750,6 @@ func (e *StreamEngine) ServeChannel(w http.ResponseWriter, r *http.Request, c Ch
 	if err != nil {
 		if errors.Is(err, errDeviceLimit) {
 			writeDeviceLimit(w)
-			return
-		}
-		if errors.Is(err, errSourceBusy) {
-			http.Error(w, errSourceBusy.Error(), http.StatusConflict)
 			return
 		}
 		http.Error(w, "No upstream available", 503)
