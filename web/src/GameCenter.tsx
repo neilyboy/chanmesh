@@ -1,11 +1,11 @@
 import {useEffect,useState} from 'react'
-import {ChevronLeft,ChevronRight,ChevronDown,Search,Trophy,Radio,Clock,CalendarDays} from 'lucide-react'
+import {ChevronLeft,ChevronRight,ChevronDown,Search,Trophy,Radio,Clock,CalendarDays,Star,Moon} from 'lucide-react'
 import './games.css'
 
 type Feed={Stop:string;Provider:string;Group:string;Name:string;Title:string;Edition:string;Evidence:string}
 type Game={Phase:string;ID:string;Title:string;Start:string;Reason:string;Providers:number;League:string;Feeds:Feed[]}
 type Health={Name:string;Interval:number;IDs:number;Day:number;TwoDays:number;Attempt:string;Success:string;Through:string;Failed:boolean}
-type Board={Stale:boolean;Archived:boolean;Clock:string;Health:Health[];Games:Game[];Found:number;Counts:Record<string,number>;Leagues:Record<string,number>;At:string}
+type Board={Competitions?:string[];Stale:boolean;Archived:boolean;Clock:string;Health:Health[];Games:Game[];Found:number;Counts:Record<string,number>;Leagues:Record<string,number>;At:string}
 const tabs=[['all','All matchups'],['now','In guide window'],['soon','Next hour'],['matched','Multiple providers'],['compare','Compare feeds'],['upcoming','Upcoming'],['single','One provider'],['review','Needs review']]
 const stamp=(v:string)=>v.startsWith('0001')?'Not recorded':new Date(v).toLocaleString()
 function phase(g:Game,b:Board){
@@ -19,12 +19,32 @@ const fmt=(n:number)=>n.toLocaleString('en-US')
 const date=(t:string)=>new Date(t).toLocaleString('en-US',{weekday:'short',month:'short',day:'numeric'})
 const hour=(t:string)=>new Date(t).toLocaleString('en-US',{hour:'numeric',minute:'2-digit',timeZoneName:'short'})
 const shelves=[
+ {id:'mine',name:'My Sports',icon:Star,help:'Your teams and competitions, underway or starting in the next 48 hours.'},
+ {id:'prime',name:'Primetime',icon:Moon,help:'Tonight from 6 to 11 PM local time, including earlier games with overlapping guide coverage.'},
  {id:'now',name:'Live Now',icon:Radio,help:'Games inside an active guide window. Listings drop out when guide coverage ends.'},
  {id:'soon',name:'Starting Soon',icon:Clock,help:'Starts in the next 60 minutes, including starts after midnight.'},
  {id:'today',name:'Today’s Games',icon:CalendarDays,help:'Underway now or starting before local midnight. Finished games drop out.'}
 ]
 const zone=Intl.DateTimeFormat().resolvedOptions().timeZone||'America/Chicago'
-export function SportsShelves({active,choose,revision}:{active:string|boolean;choose:(id:string)=>void;revision:number}){
+const savedKey='chanmesh.follow.v1'
+export function useSportsPicks(){
+ const [picks,set]=useState<string[]>(()=>{
+  try{const list=JSON.parse(localStorage.getItem(savedKey)||'[]');return Array.isArray(list)?list.filter(v=>typeof v==='string'&&v.length<=120).slice(0,64):[]}catch{return []}
+ })
+ function toggle(value:string){
+  const next=picks.includes(value)?picks.filter(v=>v!==value):[...picks,value]
+  if(next.length>64){alert('Remove a favorite before adding more than 64.');return}
+  try{localStorage.setItem(savedKey,JSON.stringify(next))}catch{alert('Browser storage unavailable. This change only lasts for this session.')}
+  set(next)
+ }
+ return {picks,toggle}
+}
+type Picks=ReturnType<typeof useSportsPicks>
+function withPicks(params:URLSearchParams,picks:string[]){
+ for(const pick of picks)params.append('follow',pick)
+ return params.toString()
+}
+export function SportsShelves({active,choose,revision,picks}:{active:string|boolean;choose:(id:string)=>void;revision:number;picks:string[]}){
  const [counts,set]=useState<Record<string,number>>()
  useEffect(()=>{
   let ac:AbortController|undefined
@@ -33,7 +53,7 @@ export function SportsShelves({active,choose,revision}:{active:string|boolean;ch
    ac?.abort()
    const controller=ac=new AbortController()
    try{
-    const res=await fetch('/studio/games?'+new URLSearchParams({mode:'summary',zone}),{signal:controller.signal})
+    const res=await fetch('/studio/games?'+withPicks(new URLSearchParams({mode:'summary',zone}),picks),{signal:controller.signal})
     if(!res.ok)throw Error()
     const body=await res.json()
     if(!controller.signal.aborted)set(body)
@@ -43,17 +63,17 @@ export function SportsShelves({active,choose,revision}:{active:string|boolean;ch
   const timer=window.setInterval(tick,30000)
   document.addEventListener('visibilitychange',tick)
   return ()=>{ac?.abort();window.clearInterval(timer);document.removeEventListener('visibilitychange',tick)}
- },[revision])
+ },[revision,picks])
  return <div className="sportsShelves"><h2>Sports</h2>{shelves.map(({id,name,icon:Icon,help})=><button key={id} title={help} className="rail" aria-pressed={active===id} onClick={()=>choose(id)}><Icon/>{name}<small>{counts?fmt(counts[id]||0):'…'}</small></button>)}</div>
 }
-export default function GameCenter({onSports,shelf,revision}:{onSports:()=>void;shelf:string;revision:number}){
+export default function GameCenter({onSports,shelf,revision,picks,toggle,onBrowse}:{onSports:()=>void;shelf:string;revision:number;onBrowse:()=>void}&Picks){
  const category=shelves.find(s=>s.id===shelf)
  const [board,show]=useState<Board>()
  const [mode,filter]=useState('all'),[league,choose]=useState(''),[q,search]=useState(''),[open,expand]=useState('')
  const [page,turn]=useState(0),[loading,load]=useState(true),[error,fail]=useState(false),[retry,reload]=useState(0)
  const [clock,setClock]=useState('auto')
  const [windowFilter,setWindow]=useState(''),[provider,setProvider]=useState(''),[evidence,setEvidence]=useState('')
- const request=new URLSearchParams({q,mode,league,clock,shelf,zone,window:windowFilter,provider,evidence,offset:String(page*50)}).toString()
+ const request=withPicks(new URLSearchParams({q,mode,league,clock,shelf,zone,window:windowFilter,provider,evidence,offset:String(page*50)}),shelf==='mine'?picks:[])
  useEffect(()=>{
   if(board?.Archived)return
   const tick=()=>{if(!document.hidden)reload(n=>n+1)}
@@ -81,10 +101,23 @@ export default function GameCenter({onSports,shelf,revision}:{onSports:()=>void;
  function reset(){turn(0);expand('')}
  function clear(){reset();setWindow('');setProvider('');setEvidence('');filter('all');choose('');search('')}
  function move(n:number){turn(n);expand('');window.scrollTo(0,0)}
+ function favorite(value:string,label:string){
+  const following=picks.includes(value)
+  return <button key={value} aria-pressed={following} onClick={()=>toggle(value)}><Star size={14} fill={following?'currentColor':'none'}/>{label}</button>
+ }
  return <div className="games">
   <div className="heading"><div><h1>{category?.name||'Game Center'}</h1>
    <p>{category?.help||(board?'Saved catalog: '+stamp(board.At)+' · 48-hour window plus undated matchups':'Reading the lineup…')}</p></div>
    <button className="slim" onClick={onSports}><Trophy size={16}/>All sports</button></div>
+  {shelf==='mine'&&<section className="pickPanel">
+   <b>Following · {picks.length}</b>
+   <p>{picks.length?'Select a star to unfollow. Saved in this browser.':'Expand a matchup in Game Center and star a team or its entire league. You can also add a competition here.'}</p>
+   <div className="presets pickList">{picks.map(p=>{const [l,t]=p.split('|');return favorite(p,t?t+' · '+l:l)})}</div>
+   <div className="sportfilters"><select aria-label="Follow competition" value="" onChange={e=>{if(e.target.value)toggle(e.target.value)}}>
+    <option value="">Follow a competition…</option>
+    {Array.from(new Set(['NFL','NBA','MLB','NHL','WNBA','MLS','NCAA BASKETBALL','NCAA FOOTBALL','PREMIER LEAGUE','UFC',...(board?.Competitions||[])])).sort().filter(k=>!picks.includes(k)).map(k=><option key={k}>{k}</option>)}
+   </select><button className="sportReset" onClick={onBrowse}>Find teams in Game Center</button></div>
+  </section>}
   {board&&<>
    <div className="gameclock">
     <div><b>{board.Archived?'Snapshot replay':'Current clock'} · {stamp(board.Clock)}</b>
@@ -133,6 +166,7 @@ export default function GameCenter({onSports,shelf,revision}:{onSports:()=>void;
       {active?<ChevronDown size={17}/>:<ChevronRight size={17}/>}
      </button>
      {active&&<div className="gdetail">
+      {!g.Reason&&<div className="presets pickList"><b>Follow</b>{g.Title.split(' vs ').map(team=>favorite(g.League+'|'+team,team))}{favorite(g.League,g.League)}</div>}
       <b>{g.Reason?'Review only: '+g.Reason:'Broadcast comparison'}</b>
       <p>{g.Reason?'Do not treat these listings as interchangeable.':'Alternate commentary and languages stay separate. No failover or playlist changes.'}</p>
       {g.Feeds.map((f,j)=><div key={j} className="gfeed"><span><b>{f.Provider}</b><small>{f.Group||'Ungrouped'}</small></span><span>{f.Name}{f.Title!==f.Name&&<small>{f.Title}</small>}</span><span>{f.Evidence}{f.Evidence==='Guide'?' · Ends '+hour(f.Stop):''}<small>{f.Edition||'Edition not labeled'}</small></span></div>)}

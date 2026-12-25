@@ -2,7 +2,7 @@ import {useEffect,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
 import {Tv,Layers,Inbox,Search,Undo2,RotateCcw,ChevronRight,ChevronLeft,ChevronDown,RadioTower,Newspaper,Trophy,Clapperboard,Film,Baby,Globe2,House,Music,Folder,EyeOff,Check,X,Info,MoveRight,ArrowLeft,ListFilter,CalendarDays,Clock,MapPin,Plus} from 'lucide-react'
 import './studio.css'
-import GameCenter,{SportsShelves} from './GameCenter'
+import GameCenter,{SportsShelves,useSportsPicks} from './GameCenter'
 import {Sun,Moon,SlidersHorizontal,FolderTree,Download} from 'lucide-react'
 import {Radio,LockKeyhole,MonitorPlay} from 'lucide-react'
 const packIcons:Record<string,typeof Tv>={'All sports':Trophy,'Streaming':MonitorPlay,'Sports extras':Trophy,'Music & radio':Radio,'Events & PPV':CalendarDays,'24/7 channels':Clock,'Adult 18+':LockKeyhole}
@@ -68,6 +68,7 @@ function ChangeInbox({mirror,visit}:{mirror:Mirror;visit:(g:Group)=>void}){
  </dialog></>
 }
 function Studio(){
+ const favorites=useSportsPicks()
  const [dark,setDark]=useState(document.documentElement.dataset.theme==='dark')
  const [data,setData]=useState<Result & Directory & {manual:boolean}>()
  const [path,setPath]=useState('')
@@ -219,7 +220,7 @@ function Studio(){
       <>{guide&&<><h2>My guide</h2>
        <button className="rail" aria-pressed={pack==='full'&&!games} onClick={()=>openPack('full')}><Layers/>Full guide<small>{fmt(data.full)}</small></button>
        <button className="rail" aria-pressed={games===true} onClick={()=>{openPack('full');setGames(true)}}><CalendarDays/>Game Center</button>
-       <SportsShelves active={games} revision={data.revision} choose={s=>{openPack('full');setGames(s)}}/>
+       <SportsShelves picks={favorites.picks} active={games} revision={data.revision} choose={s=>{openPack('full');setGames(s)}}/>
        <button className="rail" aria-pressed={!pack&&!category} onClick={()=>openPack('')}><Tv/>Everyday TV<small>{fmt(data.on)}</small></button>
        <button className="rail" aria-pressed={pack==='Outside full guide'} onClick={()=>openPack('Outside full guide')}><Inbox/>Outside full guide<small>{fmt(data.collections['Outside full guide']||0)}</small></button>
        <h2 className="packtitle">Collections</h2>
@@ -234,7 +235,7 @@ function Studio(){
    <article>
     {mirror?.Enabled&&<div className="syncbar" role="status"><span className={syncError||mirror.Held||mirror.Offline?'held':''}>{syncError?'Sync status unavailable':mirror.Held?'Update held · previous catalog in use':mirror.Offline?'Mirror delayed · using saved data':mirror.Building?'Updating guide in background':mirror.Applied.startsWith('0001')?'Waiting for first import':'Production mirror · read only'}</span><button onClick={()=>explain(!info)}>Catalog: {when(data.at)} <Info size={13}/></button></div>}
     {mirror?.Enabled&&mirror.Baseline&&!mirror.Baseline.startsWith('0001')&&<ChangeInbox mirror={mirror} visit={g=>{setProvider('');go('group','',g)}}/>}
-    {games?<GameCenter key={String(games)} shelf={typeof games==='string'?games:''} revision={data.revision} onSports={()=>openPack('All sports')}/>:<>
+    {games?<GameCenter {...favorites} onBrowse={()=>setGames(true)} key={String(games)} shelf={typeof games==='string'?games:''} revision={data.revision} onSports={()=>openPack('All sports')}/>:<>
     {group&&<button className="back" onClick={()=>go('groups')}><ArrowLeft size={15}/> Provider groups</button>}
     <div className="heading"><div><h1>{heading}</h1>
      <p>{directory?'Suggested folders and flat playlist labels. No player changes.':pack==='full'?'Everyday TV and provider collections, counted once. Adult is separate.':pack==='All sports'?'Networks, leagues and event slots, including off-season feeds. Tags overlap. Schedule data is a snapshot, not live status.':pack==='Outside full guide'?'Filter by reason or original group. Adult, hidden and disabled listings are separate.':collection?pack==='Adult 18+'?'Private admin preview only. Not published to your players.':'Includes single-provider channels and feeds without schedules.':group?providerName(group.Provider)+' · '+fmt(group.Count)+' original listings':inside?(data.manual?'My picks only':'Suggested lineup')+' · Program snapshot '+when(data.at):raw?'Original provider labels, before ChanMesh sorting. Open a group or select several to move together.':'Outside Everyday TV. Some listings are available in collections.'}</p></div>

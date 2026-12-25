@@ -280,6 +280,7 @@ func (b gameBuilder) finish() []*studioGame {
 }
 
 type gameResult struct {
+	Competitions    []string
 	Clock           time.Time
 	Health          []guideHealth
 	Archived, Stale bool
@@ -299,11 +300,22 @@ func (i *studioIndex) filteredBoard(mode, league, q string, clock time.Time, win
 	return i.sportsBoard(mode, league, q, clock, window, provider, evidence, "")
 }
 
-func (i *studioIndex) sportsBoard(mode, league, q string, clock time.Time, window, provider, evidence, shelf string) gameResult {
+func (i *studioIndex) sportsBoard(mode, league, q string, clock time.Time, window, provider, evidence, shelf string, favorites ...string) gameResult {
 	year, month, day := clock.Date()
+	primeStart := time.Date(year, month, day, 18, 0, 0, 0, clock.Location())
+	primeEnd := time.Date(year, month, day, 23, 0, 0, 0, clock.Location())
+	follow := map[string]bool{}
+	for _, v := range favorites {
+		if len(v) > 200 || len(follow) >= 64 {
+			continue
+		}
+		l, t, _ := strings.Cut(v, "|")
+		follow[l+"|"+normal(fold(t))] = true
+	}
 	midnight := time.Date(year, month, day+1, 0, 0, 0, 0, clock.Location())
 	result := gameResult{Health: i.guideHealth, Clock: clock, Games: []studioGame{}, At: i.at, Counts: map[string]int{}, Leagues: map[string]int{}}
 	names := map[string]string{}
+	competitions := map[string]bool{}
 	for _, p := range i.providers {
 		names[p.ID] = p.Name
 	}
@@ -360,6 +372,17 @@ func (i *studioIndex) sportsBoard(mode, league, q string, clock time.Time, windo
 		}
 		flags := map[string]bool{"all": true, "matched": game.Providers > 1 && game.Reason == "", "review": game.Reason != "", "single": game.Providers == 1 && game.Reason == "", "upcoming": game.Reason == "" && game.Start.After(clock), "compare": len(game.Feeds) > 1, "now": game.Phase == "now", "soon": game.Phase == "soon"}
 		flags["today"] = flags["now"] || flags["upcoming"] && game.Start.Before(midnight)
+		if flags["now"] || flags["upcoming"] {
+			if shelf == "mine" {
+				competitions[game.League] = true
+			}
+			flags["prime"] = clock.Before(primeEnd) && game.Start.Before(primeEnd) && (!game.Start.Before(primeStart) || slices.ContainsFunc(game.Feeds, func(f gameFeed) bool { return f.Evidence == "Guide" && f.Stop.After(primeStart) }))
+			if len(follow) > 0 {
+				prefix := game.League + "|"
+				a, b, _ := strings.Cut(game.Title, " vs ")
+				flags["mine"] = follow[prefix] || follow[prefix+normal(fold(a))] || follow[prefix+normal(fold(b))]
+			}
+		}
 		if shelf != "" && !flags[shelf] {
 			continue
 		}
@@ -376,6 +399,10 @@ func (i *studioIndex) sportsBoard(mode, league, q string, clock time.Time, windo
 			result.Games = append(result.Games, game)
 		}
 	}
+	for l := range competitions {
+		result.Competitions = append(result.Competitions, l)
+	}
+	slices.Sort(result.Competitions)
 	result.Found = len(result.Games)
 	return result
 }
@@ -391,7 +418,7 @@ func (i *studioIndex) gameList(w http.ResponseWriter, r *http.Request) {
 		clock = i.at
 	}
 	shelf := params.Get("shelf")
-	if shelf != "" && shelf != "now" && shelf != "soon" && shelf != "today" {
+	if shelf != "" && shelf != "now" && shelf != "soon" && shelf != "today" && shelf != "prime" && shelf != "mine" {
 		http.Error(w, "Unknown sports category", 400)
 		return
 	}
@@ -406,7 +433,7 @@ func (i *studioIndex) gameList(w http.ResponseWriter, r *http.Request) {
 	if loc, err := time.LoadLocation(zone); err == nil {
 		clock = clock.In(loc)
 	}
-	result := i.sportsBoard(params.Get("mode"), params.Get("league"), strings.ToLower(strings.TrimSpace(params.Get("q"))), clock, params.Get("window"), params.Get("provider"), params.Get("evidence"), shelf)
+	result := i.sportsBoard(params.Get("mode"), params.Get("league"), strings.ToLower(strings.TrimSpace(params.Get("q"))), clock, params.Get("window"), params.Get("provider"), params.Get("evidence"), shelf, params["follow"]...)
 	w.Header().Set("Cache-Control", "private, no-store")
 	if params.Get("mode") == "summary" {
 		textJSON(w, 200, result.Counts)

@@ -10,6 +10,41 @@ import (
 
 var fixtureAt = time.Date(2026, 12, 24, 16, 0, 0, 0, time.UTC)
 
+func TestFollowAndPrime(t *testing.T) {
+	i := makeStudio(gameFixture(), fixtureAt, "")
+	mine := func(keys ...string) gameResult {
+		return i.sportsBoard("all", "", "", fixtureAt, "", "", "", "mine", keys...)
+	}
+	if mine().Found != 0 || mine("NFL|Chicago Bulls").Found != 0 || mine("NBA|Bulls").Found != 0 {
+		t.Fatal("cross-league or substring match")
+	}
+	team := mine("NBA|chicago bulls")
+	if team.Found != 2 || mine("NBA", "NBA|Chicago Bulls").Found != 2 || len(team.Competitions) < 3 {
+		t.Fatalf("unexpected team results: %+v", team)
+	}
+	prime := func(at time.Time) int { return i.sportsBoard("all", "", "", at, "", "", "", "prime").Found }
+	g := team.Games[0]
+	i.games = []*studioGame{&g}
+	g.Start = fixtureAt.Add(time.Hour)
+	for j := range g.Feeds {
+		g.Feeds[j].Stop = g.Start.Add(2 * time.Hour)
+	}
+	if prime(fixtureAt) != 1 || prime(g.Start.Add(2*time.Hour)) != 0 {
+		t.Fatal("overlap/expiry")
+	}
+	g.Start = fixtureAt.Add(7 * time.Hour)
+	for j := range g.Feeds {
+		g.Feeds[j].Stop = g.Start.Add(time.Hour)
+	}
+	if prime(fixtureAt) != 0 {
+		t.Fatal("11 PM must be excluded")
+	}
+	g.Start = g.Start.Add(-time.Minute)
+	if prime(fixtureAt) != 1 || prime(fixtureAt.Add(7*time.Hour)) != 0 {
+		t.Fatal("primetime cutoff")
+	}
+}
+
 func TestDynamicShelves(t *testing.T) {
 	idx := makeStudio(gameFixture(), fixtureAt, "")
 	original := idx.board("matched", "NBA", "").Games[0]

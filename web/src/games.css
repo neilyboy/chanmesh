@@ -1,3 +1,7 @@
+.pickPanel{padding:16px 18px;border:1px solid var(--border);border-radius:12px;background:var(--panel,#fff);margin:14px 0}
+.pickPanel p{font-size:13px;color:var(--muted);margin:6px 0}
+.pickList button{display:inline-flex;align-items:center;gap:7px;overflow-wrap:anywhere}
+.pickList svg{flex:none;color:var(--teal)}
 .sportsShelves{margin:12px 0 14px;border-block:1px solid var(--border);padding:10px 0}
 .sportsShelves h2{margin:3px 12px 7px}
 .sportsShelves .rail svg{color:var(--teal);flex-shrink:0}

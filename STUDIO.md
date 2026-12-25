@@ -1,5 +1,16 @@
 # Guide Studio
 
+## My Sports and Primetime
+
+Expand a timed, non-review matchup to star either team or the competition.
+My Sports combines those choices for the next 48 hours and active guide
+windows. Choose a saved star to remove it. Team names match normalized
+labels within a league, so alternate provider spellings can miss. Favorites
+are saved per browser and sent to Studio as filters, not to providers.
+Primetime covers the remaining local 6 PM to 11 PM window, including earlier
+starts with guide coverage extending into that window. After 11 PM it is
+empty until the next local date.
+
 ## Dynamic sports categories
 
 In My guide, the Sports shortcuts count consolidated matchups, not feeds.
