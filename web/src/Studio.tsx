@@ -21,7 +21,7 @@ type Result={sports:Record<string,number>;indexed:number;full:number;collections
 const icons:Record<string,typeof Tv>={'Local TV':RadioTower,News:Newspaper,Sports:Trophy,Entertainment:Clapperboard,Movies:Film,Kids:Baby,Discovery:Globe2,Lifestyle:House,Music,Review:Inbox,Hidden:EyeOff,International:Globe2,Events:CalendarDays,'24/7':Clock,'Other markets':MapPin}
 const views=[['guide','My guide',Tv],['directory','Directory',FolderTree],['outside','Set aside',Inbox],['groups','Provider groups',Layers]] as const
 type View=typeof views[number][0]|'group'
-type Mirror={Enabled:boolean;Checked:string;Applied:string;Building:boolean;Held:boolean;Offline:boolean;Revision:number;NewGroups:number;RemovedGroups:number}
+type Mirror={Enabled:boolean;Checked:string;Applied:string;Building:boolean;Held:boolean;Offline:boolean;Revision:number;NewGroups:number;RemovedGroups:number;Changes:number;Baseline:string}
 const fmt=(v:number)=>v.toLocaleString('en-US')
 const when=(date:string)=>date.startsWith('0001')?'Unavailable':new Date(date).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})
 const color=(name:string)=>['#3d6699','#7363a2','#a36542','#33837b','#677e43','#a35171'][[...name].reduce((s,ch)=>s+ch.charCodeAt(0),0)%6]
