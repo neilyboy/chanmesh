@@ -1,5 +1,18 @@
 # Guide Studio
 
+## Sports filters
+
+Sports, Sports extras and All sports combine feed type, schedule evidence,
+league, service, group, provider, search and coverage. Core networks selects
+recognized sports or regional network tags outside event feeds. Multiple
+providers counts distinct providers, not just stream variants. Reset filters
+restores the current section without editing the draft.
+
+Game Center offers 3, 6, 12 and 24 hour windows including ongoing listings.
+These omit undated and review-only cases; Needs review clears that window.
+Provider and timing source must match the same feed, but the comparison
+still shows other feeds. Times describe schedules, not live stream probes.
+
 ## What's new
 
 After the first mirror import, open What's new to compare all provider

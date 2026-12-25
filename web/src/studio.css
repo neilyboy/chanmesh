@@ -1,5 +1,10 @@
 :root{font:14px/1.45 Inter,ui-sans-serif,system-ui,sans-serif;color:#1d2c37;background:#f6f8f9;--muted:#667580;--border:#dfe6e8;--teal:#096957;--mint:#e2f3ed}
 *{box-sizing:border-box}
+.sportModes{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+.sportModes .presets{margin:0}
+.sportReset{font-weight:600;color:var(--teal);padding:6px}
+.sportSummary{font-size:13px;color:var(--muted);margin-top:9px}
+.sportfilters select{max-width:100%;border:1px solid var(--border);border-radius:8px;background:var(--panel,#fff);color:inherit;padding:9px}
 .inboxOpen,.inboxRow button,.inbox .privateDelta{display:inline-flex;gap:5px;align-items:center;color:var(--teal);font-weight:600;font-size:13px}
 .inboxOpen{margin:0 0 15px;background:var(--mint);padding:8px 12px;border-radius:8px}
 dialog.inbox{background:var(--panel,#fff);color:inherit;border:1px solid var(--border);border-radius:16px;width:min(800px,96vw);padding:20px;box-shadow:0 18px 70px #0003}

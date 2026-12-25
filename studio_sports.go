@@ -8,6 +8,52 @@ import (
 
 const sportsHub = "All sports"
 
+func (i *studioIndex) sportMatch(row *studioChannel, kind, evidence string) bool {
+	event := slices.Contains(row.packs, specials)
+	network := slices.Contains(row.Sports, "Sports networks") || slices.Contains(row.Sports, "Regional networks")
+	switch kind {
+	case "channels":
+		if event {
+			return false
+		}
+	case "networks":
+		if !network || event {
+			return false
+		}
+	case "events":
+		if !event {
+			return false
+		}
+	case "regional":
+		if !slices.Contains(row.Sports, "Regional networks") {
+			return false
+		}
+	case "multi":
+		distinct := false
+		for _, s := range row.Sources[1:] {
+			if i.groups[s.Group].Provider != i.groups[row.Sources[0].Group].Provider {
+				distinct = true
+				break
+			}
+		}
+		if !distinct {
+			return false
+		}
+	}
+	switch evidence {
+	case "":
+		return true
+	case "useful":
+		return row.schedule == "scheduled" || row.schedule == "named"
+	case "clean":
+		return row.schedule != "placeholder"
+	case "unknown":
+		return row.schedule == "" || row.schedule == "unknown"
+	default:
+		return row.schedule == evidence
+	}
+}
+
 // Build a single matcher once. Keep independent tags for sport, league,
 // college and network so a listing can be found along multiple paths.
 var sportTerms = map[string]string{

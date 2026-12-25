@@ -54,6 +54,12 @@ func TestSportsHub(t *testing.T) {
 		}
 	}
 	check("", "", 13)
+	check("NFL", "&feedType=events&evidence=placeholder", 1)
+	check("NFL", "&feedType=channels", 0)
+	check("NFL", "&evidence=clean", 0)
+	check("Regional networks", "&feedType=networks", 1)
+	check("", "&feedType=multi", 0)
+	check("Softball", "&evidence=useful&provider=a&coverage=single", 1)
 	check("NFL", "", 1)
 	check("NFL", "&coverage=no-empty", 0)
 	check("NFL", "&coverage=schedule:placeholder", 1)

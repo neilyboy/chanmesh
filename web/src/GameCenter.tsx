@@ -23,7 +23,8 @@ export default function GameCenter({onSports}:{onSports:()=>void}){
  const [mode,filter]=useState('all'),[league,choose]=useState(''),[q,search]=useState(''),[open,expand]=useState('')
  const [page,turn]=useState(0),[loading,load]=useState(true),[error,fail]=useState(false),[retry,reload]=useState(0)
  const [clock,setClock]=useState('auto')
- const request=new URLSearchParams({q,mode,league,clock,offset:String(page*50)}).toString()
+ const [windowFilter,setWindow]=useState(''),[provider,setProvider]=useState(''),[evidence,setEvidence]=useState('')
+ const request=new URLSearchParams({q,mode,league,clock,window:windowFilter,provider,evidence,offset:String(page*50)}).toString()
  useEffect(()=>{
   if(board?.Archived)return
   const tick=()=>{if(!document.hidden)reload(n=>n+1)}
@@ -49,7 +50,7 @@ export default function GameCenter({onSports}:{onSports:()=>void}){
   return ()=>{clearTimeout(timer);controller.abort()}
  },[request,retry])
  function reset(){turn(0);expand('')}
- function clear(){reset();filter('all');choose('');search('')}
+ function clear(){reset();setWindow('');setProvider('');setEvidence('');filter('all');choose('');search('')}
  function move(n:number){turn(n);expand('');window.scrollTo(0,0)}
  return <div className="games">
   <div className="heading"><div><h1>Game Center</h1>
@@ -72,7 +73,17 @@ export default function GameCenter({onSports}:{onSports:()=>void}){
     </div>)}
    </details>
   </>}
-  <div className="presets">{tabs.map(([id,label])=><button key={id} aria-pressed={mode===id} onClick={()=>{reset();filter(id)}}>{label} · {fmt(board?.Counts[id]||0)}</button>)}</div>
+  <div className="sportfilters">
+   <select aria-label="Game window" value={windowFilter} onChange={e=>{reset();setWindow(e.target.value);if(mode==='review')filter('all')}}>
+    <option value="">All times & undated</option><option value="timed">Timed · no review cases</option>
+    {[3,6,12,24].map(n=><option key={n} value={n}>Underway + next {n} hours</option>)}
+   </select>
+   <select aria-label="Game provider" value={provider} onChange={e=>{reset();setProvider(e.target.value)}}><option value="">Any provider</option>{board?.Health?.map((h,i)=><option key={i}>{h.Name}</option>)}</select>
+   <select aria-label="Timing source" value={evidence} onChange={e=>{reset();setEvidence(e.target.value)}}><option value="">All timing sources</option><option value="guide">Has guide feed</option><option value="label">Has label-based feed</option></select>
+   <button className="sportReset" onClick={clear}>Reset filters</button>
+  </div>
+  {(provider||evidence)&&<p className="ghelp">Matching games keep all available feeds for comparison.</p>}
+  <div className="presets">{tabs.map(([id,label])=><button key={id} aria-pressed={mode===id} onClick={()=>{reset();if(id==='review')setWindow('');filter(id)}}>{label} · {fmt(board?.Counts[id]||0)}</button>)}</div>
   <p className="ghelp">{mode==='review'?'These feeds need a schedule or identity check. Similar names alone do not confirm the same game.':'Compare listings by opponents, competition and start time. Provider counts are not verified backups. Expand a row to see each broadcast.'}</p>
   <section className="table">
    <div className="tools"><label><Search size={17}/><input type="search" aria-label="Search games" placeholder="Team, matchup or provider" value={q} onChange={e=>{reset();search(e.target.value)}}/></label>

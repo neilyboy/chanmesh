@@ -170,6 +170,8 @@ func (i *studioIndex) included(r *studioChannel, section string) bool {
 }
 
 func (i *studioIndex) auditCollections() {
+	breakdown := map[string]int{}
+	defer func() { log.Printf("Sports filters: %v", breakdown) }()
 	reasons := map[string]int{}
 	events := map[string]int{}
 	sports, availability := map[string]int{}, map[string]int{}
@@ -191,6 +193,14 @@ func (i *studioIndex) auditCollections() {
 			for _, pack := range r.packs {
 				sizes[pack]++
 				if pack == sportsHub {
+					for _, kind := range []string{"channels", "events", "networks", "multi", "regional"} {
+						if i.sportMatch(r, kind, "") {
+							breakdown[kind]++
+						}
+					}
+					if i.sportMatch(r, "events", "useful") {
+						breakdown["namedOrScheduledEvents"]++
+					}
 					for _, label := range r.Sports {
 						sports[label]++
 					}

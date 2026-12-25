@@ -380,6 +380,9 @@ func (i *studioIndex) list(w http.ResponseWriter, r *http.Request) {
 	sport := params.Get("sport")
 	sports := map[string]int{}
 	collectionView := pages == "guide" && pack != ""
+	everydaySport := pages == "guide" && pack == "" && cat == "Sports"
+	sportView := everydaySport || collectionView && (pack == sportsHub || pack == extraSports)
+	kind, evidence := params.Get("feedType"), params.Get("evidence")
 	sizes, services, originals := map[string]int{}, map[string]int{}, map[string]int{}
 	full := 0
 	indexed := 0
@@ -455,8 +458,12 @@ func (i *studioIndex) list(w http.ResponseWriter, r *http.Request) {
 		if pack == audioStations || pack == "full" && row.radio != "" && brand == "" {
 			brand = row.radio
 		}
-		if collectionView {
-			if pack == outsideFull {
+		if collectionView || everydaySport {
+			if everydaySport {
+				if section != cat {
+					continue
+				}
+			} else if pack == outsideFull {
 				if common || section == "Hidden" {
 					continue
 				}
@@ -484,7 +491,10 @@ func (i *studioIndex) list(w http.ResponseWriter, r *http.Request) {
 			if strings.HasPrefix(coverage, "schedule:") && row.schedule != strings.TrimPrefix(coverage, "schedule:") {
 				continue
 			}
-			if pack == sportsHub {
+			if sportView {
+				if !i.sportMatch(row, kind, evidence) {
+					continue
+				}
 				if coverage == "no-empty" && row.schedule == "placeholder" {
 					continue
 				}

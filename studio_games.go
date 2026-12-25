@@ -293,6 +293,9 @@ func (i *studioIndex) board(mode, league, q string) gameResult {
 	return i.boardAt(mode, league, q, i.at)
 }
 func (i *studioIndex) boardAt(mode, league, q string, clock time.Time) gameResult {
+	return i.filteredBoard(mode, league, q, clock, "", "", "")
+}
+func (i *studioIndex) filteredBoard(mode, league, q string, clock time.Time, window, provider, evidence string) gameResult {
 	result := gameResult{Health: i.guideHealth, Clock: clock, Games: []studioGame{}, At: i.at, Counts: map[string]int{}, Leagues: map[string]int{}}
 	names := map[string]string{}
 	for _, p := range i.providers {
@@ -303,10 +306,17 @@ func (i *studioIndex) boardAt(mode, league, q string, clock time.Time) gameResul
 			continue
 		}
 		game := *base
+		if window == "timed" && (game.Reason != "" || game.Start.IsZero()) {
+			continue
+		}
+		if hours := map[string]time.Duration{"3": 3, "6": 6, "12": 12, "24": 24}[window]; hours > 0 && (game.Reason != "" || game.Start.IsZero() || game.Start.After(clock.Add(hours*time.Hour))) {
+			continue
+		}
 		game.Feeds = nil
 		providers := map[string]bool{}
 		match := q == "" || strings.Contains(strings.ToLower(game.Title+" "+game.League), q)
 		hasGuide := false
+		selected := false
 		for _, feed := range base.Feeds {
 			if !game.Start.IsZero() && !feed.Stop.After(clock) {
 				continue
@@ -316,6 +326,9 @@ func (i *studioIndex) boardAt(mode, league, q string, clock time.Time) gameResul
 				continue
 			}
 			feed.Provider = names[feed.providerID]
+			if (provider == "" || provider == feed.Provider) && (evidence == "" || evidence == "guide" && feed.Evidence == "Guide" || evidence == "label" && feed.Evidence != "Guide") {
+				selected = true
+			}
 			hasGuide = hasGuide || feed.Evidence == "Guide"
 			game.Feeds = append(game.Feeds, feed)
 			providers[feed.providerID] = true
@@ -323,7 +336,7 @@ func (i *studioIndex) boardAt(mode, league, q string, clock time.Time) gameResul
 				match = strings.Contains(strings.ToLower(feed.Name+" "+feed.Group+" "+feed.Title+" "+feed.Provider), q)
 			}
 		}
-		if len(game.Feeds) == 0 || !match {
+		if len(game.Feeds) == 0 || !match || !selected {
 			continue
 		}
 		game.Providers = len(providers)
@@ -367,7 +380,7 @@ func (i *studioIndex) gameList(w http.ResponseWriter, r *http.Request) {
 	if archive {
 		clock = i.at
 	}
-	result := i.boardAt(params.Get("mode"), params.Get("league"), strings.ToLower(strings.TrimSpace(params.Get("q"))), clock)
+	result := i.filteredBoard(params.Get("mode"), params.Get("league"), strings.ToLower(strings.TrimSpace(params.Get("q"))), clock, params.Get("window"), params.Get("provider"), params.Get("evidence"))
 	result.Archived, result.Stale = archive, stale
 	a, b := page(r, result.Found)
 	result.Games = result.Games[a:b]
@@ -377,6 +390,7 @@ func (i *studioIndex) auditGames() {
 	now := time.Now()
 	current := i.boardAt("", "", "", now)
 	log.Printf("Schedule clock: snapshot=%s localCounts=%v", i.at.UTC().Format(time.RFC3339), current.Counts)
+	log.Printf("Game filters: threeHours=%d sixHours=%d sixHoursWithGuide=%d", i.filteredBoard("all", "", "", current.Clock, "3", "", "").Found, i.filteredBoard("all", "", "", current.Clock, "6", "", "").Found, i.filteredBoard("all", "", "", current.Clock, "6", "", "guide").Found)
 	for k, h := range i.guideHealth {
 		log.Printf("Guide health: record=%d intervalMin=%d lastAttempt=%s error=%t IDs=%d beyond24=%d beyond48=%d through=%s", k+1, h.Interval, h.Attempt.UTC().Format(time.RFC3339), h.Failed, h.IDs, h.Day, h.TwoDays, h.Through.UTC().Format(time.RFC3339))
 	}

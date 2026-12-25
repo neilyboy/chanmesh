@@ -57,6 +57,22 @@ func gameFixture() *State {
 	add("West", "MLB 04", "MLB", "Chicago Cubs vs Milwaukee Brewers", 8)
 	return s
 }
+func TestStackedSportsFilters(t *testing.T) {
+	i := makeStudio(gameFixture(), fixtureAt, "")
+	b := i.filteredBoard("matched", "NBA", "", fixtureAt, "6", "East", "guide")
+	if b.Found != 1 || b.Games[0].Providers != 2 {
+		t.Fatalf("expected both comparison feeds: %+v", b)
+	}
+	if i.filteredBoard("all", "NBA", "", fixtureAt, "3", "", "").Found != 0 {
+		t.Fatal("later NBA game in three-hour window")
+	}
+	if i.filteredBoard("all", "NBA", "", fixtureAt, "6", "West", "guide").Found != 0 {
+		t.Fatal("unrelated provider")
+	}
+	if i.filteredBoard("review", "", "", fixtureAt, "timed", "", "").Found != 0 {
+		t.Fatal("included review cases")
+	}
+}
 func TestStudioGameBoard(t *testing.T) {
 	idx := makeStudio(gameFixture(), fixtureAt, "")
 	result := idx.board("matched", "NFL", "")
