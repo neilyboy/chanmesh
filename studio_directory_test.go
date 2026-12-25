@@ -26,7 +26,7 @@ func directoryFixture() *State {
 }
 
 func TestDirectoryNavigation(t *testing.T) {
-	idx := makeStudio(directoryFixture(), time.Now(), zipMarket("61548"))
+	idx := makeStudio(directoryFixture(), time.Now(), stations["WEEK"].Name)
 	if idx.raw != 10 || len(idx.rows) != 8 {
 		t.Fatalf("raw=%d rows=%d", idx.raw, len(idx.rows))
 	}

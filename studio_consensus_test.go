@@ -30,7 +30,7 @@ func TestStudioLocalConsensus(t *testing.T) {
 			}
 			s.Providers[id] = p
 		}
-		return makeStudio(s, at, zipMarket("61548"))
+		return makeStudio(s, at, stations["WEEK"].Name)
 	}
 	for _, names := range [][]string{{"news", "drama", "drama"}, {"drama", "drama", "news"}, {"drama", "news", "drama"}} {
 		idx := build(names)
@@ -116,7 +116,7 @@ func TestStationGuardrails(t *testing.T) {
 			}
 			s.Providers[pid] = p
 		}
-		if idx := makeStudio(s, fixtureAt, zipMarket("61548")); len(idx.stationBundles) != 0 {
+		if idx := makeStudio(s, fixtureAt, stations["WEEK"].Name); len(idx.stationBundles) != 0 {
 			t.Fatalf("unsafe bundle %+v", test)
 		}
 	}

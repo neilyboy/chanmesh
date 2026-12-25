@@ -26,15 +26,15 @@ const shelves=[
  {id:'today',name:'Today’s Games',icon:CalendarDays,help:'Underway now or starting before local midnight. Finished games drop out.'}
 ]
 const zone=Intl.DateTimeFormat().resolvedOptions().timeZone||'America/Chicago'
-const savedKey='chanmesh.follow.v1'
+const picksStorageName='chanmesh.follow.v1'
 export function useSportsPicks(){
  const [picks,set]=useState<string[]>(()=>{
-  try{const list=JSON.parse(localStorage.getItem(savedKey)||'[]');return Array.isArray(list)?list.filter(v=>typeof v==='string'&&v.length<=120).slice(0,64):[]}catch{return []}
+  try{const list=JSON.parse(localStorage.getItem(picksStorageName)||'[]');return Array.isArray(list)?list.filter(v=>typeof v==='string'&&v.length<=120).slice(0,64):[]}catch{return []}
  })
  function toggle(value:string){
   const next=picks.includes(value)?picks.filter(v=>v!==value):[...picks,value]
   if(next.length>64){alert('Remove a favorite before adding more than 64.');return}
-  try{localStorage.setItem(savedKey,JSON.stringify(next))}catch{alert('Browser storage unavailable. This change only lasts for this session.')}
+  try{localStorage.setItem(picksStorageName,JSON.stringify(next))}catch{alert('Browser storage unavailable. This change only lasts for this session.')}
   set(next)
  }
  return {picks,toggle}

@@ -11,7 +11,7 @@ func TestStudioAffiliatePool(t *testing.T) {
 		t.Fatal("ambiguous call sign")
 	}
 	for _, n := range []string{"ABC WEEK", "ABC WEEK-DT2"} {
-		key, _ := localIdentity(Source{Name: n}, zipMarket("61548"), nil)
+		key, _ := localIdentity(Source{Name: n}, stations["WEEK"].Name, nil)
 		if key != "WEEK:ABC:2" {
 			t.Fatal(key)
 		}
@@ -28,7 +28,7 @@ func TestStudioAffiliatePool(t *testing.T) {
 		}
 		s.Providers[id] = p
 	}
-	idx := makeStudio(s, now, zipMarket("61548"))
+	idx := makeStudio(s, now, stations["WEEK"].Name)
 	for _, r := range idx.rows {
 		t.Log(r.Name, len(r.Sources), r.Sources[0].Evidence)
 	}
