@@ -2,6 +2,8 @@
 
 ## Compact guide and reliability
 
+**Decoder recovery:** A managed TS viewer may retry with `cm_join=fresh` after a parser error. Only that response skips packets cached before the request and waits for the next program table and complete track starts. This may add startup delay. Normal joins keep the burst buffer. This hint never reserves another provider, clears the shared ring or changes a pin. It does not repair corrupt input.
+
 **Bursty live feeds:** With an eligible backup the relay can normally shorten a ten-second packet timeout to seven or five seconds. If the same open response recovered twice from pauses of at least four seconds in the past minute, the relay allows the longer of those two pauses plus 1.5 seconds of margin, without exceeding the configured ceiling. This is evaluated on a gap and at periodic budget checks. A different response starts fresh. No probe or extra connection is opened to learn this pattern. A genuinely stalled feed can consequently take longer to switch. Recovered gaps still count in source health.
 
 In Guide Studio, choose Review & publish, select the account that owns the current compact local edition, then choose Compact guide · Playback reliability. Review the folder counts and channel-ID check before publishing. Reload the playlist and guide in the TV app. Restore previous returns to the preceding edition and its account scope; reload again after restoring.

@@ -811,6 +811,7 @@ func (e *StreamEngine) ServeChannel(w http.ResponseWriter, r *http.Request, c Ch
 		http.NotFound(w, r)
 		return
 	}
+	joinTime := time.Now()
 	b, release, err := e.attachSource(wait, c, device, pin)
 	if err != nil {
 		if errors.Is(err, errDeviceLimit) {
@@ -821,7 +822,39 @@ func (e *StreamEngine) ServeChannel(w http.ResponseWriter, r *http.Request, c Ch
 		return
 	}
 	defer release()
-	packet, next, err := b.packet(wait, b.startAt())
+	var splice *tsSplice
+	next := b.startAt()
+	if r.URL.Query().Get("cm_join") == "fresh" {
+		// Only this subscriber skips pre-request history. Never drain or
+		// repin the shared session. Keep packets received during attach.
+		b.mu.Lock()
+		next = max(next, b.ringStart, b.replayStart)
+		for next < b.seq && b.ring[next%ringSlots].at.Before(joinTime) {
+			next++
+		}
+		b.mu.Unlock()
+		splice = &tsSplice{waitPAT: true}
+	}
+	read := func(ctx context.Context) ([]byte, error) {
+		for {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			data, n, err := b.packet(ctx, next)
+			if err != nil {
+				return nil, err
+			}
+			next = n
+			if splice != nil {
+				data = splice.packets(data)
+				if len(data) == 0 {
+					continue
+				}
+			}
+			return data, nil
+		}
+	}
+	packet, err := read(wait)
 	if err != nil {
 		http.Error(w, "No upstream available", 503)
 		return
@@ -843,7 +876,7 @@ func (e *StreamEngine) ServeChannel(w http.ResponseWriter, r *http.Request, c Ch
 			return
 		}
 		_ = controller.SetWriteDeadline(time.Time{})
-		packet, next, err = b.packet(r.Context(), next)
+		packet, err = read(r.Context())
 		if err != nil {
 			return
 		}
