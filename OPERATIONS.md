@@ -2,6 +2,8 @@
 
 ## Compact guide and reliability
 
+**Bursty live feeds:** With an eligible backup the relay can normally shorten a ten-second packet timeout to seven or five seconds. If the same open response recovered twice from pauses of at least four seconds in the past minute, the relay allows the longer of those two pauses plus 1.5 seconds of margin, without exceeding the configured ceiling. This is evaluated on a gap and at periodic budget checks. A different response starts fresh. No probe or extra connection is opened to learn this pattern. A genuinely stalled feed can consequently take longer to switch. Recovered gaps still count in source health.
+
 In Guide Studio, choose Review & publish, select the account that owns the current compact local edition, then choose Compact guide · Playback reliability. Review the folder counts and channel-ID check before publishing. Reload the playlist and guide in the TV app. Restore previous returns to the preceding edition and its account scope; reload again after restoring.
 
 The compact view combines service subfolders, everyday genres and related leagues. It keeps home stations, national affiliate lists, radio and numbered event slots separate. Existing access rules run first. Folder changes do not edit routes or remove channels. Use Combine folders and rank channels for the less compact layout without playback-based ranking.

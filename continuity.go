@@ -5,6 +5,29 @@ import (
 	"time"
 )
 
+// Keep this evidence local to a single upstream response. Some sources send
+// groups of packets several seconds apart. Do not shorten the next deadline
+// below a cadence we have just watched recover twice.
+type packetCadence struct {
+	last, previous time.Time
+	gap, prior     time.Duration
+}
+
+func (c *packetCadence) recovered(now time.Time, gap time.Duration) {
+	if gap < 4*time.Second {
+		return
+	}
+	c.previous, c.prior = c.last, c.gap
+	c.last, c.gap = now, gap
+}
+
+func (c packetCadence) budget(now time.Time, base, ceiling time.Duration) time.Duration {
+	if c.previous.IsZero() || c.last.Before(c.previous) || now.Before(c.last) || now.Sub(c.previous) > time.Minute {
+		return base
+	}
+	return min(ceiling, max(base, max(c.gap, c.prior)+1500*time.Millisecond))
+}
+
 // A recovered interruption is weaker evidence than a failed connection.
 // Decay it quickly so one bad evening doesn't permanently demote a source.
 func (h SourceHealth) gapPenalty(now time.Time) float64 {

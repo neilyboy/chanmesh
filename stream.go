@@ -634,6 +634,7 @@ func (e *StreamEngine) relay(b *broadcast, source Source) (stalled bool, reason 
 	}
 	reason = "No usable TS"
 	var lastPacket time.Time
+	var cadence packetCadence
 	var aligned bool
 	var sample, pending []byte
 	e.mu.Lock()
@@ -696,12 +697,13 @@ func (e *StreamEngine) relay(b *broadcast, source Source) (stalled bool, reason 
 					}
 					now := time.Now()
 					if !lastPacket.IsZero() && now.Sub(lastPacket) >= 3*time.Second && b.ctx.Err() == nil {
+						cadence.recovered(now, now.Sub(lastPacket))
 						e.noteGap(b, source, now)
 						nextCheck = time.Time{}
 						e.recordIncident(b, source, "Recovered packet gap", now.Sub(lastPacket))
 					}
 					if !now.Before(nextCheck) {
-						budget = e.packetTimeout(b, source, now)
+						budget = cadence.budget(now, e.packetTimeout(b, source, now), e.stall)
 						nextCheck = now.Add(15 * time.Second)
 						b.mu.Lock()
 						b.packetBudget = budget
