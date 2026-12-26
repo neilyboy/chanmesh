@@ -57,6 +57,51 @@ func TestChannelSourcesUsesPassiveQualityAndPrefersStableFeed(t *testing.T) {
 	}
 }
 
+func TestSimultaneousSharedLoginPinsOpenOneUpstream(t *testing.T) {
+	raw := generatedTS(t)
+	p, ph, _ := mediaFixture(t, raw, 0xaa, nil, false)
+	defer p.Close()
+	q, qh, _ := mediaFixture(t, raw, 0xbb, nil, false)
+	defer q.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	app, engine := streamFixtureApp(ctx, p.URL, q.URL)
+	engine.stall = 5 * time.Second
+	server := httptest.NewServer(app.handler())
+	defer server.Close()
+	defer cancel()
+	start := make(chan struct{})
+	const viewers = 6
+	results := make(chan bool, viewers)
+	for i := 0; i < viewers; i++ {
+		go func(pin string) {
+			<-start
+			req, _ := http.NewRequestWithContext(ctx, "GET", server.URL+"/live/one/fixture-only/1.ts?source="+pin, nil)
+			res, err := server.Client().Do(req)
+			if err != nil {
+				results <- false
+				return
+			}
+			defer res.Body.Close()
+			var packet [188]byte
+			_, err = io.ReadFull(res.Body, packet[:])
+			results <- res.StatusCode == 200 && err == nil && packet[0] == 0x47
+			<-ctx.Done()
+		}([]string{"p:1", "q:1", ""}[i%3])
+	}
+	close(start)
+	for i := 0; i < viewers; i++ {
+		if !<-results {
+			t.Fatal("shared viewer did not receive transport packets")
+		}
+	}
+	engine.mu.Lock()
+	defer engine.mu.Unlock()
+	b := engine.sessions[1]
+	if b == nil || b.viewers != viewers || ph.Load()+qh.Load() != 1 || engine.inUse["p"]+engine.inUse["q"] != 1 {
+		t.Fatalf("expected one upstream for six simultaneous viewers; requests: %d + %d", ph.Load(), qh.Load())
+	}
+}
+
 func TestLiveSourceSelectionJoinsOpenFeed(t *testing.T) {
 	raw := generatedTS(t)
 	for _, first := range []string{"ts", "m3u8"} {
