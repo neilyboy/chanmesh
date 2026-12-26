@@ -42,6 +42,7 @@ type App struct {
 }
 
 func main() {
+	gameCheck := flag.String("check-game-routes", "", "offline check of origin:affiliate pairs against the current guide")
 	clockCheck := flag.Bool("check-clock-pilot", false, "verify scoped live clock edition offline")
 	pinClock := flag.Bool("pin-clock-pilot", false, "verify and create a private clock release pin offline")
 	favorites := flag.Bool("check-favorites", false, "offline pilot ID continuity and evidence summary")
@@ -51,6 +52,30 @@ func main() {
 	addr := flag.String("listen", "127.0.0.1:8080", "HTTP listen address")
 	dir := flag.String("data", "data", "private database directory")
 	flag.Parse()
+	if *gameCheck != "" {
+		log.SetOutput(io.Discard)
+		s, err := rehearsalSnapshot(*dir)
+		if err != nil {
+			os.Stderr.WriteString("Cannot read local snapshot.\n")
+			os.Exit(1)
+		}
+		now := time.Now()
+		var results []bool
+		for _, pair := range strings.Split(*gameCheck, ",") {
+			ok := false
+			for origin, target := range parseGameRoutes(pair) {
+				if ch := findChannel(s, origin); ch != nil && len(ch.Sources) == 1 {
+					_, event, match := gamePair(s, origin, target, ch.Sources[0], now)
+					ok = match && event.Stop.Sub(now) >= 15*time.Second
+				}
+			}
+			results = append(results, ok)
+		}
+		if json.NewEncoder(os.Stdout).Encode(results) != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	if *pinClock {
 		log.SetOutput(io.Discard)
 		if !pinClockRelease(*dir, time.Now(), os.Stdout) {

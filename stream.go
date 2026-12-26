@@ -8,6 +8,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"os"
 	"os/exec"
 	"slices"
 	"sort"
@@ -51,6 +52,7 @@ type SourceHealth struct {
 }
 
 type StreamEngine struct {
+	gameRoutes     map[int]int
 	history        []trafficSample
 	incidents      []relayIncident
 	root           context.Context
@@ -112,7 +114,7 @@ func newStreamEngine(ctx context.Context, state func() *State) *StreamEngine {
 		return nil
 	}}
 	probe, _ := exec.LookPath("ffprobe")
-	return &StreamEngine{root: ctx, state: state, client: client, stall: 10 * time.Second, startup: 15 * time.Second, outageTimeout: time.Minute, probe: probe, probeSlots: make(chan struct{}, 2),
+	return &StreamEngine{gameRoutes: parseGameRoutes(os.Getenv("CHANMESH_GAME_ROUTES")), root: ctx, state: state, client: client, stall: 10 * time.Second, startup: 15 * time.Second, outageTimeout: time.Minute, probe: probe, probeSlots: make(chan struct{}, 2),
 		sessions: map[int]*broadcast{}, inUse: map[string]int{}, devices: map[string]int{}, hlsDevices: map[deviceHLSLease]time.Time{}, health: map[string]SourceHealth{}, vodPins: map[vodPinKey]*vodPin{}}
 }
 
@@ -418,7 +420,8 @@ func (e *StreamEngine) run(b *broadcast) {
 		stalled, reason := e.relay(b, source)
 		b.mu.Lock()
 		var watched time.Duration
-		if !b.sourceSince.IsZero() {
+		delivered := !b.sourceSince.IsZero()
+		if delivered {
 			watched = b.lastTS.Sub(b.sourceSince)
 		}
 		b.source, b.sourceSince = "", time.Time{}
@@ -450,6 +453,10 @@ func (e *StreamEngine) run(b *broadcast) {
 		e.mu.Unlock()
 		if failed {
 			e.recordIncident(b, source, reason, time.Since(start))
+			// relay has closed the old response and released the provider slot.
+			if stalled && delivered && b.pin == "" && len(b.channel.Sources) == 1 && e.gameRoutes[b.channel.ID] != 0 {
+				e.bridgeGame(b, source)
+			}
 		}
 	}
 }
