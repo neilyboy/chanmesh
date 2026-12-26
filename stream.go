@@ -358,6 +358,15 @@ func (s *tsSplice) packets(data []byte) []byte {
 			s.waitPAT = false
 		}
 		if pid != 0x1fff && !s.seen[pid] {
+			// A PAT only starts the program table. Audio and video may still
+			// be continuations of PES units that started before this feed.
+			// Never join those bytes to the previous source's partial frame.
+			if p[1]&0x80 != 0 || p[1]&0x40 == 0 || p[3]&0x10 == 0 ||
+				(p[3]&0x20 != 0 && int(p[4])+5 >= tsPacket) {
+				out = append(out, data[start:offset]...)
+				start = offset + tsPacket
+				continue
+			}
 			s.seen[pid] = true
 			var discontinuity [tsPacket]byte
 			for i := 6; i < tsPacket; i++ {
