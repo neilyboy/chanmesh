@@ -31,12 +31,15 @@ func (e *StreamEngine) recordIncident(b *broadcast, src Source, reason string, e
 }
 
 type liveFeed struct {
-	ID             int
-	Name, Provider string
-	Users          []string
-	Height         int
-	Bitrate        int64
-	Since, Last    time.Time
+	Gaps, Switches, SourceGaps, SourceStalls, SourceFailures int
+	TimeoutMS                                                int64
+	Pinned                                                   bool
+	ID                                                       int
+	Name, Provider                                           string
+	Users                                                    []string
+	Height                                                   int
+	Bitrate                                                  int64
+	Since, Last                                              time.Time
 }
 type providerLoad struct {
 	Observed, RecentFailures, Stalls int
@@ -85,7 +88,7 @@ func (e *StreamEngine) traffic(now time.Time, view *operationView) trafficSample
 		slices.Sort(names)
 		b.mu.Lock()
 		h := e.health[b.source]
-		row := liveFeed{id, b.channel.Name, b.providerID, names, h.Height, h.Bitrate, b.sourceSince, b.lastTS}
+		row := liveFeed{ID: id, Name: b.channel.Name, Provider: b.providerID, Users: names, Height: h.Height, Bitrate: h.Bitrate, Since: b.sourceSince, Last: b.lastTS, Gaps: b.gaps, Switches: b.switches, SourceGaps: h.Gaps, SourceFailures: h.Failures, SourceStalls: h.Stalls, TimeoutMS: b.packetBudget.Milliseconds(), Pinned: b.pin != ""}
 		b.mu.Unlock()
 		view.Sessions = append(view.Sessions, row)
 	}

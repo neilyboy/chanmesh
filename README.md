@@ -1,5 +1,7 @@
 # ChanMesh
 
+**TV lineup editions:** In integrated Studio choose Review & publish. Check the differences for one login, publish, reload the player and check its request history. Use All accounts to replace the pilot. Restore previous toggles the last two editions. Only exact source matches receive new labels and folders. Profile restrictions and stream IDs are unchanged. Optional follow applies to new channel IDs in explicitly routed groups with unanimous folders. New groups, ambiguous matches, dynamic events, exclusions and suggested merges are not automatically published. The authenticated edition-status endpoint shows requests since restart, not screen-level acknowledgment.
+
 **Shared live TV:** The first viewer can select a source for an idle channel. While that channel is open, a later viewer selecting another valid source joins the existing feed instead of changing it for everyone or using another provider slot. This applies across TS and HLS. The source marked “Playing now” is the feed being measured, not necessarily the last option clicked. Stop all viewers and let HLS expire before comparing a different source. Distinct channel IDs (including different affiliates) still have separate feeds.
 
 Optional local release guard: install Gitleaks and, if you have no other Git hooks configured, run `git config --local core.hooksPath .githooks`. Push from the branch you have checked out. Check new branches against an already reviewed main branch. This hook is not server-side enforcement.

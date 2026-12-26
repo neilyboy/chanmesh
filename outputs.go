@@ -57,6 +57,12 @@ func (g *GuideCache) guideFor(l lineup, profile []string) guidePayload {
 	s, now := l.state, l.now
 	bucket := now.Truncate(15 * time.Minute)
 	key := strings.Join(profile, "\x00")
+	if s.clockView {
+		key = "clock-pilot:" + key
+	}
+	if l.edition != nil {
+		key = "edition:" + strconv.FormatUint(s.EditionNumber, 10) + ":" + key
+	}
 	if profile != nil {
 		key = "\x00" + key
 	}
@@ -87,7 +93,7 @@ func (g *GuideCache) guideFor(l lineup, profile []string) guidePayload {
 	channels := l.channels()
 	for _, c := range channels {
 		fmt.Fprintf(b, "<channel id=\"%s\"><display-name>", tvgID(c.ID))
-		safe(c.Name)
+		safe(l.display(c))
 		b.WriteString("</display-name></channel>")
 	}
 	from, to := bucket.Add(-2*time.Hour), bucket.Add(time.Duration(s.Settings.GuideDays)*24*time.Hour)
@@ -149,6 +155,11 @@ func (g *GuideCache) guideFor(l lineup, profile []string) guidePayload {
 }
 
 type lineup struct {
+	espn          *Category
+	history       map[string]SourceHealth
+	shelves       map[string]*Category
+	ordered       []*Category
+	edition       *guideEdition
 	state         *State
 	allowed       map[string]bool
 	now           time.Time
@@ -158,6 +169,9 @@ type lineup struct {
 
 func deviceLineup(s *State, user string, now time.Time) lineup {
 	l := newLineup(s, s.DeviceProfiles[user], now)
+	if e := s.Edition; e != nil && (e.Account == "" || e.Account == user) {
+		l.edition = e
+	}
 	l.includeAdult = s.DeviceAdult[user]
 	l.hideIdleSlots = s.DeviceHideIdleSlots[user]
 	return l
@@ -300,12 +314,25 @@ func (l lineup) channels() []Channel {
 func (l lineup) groupedChannels() map[string][]Channel {
 	groups := map[string][]Channel{}
 	for _, c := range l.state.Channels {
-		if cat := l.category(c); cat != nil {
+		if cat := l.outputCategory(c); cat != nil {
+			c.Name = l.display(c)
 			groups[cat.Key] = append(groups[cat.Key], c)
 		}
 	}
 	for key, channels := range groups {
+		if l.espn != nil && key == l.espn.Key {
+			l.orderESPN(channels)
+			continue
+		}
+		if l.edition != nil && l.edition.CompactLocals && strings.HasPrefix(key, "edition:LOCALS | ") {
+			sort.SliceStable(channels, func(i, j int) bool { return channels[i].Name < channels[j].Name })
+			continue
+		}
 		if !strings.HasPrefix(key, "event-slots:") {
+			if l.edition != nil && l.edition.Curated && l.shelves[key] != nil && (rankedShelf(categoryName(l.shelves[key])) || l.edition.Concise && historyShelf(categoryName(l.shelves[key]))) {
+				l.rankChannels(channels)
+				continue
+			}
 			if len(l.state.ChannelOrder) != 0 {
 				sort.SliceStable(channels, func(i, j int) bool { return channelOrder(l.state, channels[i]) < channelOrder(l.state, channels[j]) })
 			}
@@ -430,20 +457,25 @@ func (a *App) playlist(w http.ResponseWriter, r *http.Request) {
 		rejectDevice(w, status)
 		return
 	}
+	s = s.forViewer(name)
 	extension := ".ts"
 	if (s.DevicePlayback[name].hlsProfile() != "" || r.URL.Query().Get("output") == "m3u8") && a.hls != nil && a.hls.ffmpeg != "" {
 		extension = ".m3u8"
 	}
-	data := playlistPayload(deviceLineup(s, name, time.Now()), baseURL(s, r), name, pass, extension)
+	a.exportRequested(w, r, s, name, "Playlist")
+	l := deviceLineup(s, name, time.Now())
+	a.attachHistory(&l)
+	data := playlistPayload(l, baseURL(s, r), name, pass, extension)
 	servePayload(w, r, "audio/x-mpegurl; charset=utf-8", "", data)
 }
 
 func playlistPayload(l lineup, base, name, pass, extension string) []byte {
+	l.setEdition(l.edition)
 	q := url.Values{"username": {name}, "password": {pass}}.Encode()
 	var out strings.Builder
 	fmt.Fprintf(&out, "#EXTM3U x-tvg-url=\"%s/output/epg?%s\" url-tvg=\"%s/output/epg?%s\"\n", tag(base), q, tag(base), q)
 	groups := l.groupedChannels()
-	for _, cat := range sortedCategories(l.state) {
+	for _, cat := range l.outputCategories() {
 		for _, c := range groups[cat.Key] {
 			idle := ""
 			if c.IdleSlot != nil {
@@ -484,6 +516,8 @@ func (a *App) epg(w http.ResponseWriter, r *http.Request) {
 		rejectDevice(w, status)
 		return
 	}
+	s = s.forViewer(user)
+	a.exportRequested(w, r, s, user, "Guide")
 	payload := a.exports.guideFor(deviceLineup(s, user, time.Now()), s.DeviceProfiles[user])
 	w.Header().Set("Vary", "Accept-Encoding")
 	const contentType = "application/xml; charset=utf-8"
@@ -550,26 +584,35 @@ func (a *App) xtream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result := make([]map[string]any, 0)
+	s = s.forViewer(user)
 	lineup := deviceLineup(s, user, time.Now())
+	lineup.setEdition(lineup.edition)
 	switch action {
 	case "get_live_categories":
+		a.exportRequested(w, r, s, user, "Categories")
 		used := map[string]bool{}
 		for _, stream := range s.Channels {
-			if c := lineup.category(stream); c != nil {
+			if c := lineup.outputCategory(stream); c != nil {
 				used[c.Key] = true
 			}
 		}
-		for _, c := range sortedCategories(s) {
+		for _, c := range lineup.outputCategories() {
 			if used[c.Key] {
 				result = append(result, map[string]any{"category_id": strconv.Itoa(c.Number), "category_name": categoryName(c), "parent_id": 0})
 			}
 		}
 	case "get_live_streams":
+		a.attachHistory(&lineup)
 		filter := q.Get("category_id")
+		if filter == "" {
+			a.exportRequested(w, r, s, user, "Playlist")
+		} else {
+			a.exportRequested(w, r, s, user, "Partial")
+		}
 		query := url.Values{"username": {user}, "password": {pass}}.Encode()
 		base := baseURL(s, r)
 		groups := lineup.groupedChannels()
-		for _, cat := range sortedCategories(s) {
+		for _, cat := range lineup.outputCategories() {
 			if filter != "" && strconv.Itoa(cat.Number) != filter {
 				continue
 			}
@@ -666,6 +709,7 @@ func (a *App) live(w http.ResponseWriter, r *http.Request) {
 		rejectDevice(w, status)
 		return
 	}
+	s = s.forViewer(user)
 	stream := r.PathValue("stream")
 	id, _ := strconv.Atoi(strings.TrimSuffix(strings.TrimSuffix(stream, ".ts"), ".m3u8"))
 	c := findChannel(s, id)
@@ -724,6 +768,7 @@ func (a *App) hlsOutput(w http.ResponseWriter, r *http.Request) {
 		rejectDevice(w, status)
 		return
 	}
+	s = s.forViewer(user)
 	id, _ := strconv.Atoi(r.PathValue("channel"))
 	c := findChannel(s, id)
 	if c == nil || !deviceLineup(s, user, time.Now()).playable(*c) || a.hls == nil {

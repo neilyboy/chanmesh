@@ -1,3 +1,4 @@
+import Workspace from './Workspace'
 import { Fragment, Suspense, lazy, useEffect, useId, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { FormEvent, ReactNode } from 'react'
@@ -132,7 +133,7 @@ function App() {
   return <div className="shell">
     <aside className="rail">
       <a href="#dashboard" className="brand"><img src="/mesh.svg" width="42" height="42" alt=""/><span>Chan<span className="brand-accent">Mesh</span><small>CONTROL PLANE</small></span></a>
-      <div className="nav-group">WORKSPACE</div>
+      <Workspace page="ChanMesh"/>
       <nav><a href="/studio.html"><Layers size={17}/>Guide Studio</a></nav>
       <nav>{nav.map(({id,name,icon:Icon})=><div key={id}>{id==='devices'&&<div className="nav-group secondary">SYSTEM</div>}<a className={section===id?'active':''} href={'#'+id} aria-current={section===id?'page':undefined}><Icon size={17}/><span>{name}</span>{id==='discovery'&&!!data?.unseen&&<small>{fmt.format(data.unseen)}</small>}{id==='review'&&!!data?.review&&<small>{fmt.format(data.review)}</small>}</a></div>)}</nav>
       <div className="rail-bottom"><span className={'dot '+(live?'':'offline')}/><div>{live?'Live connection':'Connecting'}<small>Self-hosted workspace</small></div></div>
@@ -173,7 +174,7 @@ function Heading({title,detail,action}:{title:string;detail:string;action?:React
 type Sample={At:string;Clients:number;Feeds:number;Shared:number}
 type Load={Used:number;Limit:number;Draining:boolean;Pending:boolean;Observed:number;RecentFailures:number;Stalls:number}
 type Ops=Sample & {Mode:string;Disabled:boolean;Loads:Record<string,Load>;History:Sample[]|null
-  Sessions:{Name:string;ID:number;Provider:string;Users:string[]|null;Since:string;Last:string;Height:number;Bitrate:number}[]|null
+  Sessions:{Name:string;ID:number;Provider:string;Users:string[]|null;Since:string;Last:string;Height:number;Bitrate:number;Gaps:number;Switches:number;SourceGaps:number;SourceFailures:number;SourceStalls:number;Pinned:boolean;TimeoutMS:number}[]|null
   Incidents:{At:string;Channel:string;Provider:string;Reason:string;ChannelID:number;DurationMS:number}[]|null}
 
 function useOperations(data:State){
@@ -302,8 +303,14 @@ function Dashboard({data,go,run}:View & {go:(s:Section)=>void}) {
     <Card title="On air" caption="One row per live channel. HLS leases may linger briefly." action={<input className="ops-filter" type="search" value={filter} onChange={e=>setFilter(e.target.value)} placeholder="Channel, provider, user" aria-label="Filter feeds"/>}>
       {matching.map(s=><div key={s.ID} className="line feed"><RadioTower size={17}/><div className="grow"><b>{s.Name}</b><small>{provider(s.Provider)} · {s.Height?s.Height+'p':'Quality pending'} {s.Bitrate>0?' · '+(s.Bitrate/1e6).toFixed(1)+' Mbps':''}</small></div>
         <div>{s.Users?.join(', ')||'No active player'}<small>{s.Since.startsWith('0001')?'Waiting for data':'Since '+new Date(s.Since).toLocaleTimeString()}</small></div>
-        <Pill tone={s.Last.startsWith('0001')||Date.parse(ops!.At)-Date.parse(s.Last)>8000?'amber':'green'}>{s.Last.startsWith('0001')?'Starting':Date.parse(ops!.At)-Date.parse(s.Last)>8000?'Quiet':(s.Users?.length||0)+' connected'}</Pill>
-        <button className="ghost" onClick={()=>go('devices')}>Accounts</button></div>)}
+        <Pill tone={s.Since.startsWith('0001')||Date.parse(ops!.At)-Date.parse(s.Last)>=3000?'amber':'green'}>{s.Since.startsWith('0001')?'Waiting for feed':Date.parse(ops!.At)-Date.parse(s.Last)>=3000?'Upstream gap':'Receiving'}</Pill>
+        <button className="ghost" onClick={()=>go('devices')}>Accounts</button>
+        <details style={{flexBasis:'100%',fontSize:13}}>
+          <summary style={{cursor:'pointer'}}>Playback health · {s.Last.startsWith('0001')?'No packets yet':'Last packet '+(Math.max(0,Date.parse(ops!.At)-Date.parse(s.Last))/1000).toFixed(1)+'s ago'} · {s.Gaps} recovered gaps · {s.Switches} handoffs</summary>
+          <small>{s.Pinned?'Pinned source':'Automatic routing'}{s.TimeoutMS>0?' · Silence timeout '+s.TimeoutMS/1000+'s':''} · {s.Users?.length||0} connected</small>
+          {!s.Since.startsWith('0001')&&<small>Current source history: {s.SourceGaps} recovered gaps, {s.SourceFailures} failures including {s.SourceStalls} timeouts.</small>}
+          <small>Gaps are pauses of at least 3 seconds at the server. This measures incoming data, not the TV’s decoder or Wi-Fi.</small>
+        </details></div>)}
       {!matching.length&&<div className="line">{filter?'No matching feeds':!ops?'Waiting for monitor':'No live channels right now'}</div>}
     </Card>
     <Card title="Live routing" caption="Applies to new reservations and retries. Existing feeds stay connected.">

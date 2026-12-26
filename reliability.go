@@ -27,6 +27,9 @@ type observation struct {
 	Credit, Weight   float64
 	Watched          time.Duration
 	Failures, Stalls int
+	Gaps             int
+	LastGap          time.Time
+	GapWeight        float64
 }
 
 const evidenceTTL = 14 * 24 * time.Hour
@@ -56,7 +59,7 @@ func (e *StreamEngine) restoreHealth(db *Store, now time.Time) error {
 	for _, ch := range e.state().Channels {
 		for _, src := range ch.Sources {
 			if r, ok := byFeed[sourceFingerprint(src)]; ok {
-				e.health[src.ID] = SourceHealth{identity: r.Feed, provider: src.Provider, observed: r.At, credit: r.Credit, lastFailure: r.Failed, failureWeight: r.Weight, Watched: r.Watched, Failures: r.Failures, Stalls: r.Stalls}
+				e.health[src.ID] = SourceHealth{identity: r.Feed, provider: src.Provider, observed: r.At, credit: r.Credit, lastFailure: r.Failed, failureWeight: r.Weight, Watched: r.Watched, Failures: r.Failures, Stalls: r.Stalls, Gaps: r.Gaps, lastGap: r.LastGap, gapWeight: r.GapWeight}
 			}
 		}
 	}
@@ -70,7 +73,7 @@ func (e *StreamEngine) saveHealth(db *Store, now time.Time) error {
 		if h.observed.IsZero() || now.Sub(h.observed) >= evidenceTTL {
 			continue
 		}
-		rows = append(rows, observation{h.identity, h.observed, h.lastFailure, h.credit, h.failureWeight, h.Watched, h.Failures, h.Stalls})
+		rows = append(rows, observation{h.identity, h.observed, h.lastFailure, h.credit, h.failureWeight, h.Watched, h.Failures, h.Stalls, h.Gaps, h.lastGap, h.gapWeight})
 	}
 	e.mu.Unlock()
 	sort.Slice(rows, func(i, j int) bool { return rows[i].At.After(rows[j].At) })

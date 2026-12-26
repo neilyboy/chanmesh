@@ -41,6 +41,9 @@ type SourceHealth struct {
 	Codec              string
 	Bitrate, StartupMS int64
 	Failures, Stalls   int
+	Gaps               int
+	lastGap            time.Time
+	gapWeight          float64
 	RetryAt            time.Time
 	Watched            time.Duration
 	lastFailure        time.Time
@@ -67,25 +70,27 @@ type StreamEngine struct {
 }
 
 type broadcast struct {
-	providerID  string // guarded by engine.mu
-	channel     Channel
-	ctx         context.Context
-	cancel      context.CancelFunc
-	done        chan struct{}
-	viewers     int
-	devices     map[string]int
-	mu          sync.Mutex
-	ring        [ringSlots]streamChunk
-	ringStart   uint64
-	replayStart uint64
-	ringBytes   int
-	seq         uint64
-	wake        chan struct{}
-	err         error
-	source      string
-	pin         string
-	sourceSince time.Time
-	lastTS      time.Time
+	providerID     string // guarded by engine.mu
+	channel        Channel
+	ctx            context.Context
+	cancel         context.CancelFunc
+	done           chan struct{}
+	viewers        int
+	devices        map[string]int
+	mu             sync.Mutex
+	ring           [ringSlots]streamChunk
+	ringStart      uint64
+	replayStart    uint64
+	ringBytes      int
+	seq            uint64
+	wake           chan struct{}
+	err            error
+	source         string
+	pin            string
+	sourceSince    time.Time
+	lastTS         time.Time
+	gaps, switches int
+	packetBudget   time.Duration
 }
 
 type streamChunk struct {
@@ -134,6 +139,22 @@ func (e *StreamEngine) attachSource(ctx context.Context, ch Channel, device, pin
 		if b != nil && (b.channel.IdleSlot != nil) != (ch.IdleSlot != nil) {
 			b.cancel()
 		}
+		// An event and its idle slot can be visible in opposite editions.
+		if b == nil && state.clockScope != "" && len(ch.Sources) == 1 {
+			for _, live := range e.sessions {
+				v := live.channel
+				if len(v.Sources) != 1 || (!v.pilotClock && !ch.pilotClock) {
+					continue
+				}
+				if !(v.Event != nil && ch.IdleSlot != nil || ch.Event != nil && v.IdleSlot != nil) {
+					continue
+				}
+				if baseFeed(v.Sources[0]) == baseFeed(ch.Sources[0]) && v.Sources[0].URL == ch.Sources[0].URL {
+					b = live
+					break
+				}
+			}
+		}
 		if b == nil {
 			if e.root.Err() != nil {
 				e.mu.Unlock()
@@ -146,7 +167,11 @@ func (e *StreamEngine) attachSource(ctx context.Context, ch Channel, device, pin
 				if event == nil {
 					continue
 				}
-				current := findChannel(state, running.channel.ID)
+				scope := state
+				if running.channel.pilotClock {
+					scope = state.forViewer(state.clockScope)
+				}
+				current := findChannel(scope, running.channel.ID)
 				if current != nil && running.channel.sameEvent(*current) {
 					event = current.Event
 				}
@@ -270,6 +295,9 @@ func (b *broadcast) publishAt(data []byte, source string, now time.Time) {
 		return
 	}
 	if b.sourceSince.IsZero() || b.source != source {
+		if b.seq > 0 {
+			b.switches++
+		}
 		b.sourceSince = now
 		b.replayStart = b.seq
 	}
@@ -437,7 +465,13 @@ func (h SourceHealth) recentFailures(now time.Time) float64 {
 
 func (e *StreamEngine) reserveOrRetry(original Channel, tried map[string]bool, pin string) (Source, time.Time, bool) {
 	state := e.state()
+	if original.pilotClock {
+		state = state.forViewer(state.clockScope)
+	}
 	ch := findChannel(state, original.ID)
+	if original.pilotClock && (ch == nil || !ch.pilotClock || original.Event != nil && !original.sameEvent(*ch) || original.IdleSlot != nil && (ch.IdleSlot == nil || len(ch.Sources) != 1 || baseFeed(ch.Sources[0]) != baseFeed(original.Sources[0]))) {
+		return Source{}, time.Time{}, false
+	}
 	if ch == nil || primaryCategory(state, *ch) == nil {
 		return Source{}, time.Time{}, false
 	}
@@ -479,7 +513,7 @@ func (e *StreamEngine) reserveOrRetry(original Channel, tried map[string]bool, p
 			}
 		}
 		stability := func(h SourceHealth) float64 {
-			return (1 + math.Log1p(h.minutes(now))) / (1 + 10*h.recentFailures(now))
+			return (1 + math.Log1p(h.minutes(now))) / (1 + 10*h.recentFailures(now) + 2*h.gapPenalty(now))
 		}
 		if sa, sb := stability(a), stability(b); sa != sb {
 			return sa > sb
@@ -592,6 +626,8 @@ func (e *StreamEngine) relay(b *broadcast, source Source) (stalled bool, reason 
 	lastRate := start
 	var recent int64
 	started := false
+	budget := e.stall
+	var nextCheck time.Time
 	var splice *tsSplice
 	b.mu.Lock()
 	if b.seq > 0 {
@@ -642,11 +678,20 @@ func (e *StreamEngine) relay(b *broadcast, source Source) (stalled bool, reason 
 					}
 					now := time.Now()
 					if !lastPacket.IsZero() && now.Sub(lastPacket) >= 3*time.Second && b.ctx.Err() == nil {
+						e.noteGap(b, source, now)
+						nextCheck = time.Time{}
 						e.recordIncident(b, source, "Recovered packet gap", now.Sub(lastPacket))
+					}
+					if !now.Before(nextCheck) {
+						budget = e.packetTimeout(b, source, now)
+						nextCheck = now.Add(15 * time.Second)
+						b.mu.Lock()
+						b.packetBudget = budget
+						b.mu.Unlock()
 					}
 					lastPacket = now
 					reason = "Stream ended"
-					timer.Reset(e.stall)
+					timer.Reset(budget)
 					b.publish(data, source.ID)
 					recent += int64(end)
 					if collect {

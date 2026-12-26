@@ -93,6 +93,7 @@ func (c Channel) sameEvent(other Channel) bool {
 }
 
 type Channel struct {
+	pilotClock     bool
 	ID             int
 	Name           string
 	Categories     []string
@@ -142,12 +143,19 @@ type Settings struct {
 }
 
 type State struct {
-	GroupMembers   map[string][]string `json:",omitempty"`
-	GroupReceipts  map[string]string   `json:",omitempty"`
-	GroupRoutes    map[string]string   `json:",omitempty"`
-	Discoveries    []discovery         `json:",omitempty"`
-	GuideConflicts []guideConflict     `json:",omitempty"`
-	LiveRouting    string
+	stableCatalog            bool
+	clockScope               string
+	clockRows                []Channel
+	clockView                bool
+	Edition, PreviousEdition *guideEdition       `json:",omitempty"`
+	EditionNumber            uint64              `json:",omitempty"`
+	CanRevert                bool                `json:",omitempty"`
+	GroupMembers             map[string][]string `json:",omitempty"`
+	GroupReceipts            map[string]string   `json:",omitempty"`
+	GroupRoutes              map[string]string   `json:",omitempty"`
+	Discoveries              []discovery         `json:",omitempty"`
+	GuideConflicts           []guideConflict     `json:",omitempty"`
+	LiveRouting              string
 	deviceState
 	AdminPasswordHash         *[32]byte
 	Providers                 map[string]*Provider
@@ -420,6 +428,7 @@ func (s *Store) update(fn func(*State) error) error {
 	if err := fn(next); err != nil {
 		return err
 	}
+	next.prepareClock(time.Now())
 	next.Revision++
 	payload, err := s.encrypt(next)
 	if err != nil {

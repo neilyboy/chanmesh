@@ -16,6 +16,8 @@ import (
 // Output is deliberately limited to counters. No IDs, viewer names, channel
 // names, credentials, feed addresses, programme titles or sample URLs.
 type rehearsalReport struct {
+	At                                                                                                                                          time.Time
+	Guarded, Initial, StudioReasons, Isolation, PreFlags, PostFlags, Inventory, Global                                                          map[string]int
 	UniqueBackupReductions, SplitVisible, SplitNotVisible, SourceAbsent, LocalSplits, EventSplits, SubchannelSplits, NetworkSplits, GuideSplits int
 	UnmappedReview, UnmappedExcluded, UnmappedKept                                                                                              int
 	CatalogAgeMinutes, EverydayRows, EverydayWithoutChannel, UnmappedScheduledOrSlot, UnmappedAudio, UnmappedStreaming                          int
@@ -81,13 +83,42 @@ func rehearseCatalog(dir string, now time.Time) (rehearsalReport, error) {
 	out.Devices = len(s.Devices)
 	out.StoredVersion = s.CatalogVersion
 	out.StoredChannels = len(s.Channels)
+	out.At = now
+	out.StudioReasons = map[string]int{}
+	out.Isolation = map[string]int{}
+	out.PreFlags = auditInventory(s, now).Reasons
+	if s.Edition != nil && s.Edition.Account != "" {
+		previous := s.copyForUpdate()
+		rebuildCatalog(previous, now, false)
+		out.Initial = pilotDelta(s, previous, now)
+	}
+	debug.FreeOSMemory()
 	next := s.copyForUpdate()
 	rebuild(next, now)
+	check := auditInventory(next, now)
+	out.PostFlags = check.Reasons
+	out.Inventory = check.Counts
+	out.Global = sourceDelta(s.Channels, next.Channels, nil)
+	if s.Edition != nil && s.Edition.Account != "" {
+		out.Guarded = pilotDelta(s, next, now)
+	}
 	out.TargetVersion = next.CatalogVersion
 	out.RebuiltChannels = len(next.Channels)
 	diagnoseBackups(s, next, now, &out)
 	for user := range s.Devices {
 		out.compare(deviceLineup(s, user, now), deviceLineup(next, user, now))
+		target := previewState(s, next, user)
+		if target == next {
+			out.Isolation["candidate"]++
+			continue
+		}
+		old := playlistPayload(deviceLineup(s, user, now), "https://example.invalid", "demo", "fixture", ".ts")
+		projected := playlistPayload(deviceLineup(target, user, now), "https://example.invalid", "demo", "fixture", ".ts")
+		if bytes.Equal(old, projected) {
+			out.Isolation["identical"]++
+		} else {
+			out.Isolation["changed"]++
+		}
 	}
 	mapped := map[listingKey]bool{}
 	for _, ch := range next.Channels {
@@ -100,15 +131,34 @@ func rehearseCatalog(dir string, now time.Time) (rehearsalReport, error) {
 	debug.FreeOSMemory()
 	idx := makeStudio(next, now, homeMarket(next.Settings))
 	actions := map[listingKey]string{}
+	reasons := map[listingKey]string{}
 	rules := prepareLineupRules(next.LineupRules)
 	for id, p := range next.Providers {
 		if !p.Enabled {
 			continue
 		}
 		_, decisions := liveSourceDecisions(next, p, rules)
+		nameOverrides := map[string]bool{}
+		for _, src := range p.Streams {
+			if s.Rules["name:"+normal(src.Name)] != "" {
+				nameOverrides[src.ID] = true
+			}
+		}
 		for key, d := range decisions {
 			if !mapped[listingKey{id, key}] {
 				actions[listingKey{id, key}] = d.action
+				why := "language/group"
+				switch {
+				case d.action == "keep":
+					why = "kept"
+				case d.action == "review":
+					why = "review"
+				case d.rule != "" || strings.HasPrefix(d.reason, "Saved") || strings.Contains(d.reason, "saved review") || nameOverrides[key]:
+					why = "saved"
+				case d.reason == "Channel language evidence or a channel override":
+					why = "individual"
+				}
+				reasons[listingKey{id, key}] = why
 			}
 		}
 	}
@@ -142,6 +192,31 @@ func rehearseCatalog(dir string, now time.Time) (rehearsalReport, error) {
 			}
 			if on {
 				out.EverydayWithoutChannel++
+				set := map[string]bool{}
+				for _, src := range row.Sources {
+					set[reasons[listingKey{idx.groups[src.Group].Provider, src.sourceID}]] = true
+				}
+				why := "mixed"
+				if len(set) == 1 {
+					for key := range set {
+						why = key
+					}
+				}
+				if keep {
+					why = "kept"
+				} else if review {
+					why = "review"
+				}
+				out.StudioReasons[why]++
+				if row.schedule != "" || slotPatternStudio(row.Name) {
+					out.StudioReasons["scheduledOrSlot"]++
+				}
+				if slices.Contains(row.packs, streaming) {
+					out.StudioReasons["streaming"]++
+				}
+				if row.audio {
+					out.StudioReasons["audio"]++
+				}
 			}
 			if row.schedule != "" || slotPatternStudio(row.Name) {
 				out.UnmappedScheduledOrSlot++

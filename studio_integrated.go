@@ -51,6 +51,8 @@ func (a *App) integratedStudio() http.Handler {
 	var feed studioFeed
 	var last map[string]catalogStamp
 	routes := http.NewServeMux()
+	routes.HandleFunc("GET /studio/release", feed.serve(a.release))
+	routes.HandleFunc("POST /studio/release", feed.serve(a.release))
 	routes.HandleFunc("GET /studio/list", feed.serve((*studioIndex).list))
 	routes.HandleFunc("GET /studio/games", feed.serve((*studioIndex).gameList))
 	routes.HandleFunc("GET /studio/changes", feed.changes)

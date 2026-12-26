@@ -1,3 +1,4 @@
+import Workspace from './Workspace'
 import {useEffect,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
 import {Tv,Layers,Inbox,Search,Undo2,RotateCcw,ChevronRight,ChevronLeft,ChevronDown,RadioTower,Newspaper,Trophy,Clapperboard,Film,Baby,Globe2,House,Music,Folder,EyeOff,Check,X,Info,MoveRight,ArrowLeft,ListFilter,CalendarDays,Clock,MapPin,Plus} from 'lucide-react'
@@ -27,6 +28,49 @@ const when=(date:string)=>date.startsWith('0001')?'Unavailable':new Date(date).t
 const color=(name:string)=>['#3d6699','#7363a2','#a36542','#33837b','#677e43','#a35171'][[...name].reduce((s,ch)=>s+ch.charCodeAt(0),0)%6]
 
 type Delta={Kind:string;Name:string;Before:string;Group:string;GroupID:string;Provider:string;Restricted:boolean}
+type ReleasePlan={ESPN:Record<string,number>;Concise:boolean;Weighted:number;Visible:number;SameChannelIDs:boolean;TotalBefore:number;TotalAfter:number;FolderOrder:string[];Compact:boolean;CanCompact:boolean;LocalCounts:Record<string,number>;Version:number;Revision:number;Draft:number;Scope:string;CanRevert:boolean;Matched:number;Preview:boolean;Accounts:{User:string;Name:string;Checks:Record<string,{At:string;Version:number}>}[];Changes:{ID:number;Before:string;After:string}[]}
+function Publish(){
+ const [auto,follow]=useState(false)
+ const [layout,choose]=useState('compact')
+ const dialog=useRef<HTMLDialogElement>(null)
+ const [plan,set]=useState<ReleasePlan>(),[user,select]=useState(''),[busy,wait]=useState(false),[error,fail]=useState(''),[limit,more]=useState(40)
+ async function request(account:string,action?:string,mode=layout){
+  if(busy)return
+  wait(true);fail('');select(account);more(40)
+  choose(mode)
+  const url='/studio/release?account='+encodeURIComponent(account)+'&locals='+mode
+  try{
+   if(action&&plan){
+    const res=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({Action:action,Revision:plan.Revision,Draft:plan.Draft,Auto:auto})})
+    if(!res.ok)throw Error(await res.text())
+   }
+   const res=await fetch(url)
+   if(!res.ok)throw Error('Unable to prepare release. Refresh Studio.')
+   set(await res.json())
+  }catch(e){set(undefined);fail((e as Error).message)}finally{wait(false)}
+ }
+ return <><button className="inboxOpen" onClick={()=>{dialog.current?.showModal();request(user)}}>Review &amp; publish</button>
+ <dialog className="inbox release" ref={dialog}>
+ <div className="inboxTop"><h2>TV lineup</h2><button onClick={()=>dialog.current?.close()}>Close</button></div>
+ {busy&&<p role="status">Checking saved lineups…</p>}{error&&<p role="alert">{error}</p>}
+ {!busy&&<button className="inboxOpen" onClick={()=>request(user)}>Refresh status</button>}
+ {!busy&&plan&&<>
+ <p>Version {plan.Version} · {plan.Scope} {plan.Preview?' · isolated preview':''}</p>
+ <p>Only exact matches get new display names and folders. No channels are removed, unhidden or merged. Event windows, restrictions and backups stay in place. New or changed sources keep their original labels until reviewed.</p>
+ <label>Replace current edition for <select value={user} onChange={e=>request(e.target.value,undefined,['only','curate','concise','other'].includes(layout)?'compact':layout)}><option value="">All accounts</option>{plan.Accounts.map(a=><option key={a.User} value={a.User}>{a.Name||a.User} ({a.User})</option>)}</select></label>
+ <label>TV folders <select value={layout} onChange={e=>request(user,undefined,e.target.value)}><option value="compact">Full draft · Home and national networks</option><option value="states">Full draft · Network and state</option>{plan.CanCompact&&<option value="only">Locals only · Keep other published labels</option>}{plan.CanCompact&&plan.Compact&&<option value="curate">Combine folders and rank channels</option>}{plan.CanCompact&&plan.Compact&&<option value="concise">Compact guide · Playback reliability</option>}{plan.CanCompact&&plan.Concise&&<option value="other">Compact guide · Refine Other and unify ESPN+</option>}</select></label>
+ {['curate','concise','other'].includes(layout)&&<details open><summary>{plan.TotalBefore} → {plan.TotalAfter} folders · {plan.SameChannelIDs?'Same channel IDs':'Inventory mismatch'}</summary><p>Home first, then everyday networks. Manual priorities come first, followed by current listings and distinct backup providers. Live events and local directories keep their own ordering.</p>{layout==='concise'&&<p>{fmt(plan.Visible)} listings · {fmt(plan.Weighted)} with playback adjustments. Recent stable feeds move up and repeated failures move down. Unwatched feeds stay neutral. No test streams.</p>}{layout==='other'&&<p>ESPN+ · {Object.entries(plan.ESPN).map(([key,n])=>key+': '+fmt(n)).join(' · ')}. Numbered slots are not necessarily active games.</p>}<p>{plan.FolderOrder.slice(0,12).join(' · ')}</p></details>}
+ {layout!=='states'&&<><p>Home uses your configured TV market. Other stations sort by state and market within each network. New local listings follow this layout on catalog refresh. Matching names stay separate.</p><details><summary>{Object.keys(plan.LocalCounts).length} local folders</summary>{Object.entries(plan.LocalCounts).map(([name,n])=><div className="compare" key={name}>{name}<b>{fmt(n)}</b></div>)}</details></>}
+ <p>{fmt(plan.Matched)} matches across the catalog · {fmt(plan.Changes.length)} display changes in {user?'this account':'the default profile'}. A one-account edition returns all other accounts to original labels.</p>
+ {!['only','curate','concise','other'].includes(layout)&&<label><input type="checkbox" checked={auto} onChange={e=>follow(e.target.checked)}/> Follow new channels when all sources belong to manually routed groups with the same published folder. New groups still need review.</label>}
+ <div className="inboxTools"><button className="inboxOpen" disabled={!plan.Matched||(['curate','concise','other'].includes(layout)&&!plan.SameChannelIDs)} onClick={()=>confirm('Replace the active label edition for '+(user||'all accounts')+'? Other accounts revert to original labels if you select one account.')&&request(user,'publish')}>Publish version {plan.Version+1}</button>
+ <button disabled={!plan.CanRevert} onClick={()=>confirm('Restore the previous edition and its account scope?')&&request(user,'rollback')}>Restore previous</button></div>
+ <details open><summary>Playlist and guide requests</summary><p>Since restart, by login. Requests do not prove the TV displayed a guide. Shared logins combine multiple TVs.</p>
+ {plan.Accounts.map(a=><div className="compare" key={a.User}><b>{a.Name||a.User}</b><small>{Object.entries(a.Checks).map(([k,v])=>k+' v'+v.Version+' · '+when(v.At)).join(' / ')||'No request recorded'}</small></div>)}</details>
+ <details open><summary>Before and after</summary>{plan.Changes.slice(0,limit).map(c=><div key={c.ID} className="compare"><small>#{c.ID} · {c.Before}</small>{c.After}</div>)}{plan.Changes.length>limit&&<button onClick={()=>more(limit+100)}>Show more</button>}</details>
+ </>}
+ </dialog></>
+}
 function ChangeInbox({mirror,visit}:{mirror:Mirror;visit:(g:Group)=>void}){
  const dialog=useRef<HTMLDialogElement>(null)
  const [open,show]=useState(false),[privateRows,reveal]=useState(false)
@@ -214,11 +258,12 @@ function Studio(){
  const tally=guide?data.on:data.stations-data.on
  const blocked=saving||loading||preview!==null
  return <>
-  <header><div className="brand"><img src="/mesh.svg" width="34" height="34" alt=""/>ChanMesh<span>Studio</span></div>
+  <header><div className="brand"><Workspace page="Guide Studio"/><img src="/mesh.svg" width="34" height="34" alt=""/>ChanMesh<span>Studio</span></div>
    <nav>{views.map(([key,label,Icon])=><button key={key} aria-pressed={key===view||key==='groups'&&!!group} onClick={()=>{setProvider('');go(key);if(key==='guide')setPack('full')}}><Icon size={17}/>{label}{key!=='directory'&&<small>{fmt(metrics[key])}</small>}</button>)}</nav>
    <div className="prefs"><button className="theme" aria-label={dark?'Switch to light theme':'Switch to dark theme'} title={dark?'Light theme':'Dark theme'} onClick={()=>setDark(!dark)}>{dark?<Sun size={18}/>:<Moon size={18}/>}</button>
    <button className="draft" onClick={()=>explain(!info)} aria-expanded={info}><span/>Private draft<Info size={15}/></button></div>
   </header>
+  {mirror?.Integrated&&<div className="releasebar"><Publish/></div>}
   {info&&<section className="note"><b>How this draft works</b><p>This is a new sort of {fmt(data.raw)} saved listings across {data.providers.length} providers. Local matches use call sign, network and market. Other matches use names and guide evidence. Multiple sources are candidates, not playback checks.</p>
     <p>Catalog timestamp: {when(data.at)}. Nothing here updates your players or contacts a provider. A channel choice takes priority over a group choice.</p>
     {mirror?.Integrated?<p>Using the saved Operations catalog. Edits stay in this encrypted draft, separate from the published lineup.</p>:mirror?.Enabled&&<p>Read-only production mirror · Last check: {when(mirror.Checked)} · Applied: {when(mirror.Applied)} · Latest change: {mirror.NewGroups} new groups, {mirror.RemovedGroups} removed. Your draft stays in Studio.</p>}

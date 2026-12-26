@@ -42,10 +42,45 @@ type App struct {
 }
 
 func main() {
+	clockCheck := flag.Bool("check-clock-pilot", false, "verify scoped live clock edition offline")
+	pinClock := flag.Bool("pin-clock-pilot", false, "verify and create a private clock release pin offline")
+	favorites := flag.Bool("check-favorites", false, "offline pilot ID continuity and evidence summary")
+	audit := flag.Bool("audit-catalog", false, "offline inventory and fixture review; no provider access")
+	fixtures := flag.String("fixtures", "", "optional private fixture JSON file, America/Chicago clocks")
 	rehearse := flag.Bool("rehearse", false, "compare saved and rebuilt lineups locally, without writes or network services")
 	addr := flag.String("listen", "127.0.0.1:8080", "HTTP listen address")
 	dir := flag.String("data", "data", "private database directory")
 	flag.Parse()
+	if *pinClock {
+		log.SetOutput(io.Discard)
+		if !pinClockRelease(*dir, time.Now(), os.Stdout) {
+			os.Exit(1)
+		}
+		return
+	}
+	if *clockCheck {
+		log.SetOutput(io.Discard)
+		if !verifyClockPilot(*dir, time.Now(), os.Stdout) {
+			os.Exit(1)
+		}
+		return
+	}
+	if *favorites {
+		log.SetOutput(io.Discard)
+		if favoriteDryRun(*dir, time.Now(), os.Stdout) != nil {
+			os.Stderr.WriteString("Unable to check the pilot snapshot.\n")
+			os.Exit(1)
+		}
+		return
+	}
+	if *audit {
+		log.SetOutput(io.Discard)
+		if err := offlineAudit(*dir, *fixtures, time.Now(), os.Stdout); err != nil {
+			os.Stderr.WriteString("Read-only catalog audit failed. Check mount and fixture format.\n")
+			os.Exit(1)
+		}
+		return
+	}
 	if *rehearse {
 		log.SetOutput(io.Discard)
 		result, err := rehearseCatalog(*dir, time.Now())
@@ -68,6 +103,10 @@ func main() {
 		log.Fatal(err)
 	}
 	defer store.db.Close()
+	// Keep the shared catalog on its existing matching rules. Candidate
+	// routing is never implicitly enabled by installing a new binary.
+	store.state.stableCatalog = true
+	store.state.prepareClock(time.Now())
 	if state, _ := store.snapshot(); state.AdminPasswordHash == nil && len(pass) < 12 {
 		log.Fatal("set CHANMESH_ADMIN_PASSWORD to at least 12 characters")
 	}
@@ -130,6 +169,21 @@ func (a *App) handler() http.Handler {
 	m.Handle("GET /stream/{stream}", http.HandlerFunc(a.live))
 	m.Handle("GET /hls/{user}/{pass}/{channel}/{profile}/{file}", http.HandlerFunc(a.hlsOutput))
 	m.Handle("GET /api/events", a.authorize(http.HandlerFunc(a.events)))
+	m.Handle("GET /api/edition-status", a.authorize(http.HandlerFunc(a.editionStatus)))
+	m.HandleFunc("GET /player/status", a.playerStatus)
+	m.Handle("GET /api/workspace", a.authorize(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		textJSON(w, 200, map[string]string{"fleetPort": os.Getenv("CHANMESH_FLEET_PORT")})
+	})))
+	m.Handle("GET /api/clock-status", a.authorize(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s, _ := a.store.snapshot()
+		count := 0
+		for _, c := range s.clockRows {
+			if c.Event != nil && c.pilotClock {
+				count++
+			}
+		}
+		textJSON(w, 200, map[string]any{"active": s.clockScope != "" && s.forViewer(s.clockScope) != s, "edition": s.EditionNumber, "corrected": count})
+	})))
 	m.Handle("/api/", a.authorize(http.HandlerFunc(a.api)))
 	m.Handle("GET /debug/pprof/", a.authorize(http.HandlerFunc(pprof.Index)))
 	m.Handle("GET /debug/pprof/cmdline", a.authorize(http.HandlerFunc(pprof.Cmdline)))

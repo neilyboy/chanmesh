@@ -1,5 +1,13 @@
 # ChanMesh operations edition
 
+## Compact guide and reliability
+
+In Guide Studio, choose Review & publish, select the account that owns the current compact local edition, then choose Compact guide · Playback reliability. Review the folder counts and channel-ID check before publishing. Reload the playlist and guide in the TV app. Restore previous returns to the preceding edition and its account scope; reload again after restoring.
+
+The compact view combines service subfolders, everyday genres and related leagues. It keeps home stations, national affiliate lists, radio and numbered event slots separate. Existing access rules run first. Folder changes do not edit routes or remove channels. Use Combine folders and rank channels for the less compact layout without playback-based ranking.
+
+On playlist and live-list requests, manual ordering takes precedence. For eligible linear listings, a current guide entry adds four points and distinct source providers add up to three. The strongest available feed contributes a bounded adjustment: +1 or +2 after five or thirty weighted relay minutes, or −2 or −4 at 0.5 or 1.5 weighted recent failures. Stalls are counted once as failures. An unobserved feed scores zero. Minutes and failures have a 24-hour half-life. Ranking ignores observations aged 14 days or more and ignores replaced feeds. The encrypted relay checkpoint holds up to 4,096 recent feed records and no viewer identifiers. No extra playback probes are made. These observations describe the server relay, not client-side buffering or picture quality.
+
 This is a source build for Docker Compose, based on [ChanMesh revision 7ae03ad](https://github.com/neilyboy/chanmesh/tree/7ae03addbafbe6cb0efcbae10be0f0c03b219689). The existing Go service, embedded web UI and encrypted SQLite storage are retained. No cloud service or new database is required. Use only accounts and sharing arrangements your providers permit.
 
 ## Provider pacing
@@ -96,3 +104,6 @@ go vet ./...
 ```
 
 For repeatable testing, use the fictional metadata server in [README](README.md) and the generated-media tests. No private provider exports are included.
+## Workspace shortcuts
+
+Open Workspace or press Ctrl/Cmd + K to find a page. Guide Studio opens destinations in another tab to preserve unsaved changes. Gander shortcuts use the configured CHANMESH_FLEET_PORT on this host; no account or device identifiers are sent in links. Use a matching Gander build for #family, #fleet, #plans/history and #plans/sync.
