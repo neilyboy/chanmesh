@@ -1,5 +1,64 @@
 # ChanMesh
 
+![ChanMesh: Build the lineup](docs/assets/suite.svg)
+
+[Gander](https://github.com/neilyboy/gander/tree/feat/unified-fleet)  /  **ChanMesh**  /  [TumbleTV](https://github.com/neilyboy/tumbletv/tree/feat/gander-look)
+
+Turn permitted sources into one browsable guide. Route new groups, review uncertain matches and share a live feed among viewers of the same channel.
+
+**[Complete setup: server to first TV](https://github.com/neilyboy/gander/blob/feat/unified-fleet/HOUSEHOLD.md)** · [Build your first guide](#from-one-provider-to-a-shared-guide) · [Operations](OPERATIONS.md) · [Guide Studio](STUDIO.md) · [Game routes](GAME-ROUTES.md)
+
+Each app can run independently. This branch documents the integrated preview; a stable APK or container may have fewer features.
+
+## From one provider to a shared guide
+
+1. **Start locally.** Follow [Start](#start) on a new host. For an existing server follow [Upgrade and roll back](OPERATIONS.md#upgrade-and-roll-back) instead. Default loopback access works on the host only. Give TVs a reachable LAN address and keep the administrative interface private.
+2. **Add the first source.** In Providers enter an authorized Xtream origin or complete M3U URL and optional XMLTV feed. Set the connection limit and priorities. Verify the catalog and the guide separately. Guide data can lag behind a successful channel import.
+3. **Make categories.** Start with a few destinations in Categories. In Guide inbox inspect each provider group, route related groups together and leave uncertain ones in review. Check the separate language Review queue and Hidden filters. Do not delete a group just to shorten the TV guide.
+4. **Resolve duplicates.** Compare schedule, station, region, language, time shift and channel IDs. Split bad matches. Set the home market in Locals. Do not merge different affiliates merely to gain a backup. See the [catalog audit](CATALOG-AUDIT.md).
+5. **Create a player login.** In Users & devices select exported categories, VOD permissions, stream cap, expiry and quality. Configure adult access separately. Give Gander a managed mapping or put the device login directly into TumbleTV. Never give a TV the admin login.
+6. **Edit a draft.** Open Guide Studio from Operations. Directory retains the broad inventory. Use My guide for everyday choices, Set aside for filtered channels, Guide checks for uncertain schedules and Game Center for sports. Review [Studio behavior](STUDIO.md) before using an optional mirror. A standalone draft is not the production draft.
+7. **Publish narrowly.** Use Review & publish for one login. If several TVs use it they share the edition. Reload the playlist, verify actual categories, Now/Next and access restrictions on a TV, then publish to All accounts if appropriate. Restore previous reverses the edition change, not provider deletion.
+8. **Watch for new content.** Inspect changed groups in Guide inbox and What's new after refresh. Acknowledge known changes. Follow trusted groups only when new entries have a clear destination. Check a removed or renamed source against its alternatives before disabling the old provider.
+
+### Choose the routing policy
+
+| Goal | Choose | Verify |
+|---|---|---|
+| Prefer reliable sources | Stability first | Compare past failures and watched time; no need to play every channel. |
+| Spread work across providers | Balanced | Inspect occupied slots and headroom for clients outside this server. |
+| Favor one subscription | Priority first | Check priorities and keep a compatible backup. |
+| Choose a specific source | Select it while the channel is idle | A later valid choice joins the existing session. An explicit pin can limit fallback. |
+| Support a slower device | Review Devices → Playback and compatible HLS profiles | Confirm encoder support and CPU/GPU load before enabling transcoding. |
+
+**One feed means one active upstream per canonical live channel on one running instance.** Two viewers of that same channel can share even across TS and HLS. Separate channels, VOD, independent servers, metadata refreshes and reconnects are different requests. A provider slot limit does not guarantee a provider will never throttle an account.
+
+### Diagnose without tuning another stream
+
+1. In Operations compare active viewers, provider slots, relay interruptions and Traffic. HLS leases can linger. Check [routing history and limits](OPERATIONS.md#read-the-operations-console).
+2. Compare Gander's frame movement with ChanMesh packet times. Several streams under a shared login make attribution ambiguous. A missing measurement is not proof of failure.
+3. For authentication or rate-limit failures, honor the cooldown. Do not repeatedly refresh, test logins or rotate providers. Check the saved account and provider policy privately.
+4. Before changing a plan, try the [local verification commands](#verify-locally). The generated-source tests exercise sharing, pins and failover without real account data.
+
+<details>
+<summary>Publishing rules, source selection and privacy notes</summary>
+
+**TV lineup editions:** In integrated Studio choose Review & publish. Check the differences for one login, publish, reload the player and check its request history. Use All accounts to replace the pilot. Restore previous toggles the last two editions. Only exact source matches receive new labels and folders. Profile restrictions and stream IDs are unchanged. Optional follow applies to new channel IDs in explicitly routed groups with unanimous folders. New groups, ambiguous matches, dynamic events, exclusions and suggested merges are not automatically published. The authenticated edition-status endpoint shows requests since restart, not screen-level acknowledgment.
+
+**Shared live TV:** The first viewer can select a source for an idle channel. While that channel is open, a later viewer selecting another valid source joins the existing feed instead of changing it for everyone or using another provider slot. This applies across TS and HLS. The source marked “Playing now” is the feed being measured, not necessarily the last option clicked. Stop all viewers and let HLS expire before comparing a different source. Distinct channel IDs (including different affiliates) still have separate feeds.
+
+Optional local release guard: install Gitleaks and, if you have no other Git hooks configured, run `git config --local core.hooksPath .githooks`. Push from the branch you have checked out. Check new branches against an already reviewed main branch. This hook is not server-side enforcement.
+
+Open **Guide Studio** from Operations to explore the saved provider inventory, including entries outside the everyday lineup. It runs under the same admin login, reads the local catalog without upstream probes and stores edits in a separate encrypted draft. The draft does not publish to devices. Standalone Studio has a separate draft; do not overwrite a production database to move one.
+
+**Before publishing a fork:** use a private data directory outside the checkout. Never attach real playlists, database volumes, encryption keys, screenshots of live accounts, guide exports or support logs. With Gitleaks installed, run `bash check-release.sh origin/main` against your outgoing commits, review the diff and commit metadata manually, then package only the checked commit with `git archive`. The script runs locally, not automatically on GitHub. It cannot recognize every secret or personal detail, or remove earlier history.
+
+**Passive routing history:** completed playback attempts contribute to a local encrypted checkpoint every two minutes and at orderly exit. Up to 4,096 recently observed feeds are restored, excluding observations inactive for 14 days. Watch credit is capped at two hours and decays with a 24-hour half-life, as do failure penalties. Provider capacity, scheduled windows, explicit pins and priority mode still apply. Changing a stream address or name starts new evidence. No synthetic playback is scheduled.
+
+**Operations edition:** Start with the [five-provider setup, migration and rollback guide](OPERATIONS.md). The home screen is now a live operations console. Use Guide inbox to review provider changes, Categories to consolidate the guide, and Users & devices to provision viewers. Older screenshots below illustrate the original workflows.
+
+</details>
+
 **Self-hosted IPTV catalog control: many authorized sources in, one clean device-ready lineup out.**
 
 ChanMesh combines permitted Xtream or M3U accounts into stable channel identities, retains backup sources, organizes categories/locals, publishes per-device M3U or Xtream credentials, proxies live playback, and keeps the whole system independent of any particular player or fleet manager. The web UI is embedded in a single Go binary.
@@ -112,9 +171,11 @@ The data directory is private. The SQLite WAL database uses an encrypted payload
 
 The default device lineup lists each channel once. It includes identified events that are live or start within 24 hours; ChanMesh creates a guide listing from the event title and start time when there is no provider listing. A start time parsed from a stream name without a time zone is interpreted as UTC, and an unknown duration is estimated at three hours. Settings can include unidentified numbered event slots and 24/7 channels, both off by default. Unclassified provider groups and 24/7 channels remain browsable in the admin catalog. In **Devices**, give a player a custom category selection to include those groups or limit the channels it receives. The same lineup applies to its M3U, XMLTV, and Xtream outputs.
 
-ChanMesh makes serial, jittered live metadata requests (default 60 ±10 minutes, minimum 30), uses upstream HTTP validators when available, backs off on repeated errors, and refreshes guides less frequently. The UI reports upstream errors; a metadata failure does not discard a previously ingested live catalog. Alerts stay in ChanMesh unless you configure an optional ntfy topic URL in Settings. Dynamic categories stay for 24 hours after the last observation. Guide output is buffered in memory, compressed for gzip-capable clients, and updated on catalog changes and 15-minute intervals. Device exports require authentication. Catch-up is not supported.
+ChanMesh makes serial, jittered live metadata requests (new providers default to 180 minutes plus 0–10 minutes, minimum 30), uses upstream HTTP validators when available, backs off on repeated errors, and refreshes guides less frequently. The UI reports upstream errors; a metadata failure does not discard a previously ingested live catalog. Alerts stay in ChanMesh unless you configure an optional ntfy topic URL in Settings. Dynamic categories stay for 24 hours after the last observation. Guide output is buffered in memory, compressed for gzip-capable clients, and updated on catalog changes and 15-minute intervals. Device exports require authentication. Catch-up is not supported. See [provider pacing](OPERATIONS.md#provider-pacing) for guide timing and shared cooldowns.
 
 ### Movies & Series
+
+Open **Movies & series** in Operations for a searchable, combined title list or filter it by provider. Multiple encodes at one provider count once. Series coverage is separate from episode coverage: only already cached season details are counted. Numbering gaps are hints between known episodes, not proof of a missing episode. Reading this page never requests playback, artwork or additional metadata. Preview mode intentionally leaves the library empty.
 
 Use the device's **Xtream login** (not the M3U link) to browse movies and series from enabled Xtream providers. In **Devices → Movies & Series profile**, choose which genres the device can access without changing its live lineup. ChanMesh refreshes in-memory VOD lists on startup and every 6–12 hours per provider; item and episode details are fetched on demand. It filters explicit non-English and adult content, holds titles with uncertain language cues in **Review queue**, deduplicates by TMDB ID or title and release year, and groups titles by genre. A VOD review decision applies only to uncertain titles in the indicated provider group, not to live TV or confidently classified titles. ChanMesh prefers public TMDB artwork and serves other provider artwork through its authenticated `/img/` route.
 

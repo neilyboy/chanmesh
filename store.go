@@ -19,6 +19,9 @@ import (
 )
 
 type Provider struct {
+	PendingStreams   []Source `json:",omitempty"`
+	PendingVersion   string   `json:",omitempty"`
+	Draining         bool
 	ID               string
 	Name             string
 	Kind             string
@@ -37,10 +40,15 @@ type Provider struct {
 	Failures         int
 	Expiry           int64
 	Active           int
+	AccountChecked   time.Time
 	AccountMax       int
 	AccountStatus    string
 	AccountTrial     bool
 	LastGuideAttempt time.Time
+	LastGuideSuccess time.Time
+	GuideFailures    int
+	MetadataPause    time.Time
+	PauseReason      string
 	GuideError       string
 	Streams          []Source
 	Guide            map[string][]Programme
@@ -85,6 +93,7 @@ func (c Channel) sameEvent(other Channel) bool {
 }
 
 type Channel struct {
+	pilotClock     bool
 	ID             int
 	Name           string
 	Categories     []string
@@ -134,6 +143,19 @@ type Settings struct {
 }
 
 type State struct {
+	stableCatalog            bool
+	clockScope               string
+	clockRows                []Channel
+	clockView                bool
+	Edition, PreviousEdition *guideEdition       `json:",omitempty"`
+	EditionNumber            uint64              `json:",omitempty"`
+	CanRevert                bool                `json:",omitempty"`
+	GroupMembers             map[string][]string `json:",omitempty"`
+	GroupReceipts            map[string]string   `json:",omitempty"`
+	GroupRoutes              map[string]string   `json:",omitempty"`
+	Discoveries              []discovery         `json:",omitempty"`
+	GuideConflicts           []guideConflict     `json:",omitempty"`
+	LiveRouting              string
 	deviceState
 	AdminPasswordHash         *[32]byte
 	Providers                 map[string]*Provider
@@ -193,13 +215,14 @@ func newState() *State {
 }
 
 type Store struct {
-	writer  sync.Mutex
-	commit  sync.Mutex
-	mu      sync.RWMutex
-	db      *sql.DB
-	box     cipher.AEAD
-	state   *State
-	changed chan struct{}
+	metadata sync.Mutex
+	writer   sync.Mutex
+	commit   sync.Mutex
+	mu       sync.RWMutex
+	db       *sql.DB
+	box      cipher.AEAD
+	state    *State
+	changed  chan struct{}
 }
 
 type adminState struct {
@@ -233,14 +256,22 @@ func openStore(dir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
+	box, err := storeBox(key)
+	if err != nil {
+		return nil, err
+	}
+	return openWritableStore(dir, box)
+}
+
+func storeBox(key []byte) (cipher.AEAD, error) {
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, err
 	}
-	box, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, err
-	}
+	return cipher.NewGCM(block)
+}
+
+func openWritableStore(dir string, box cipher.AEAD) (*Store, error) {
 	db, err := sql.Open("sqlite", filepath.Join(dir, "chanmesh.db"))
 	if err != nil {
 		return nil, err
@@ -340,6 +371,9 @@ func (s *Store) updateAdminPasswordHash(hash [32]byte, matchesCurrent func(*Stat
 
 func (s *State) copyForUpdate() *State {
 	next := *s
+	next.GroupMembers = maps.Clone(s.GroupMembers)
+	next.GroupReceipts = maps.Clone(s.GroupReceipts)
+	next.GroupRoutes = maps.Clone(s.GroupRoutes)
 	// Published inventory and channel details are immutable; writers replace them.
 	next.Providers = make(map[string]*Provider, len(s.Providers))
 	for id, provider := range s.Providers {
@@ -394,6 +428,7 @@ func (s *Store) update(fn func(*State) error) error {
 	if err := fn(next); err != nil {
 		return err
 	}
+	next.prepareClock(time.Now())
 	next.Revision++
 	payload, err := s.encrypt(next)
 	if err != nil {

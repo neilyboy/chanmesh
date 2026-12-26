@@ -1,0 +1,25 @@
+services:
+  preview:
+    build: .
+    environment:
+      CHANMESH_ADMIN_PASSWORD: ${CHANMESH_ADMIN_PASSWORD:?Set the admin password}
+      CHANMESH_PREVIEW: "1"
+      GOMEMLIMIT: 1800MiB
+    ports:
+      - "${PREVIEW_BIND:-127.0.0.1}:${PREVIEW_PORT:-18080}:8080"
+    mem_limit: 3500m
+    memswap_limit: 3500m
+    cpus: 2
+    volumes:
+      - snapshot:/data
+    restart: "on-failure:2"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 15s
+      timeout: 5s
+      start_period: 120s
+      retries: 3
+volumes:
+  snapshot:
+    external: true
+    name: chanmesh-preview-data

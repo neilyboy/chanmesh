@@ -7,8 +7,8 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
+	"log"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
@@ -71,15 +71,16 @@ type vodCandidate struct {
 }
 
 type vodLibrary struct {
-	mu          sync.RWMutex
-	providers   map[string]vodProvider
-	entries     map[string]vodEntry
-	aliases     map[string]string
-	reviews     map[string]Review
-	images      *vodImages
-	detailMu    sync.Mutex
-	details     map[vodDetailKey]*vodCachedDetail
-	detailSlots chan struct{}
+	coverageOrder []string
+	mu            sync.RWMutex
+	providers     map[string]vodProvider
+	entries       map[string]vodEntry
+	aliases       map[string]string
+	reviews       map[string]Review
+	images        *vodImages
+	detailMu      sync.Mutex
+	details       map[vodDetailKey]*vodCachedDetail
+	detailSlots   chan struct{}
 }
 
 func newVODLibrary() *vodLibrary {
@@ -128,7 +129,7 @@ func readVODRows(ctx context.Context, f *Fetcher, p *Provider, action string, co
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("metadata HTTP %d", resp.StatusCode)
+		return responseFailure("VOD", resp, time.Now())
 	}
 	r, closeReader, err := metadataReader(resp.Body)
 	if err != nil {
@@ -218,7 +219,12 @@ func vodGenre(hint string) string {
 }
 
 func fetchVODCatalog(ctx context.Context, f *Fetcher, p *Provider, now time.Time, old []vodCandidate) []vodCandidate {
+	items, _ := vodCatalogAttempt(ctx, f, p, now, old)
+	return items
+}
+func vodCatalogAttempt(ctx context.Context, f *Fetcher, p *Provider, now time.Time, old []vodCandidate) ([]vodCandidate, error) {
 	var result []vodCandidate
+	var wait *upstreamWait
 	account := vodAccount(p)
 	for _, series := range []bool{false, true} {
 		catAction, listAction := "get_vod_categories", "get_vod_streams"
@@ -232,6 +238,9 @@ func fetchVODCatalog(ctx context.Context, f *Fetcher, p *Provider, now time.Time
 		}
 		var categories []category
 		if err := vodRead(ctx, f, p, catAction, "", "", &categories); err != nil {
+			if errors.As(err, &wait) {
+				return old, wait
+			}
 			for _, item := range old {
 				if item.series == series {
 					result = append(result, item)
@@ -315,6 +324,9 @@ func fetchVODCatalog(ctx context.Context, f *Fetcher, p *Provider, now time.Time
 			})
 		})
 		if err != nil {
+			if errors.As(err, &wait) {
+				return old, wait
+			}
 			clear(result[start:])
 			result = result[:start]
 			for _, item := range old {
@@ -324,7 +336,7 @@ func fetchVODCatalog(ctx context.Context, f *Fetcher, p *Provider, now time.Time
 			}
 		}
 	}
-	return result
+	return result, nil
 }
 
 func vodID(key string) string {
@@ -436,6 +448,25 @@ func (v *vodLibrary) rebuild(rules map[string]string) {
 			aliases[id] = target
 		}
 	}
+	// Publish immutable ordering alongside the title map, not on every search.
+	order := make([]string, 0, len(entries))
+	for id := range entries {
+		order = append(order, id)
+	}
+	slices.SortFunc(order, func(a, b string) int {
+		x, y := entries[a], entries[b]
+		if x.added > y.added {
+			return -1
+		}
+		if x.added < y.added {
+			return 1
+		}
+		if x.name != y.name {
+			return strings.Compare(x.name, y.name)
+		}
+		return strings.Compare(a, b)
+	})
+	v.coverageOrder = order
 	v.entries = entries
 	v.aliases = aliases
 	v.reviews = reviews
@@ -479,7 +510,28 @@ func (v *vodLibrary) refresh(ctx context.Context, store *Store, f *Fetcher, now 
 		if now.Before(cached.due) {
 			continue
 		}
-		cached.items = fetchVODCatalog(ctx, f, p, now, cached.items)
+		store.metadata.Lock()
+		latest, _ := store.snapshot()
+		currentProvider := latest.Providers[id]
+		if currentProvider == nil || !currentProvider.Enabled || currentProvider.Kind != "xtream" || vodAccount(currentProvider) != vodAccount(p) || now.Before(currentProvider.MetadataPause) || accountAlert(currentProvider, now) != "" || ctx.Err() != nil {
+			store.metadata.Unlock()
+			continue
+		}
+		items, blocked := vodCatalogAttempt(ctx, f, currentProvider, now, cached.items)
+		if blocked != nil {
+			saveErr := store.update(func(s *State) error {
+				if target := s.Providers[id]; target != nil && vodAccount(target) == vodAccount(p) {
+					target.honorWait(blocked)
+					s.alert(now, target.Name+": background refresh paused: "+blocked.Error())
+				}
+				return nil
+			})
+			if saveErr != nil {
+				log.Print("could not persist VOD cooldown")
+			}
+		}
+		store.metadata.Unlock()
+		cached.items = items
 		cached.account = vodAccount(p)
 		cached.due = now.Add(time.Duration(6*60+rand.IntN(6*60+1)) * time.Minute)
 		v.mu.Lock()

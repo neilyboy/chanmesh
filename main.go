@@ -26,6 +26,7 @@ import (
 var assets embed.FS
 
 type App struct {
+	preview        bool
 	store          *Store
 	scheduler      *Scheduler
 	exports        GuideCache
@@ -41,17 +42,102 @@ type App struct {
 }
 
 func main() {
+	gameCheck := flag.String("check-game-routes", "", "offline check of origin:affiliate pairs against the current guide")
+	clockCheck := flag.Bool("check-clock-pilot", false, "verify scoped live clock edition offline")
+	pinClock := flag.Bool("pin-clock-pilot", false, "verify and create a private clock release pin offline")
+	favorites := flag.Bool("check-favorites", false, "offline pilot ID continuity and evidence summary")
+	audit := flag.Bool("audit-catalog", false, "offline inventory and fixture review; no provider access")
+	fixtures := flag.String("fixtures", "", "optional private fixture JSON file, America/Chicago clocks")
+	rehearse := flag.Bool("rehearse", false, "compare saved and rebuilt lineups locally, without writes or network services")
 	addr := flag.String("listen", "127.0.0.1:8080", "HTTP listen address")
 	dir := flag.String("data", "data", "private database directory")
 	flag.Parse()
+	if *gameCheck != "" {
+		log.SetOutput(io.Discard)
+		s, err := rehearsalSnapshot(*dir)
+		if err != nil {
+			os.Stderr.WriteString("Cannot read local snapshot.\n")
+			os.Exit(1)
+		}
+		now := time.Now()
+		var results []bool
+		for _, pair := range strings.Split(*gameCheck, ",") {
+			ok := false
+			for origin, target := range parseGameRoutes(pair) {
+				if ch := findChannel(s, origin); ch != nil && len(ch.Sources) == 1 {
+					_, event, match := gamePair(s, origin, target, ch.Sources[0], now)
+					ok = match && event.Stop.Sub(now) >= 15*time.Second
+				}
+			}
+			results = append(results, ok)
+		}
+		if json.NewEncoder(os.Stdout).Encode(results) != nil {
+			os.Exit(1)
+		}
+		return
+	}
+	if *pinClock {
+		log.SetOutput(io.Discard)
+		if !pinClockRelease(*dir, time.Now(), os.Stdout) {
+			os.Exit(1)
+		}
+		return
+	}
+	if *clockCheck {
+		log.SetOutput(io.Discard)
+		if !verifyClockPilot(*dir, time.Now(), os.Stdout) {
+			os.Exit(1)
+		}
+		return
+	}
+	if *favorites {
+		log.SetOutput(io.Discard)
+		if favoriteDryRun(*dir, time.Now(), os.Stdout) != nil {
+			os.Stderr.WriteString("Unable to check the pilot snapshot.\n")
+			os.Exit(1)
+		}
+		return
+	}
+	if *audit {
+		log.SetOutput(io.Discard)
+		if err := offlineAudit(*dir, *fixtures, time.Now(), os.Stdout); err != nil {
+			os.Stderr.WriteString("Read-only catalog audit failed. Check mount and fixture format.\n")
+			os.Exit(1)
+		}
+		return
+	}
+	if *rehearse {
+		log.SetOutput(io.Discard)
+		result, err := rehearseCatalog(*dir, time.Now())
+		if err != nil {
+			os.Stderr.WriteString("Offline rehearsal failed; no data was changed.\n")
+			os.Exit(1)
+		}
+		if json.NewEncoder(os.Stdout).Encode(result) != nil {
+			os.Exit(1)
+		}
+		return
+	}
+	if os.Getenv("CHANMESH_MIRROR") == "1" {
+		runCatalogMirror("/source", "/exchange")
+		return
+	}
 	pass := os.Getenv("CHANMESH_ADMIN_PASSWORD")
 	store, err := openStore(*dir)
 	if err != nil {
 		log.Fatal(err)
 	}
 	defer store.db.Close()
+	// Keep the shared catalog on its existing matching rules. Candidate
+	// routing is never implicitly enabled by installing a new binary.
+	store.state.stableCatalog = true
+	store.state.prepareClock(time.Now())
 	if state, _ := store.snapshot(); state.AdminPasswordHash == nil && len(pass) < 12 {
 		log.Fatal("set CHANMESH_ADMIN_PASSWORD to at least 12 characters")
+	}
+	if os.Getenv("CHANMESH_STUDIO") == "1" {
+		runStudio(store, *addr, pass)
+		return
 	}
 	if state, _ := store.snapshot(); state.CatalogVersion != catalogVersion && len(state.Providers) > 0 {
 		if err := store.update(func(s *State) error { rebuild(s, time.Now()); return nil }); err != nil {
@@ -62,14 +148,19 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	app := &App{store: store, scheduler: scheduler, admin: sha256.Sum256([]byte(pass)), tuner: DisabledTuner{}, vod: newVODLibrary()}
-	if os.Getenv("CHANMESH_DISABLE_PLAYBACK") != "1" {
+	app.preview = os.Getenv("CHANMESH_PREVIEW") == "1"
+	if !app.preview && os.Getenv("CHANMESH_DISABLE_PLAYBACK") != "1" {
 		engine := newStreamEngine(ctx, func() *State { s, _ := store.snapshot(); return s })
+		defer engine.checkpoint(store)()
+		go engine.trackTraffic()
 		app.tuner = engine
 		app.hls = newHLS(engine, os.Getenv("CHANMESH_ENABLE_NVENC") == "1")
 	}
-	go scheduler.run(ctx)
-	go app.vod.run(ctx, store)
-	go app.watch(ctx)
+	if !app.preview {
+		go scheduler.run(ctx)
+		go app.vod.run(ctx, store)
+		go app.watch(ctx)
+	}
 	srv := &http.Server{Addr: *addr, Handler: app.handler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, BaseContext: func(_ net.Listener) context.Context { return ctx }}
 	go func() {
 		<-ctx.Done()
@@ -85,6 +176,7 @@ func main() {
 
 func (a *App) handler() http.Handler {
 	m := http.NewServeMux()
+	m.Handle("/studio/", a.integratedStudio())
 	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { textJSON(w, 200, map[string]string{"status": "ok"}) })
 	m.Handle("GET /output/m3u", http.HandlerFunc(a.playlist))
 	m.Handle("GET /get.php", http.HandlerFunc(a.playlist))
@@ -102,6 +194,21 @@ func (a *App) handler() http.Handler {
 	m.Handle("GET /stream/{stream}", http.HandlerFunc(a.live))
 	m.Handle("GET /hls/{user}/{pass}/{channel}/{profile}/{file}", http.HandlerFunc(a.hlsOutput))
 	m.Handle("GET /api/events", a.authorize(http.HandlerFunc(a.events)))
+	m.Handle("GET /api/edition-status", a.authorize(http.HandlerFunc(a.editionStatus)))
+	m.HandleFunc("GET /player/status", a.playerStatus)
+	m.Handle("GET /api/workspace", a.authorize(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		textJSON(w, 200, map[string]string{"fleetPort": os.Getenv("CHANMESH_FLEET_PORT")})
+	})))
+	m.Handle("GET /api/clock-status", a.authorize(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s, _ := a.store.snapshot()
+		count := 0
+		for _, c := range s.clockRows {
+			if c.Event != nil && c.pilotClock {
+				count++
+			}
+		}
+		textJSON(w, 200, map[string]any{"active": s.clockScope != "" && s.forViewer(s.clockScope) != s, "edition": s.EditionNumber, "corrected": count})
+	})))
 	m.Handle("/api/", a.authorize(http.HandlerFunc(a.api)))
 	m.Handle("GET /debug/pprof/", a.authorize(http.HandlerFunc(pprof.Index)))
 	m.Handle("GET /debug/pprof/cmdline", a.authorize(http.HandlerFunc(pprof.Cmdline)))
@@ -127,6 +234,18 @@ func (a *App) handler() http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")
+		if a.preview {
+			// Expose only local administration, not player, image or debug routes.
+			p := r.URL.Path
+			if p != "/" && p != "/healthz" && p != "/mesh.svg" && p != "/studio.html" && !strings.HasPrefix(p, "/studio/") && !strings.HasPrefix(p, "/assets/") && !strings.HasPrefix(p, "/api/") {
+				http.NotFound(w, r)
+				return
+			}
+			if strings.HasPrefix(p, "/api/refresh/") || p == "/api/catalog/logo" {
+				textJSON(w, 403, map[string]string{"error": "Provider requests are disabled in preview mode"})
+				return
+			}
+		}
 		m.ServeHTTP(w, r)
 	})
 }
