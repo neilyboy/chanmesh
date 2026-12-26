@@ -22,6 +22,7 @@ type relayIncident struct {
 func (e *StreamEngine) recordIncident(b *broadcast, src Source, reason string, elapsed time.Duration) {
 	item := relayIncident{time.Now(), b.channel.Name, src.Provider, reason, b.channel.ID, elapsed.Milliseconds()}
 	e.mu.Lock()
+	e.noteRelayIssue(b, item)
 	e.incidents = append(e.incidents, item)
 	if len(e.incidents) > 100 {
 		e.incidents = e.incidents[1:]

@@ -72,6 +72,8 @@ type StreamEngine struct {
 }
 
 type broadcast struct {
+	// Only the latest interruption for active login diagnostics, guarded by engine.mu.
+	lastIssue      relayIssue
 	providerID     string // guarded by engine.mu
 	channel        Channel
 	ctx            context.Context
