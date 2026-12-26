@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 190" role="img" aria-label="ChanMesh: Build the lineup">
+  <defs>
+    <linearGradient id="sky" x2="1" y2="0.5"><stop stop-color="#101924"/><stop offset="1" stop-color="#385970"/></linearGradient>
+    <clipPath id="panel"><rect width="1000" height="190" rx="18"/></clipPath>
+  </defs>
+  <g clip-path="url(#panel)">
+    <rect width="1000" height="190" fill="url(#sky)"/>
+    <circle cx="827" cy="70" r="40" fill="#b5d6f2"/>
+    <path d="M315 190L559 84L618 102L728 44L887 122L975 75L1030 91V190Z" fill="#41647b"/>
+    <path d="M365 190L564 123L637 137L795 84L879 115L1000 52V190Z" fill="#263f53"/>
+    <path d="M435 190L679 132L765 146L913 86L1000 126V190Z" fill="#142738"/>
+    <g font-family="DejaVu Sans, sans-serif">
+      <text x="38" y="52" font-size="16" letter-spacing="3" fill="#b5d6f2">HOME TV  /  02</text>
+      <text x="36" y="107" font-size="46" font-weight="bold" fill="#f6faff">Build the lineup</text>
+      <g font-size="17"><text x="38" y="153" fill="#afc2d1">Gander</text><text x="153" y="153" fill="#f6faff">ChanMesh</text><text x="299" y="153" fill="#afc2d1">TumbleTV</text></g>
+      <path d="M153 164h90" stroke="#b5d6f2" stroke-width="3"/>
+    </g>
+  </g>
+</svg>

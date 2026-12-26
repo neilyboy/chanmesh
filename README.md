@@ -1,5 +1,48 @@
 # ChanMesh
 
+![ChanMesh: Build the lineup](docs/assets/suite.svg)
+
+[Gander](https://github.com/neilyboy/gander/tree/feat/unified-fleet)  /  **ChanMesh**  /  [TumbleTV](https://github.com/neilyboy/tumbletv/tree/feat/gander-look)
+
+Turn permitted sources into one browsable guide. Route new groups, review uncertain matches and share a live feed among viewers of the same channel.
+
+**[Complete setup: server to first TV](https://github.com/neilyboy/gander/blob/feat/unified-fleet/HOUSEHOLD.md)** · [Build your first guide](#from-one-provider-to-a-shared-guide) · [Operations](OPERATIONS.md) · [Guide Studio](STUDIO.md) · [Game routes](GAME-ROUTES.md)
+
+Each app can run independently. This branch documents the integrated preview; a stable APK or container may have fewer features.
+
+## From one provider to a shared guide
+
+1. **Start locally.** Follow [Start](#start) on a new host. For an existing server follow [Upgrade and roll back](OPERATIONS.md#upgrade-and-roll-back) instead. Default loopback access works on the host only. Give TVs a reachable LAN address and keep the administrative interface private.
+2. **Add the first source.** In Providers enter an authorized Xtream origin or complete M3U URL and optional XMLTV feed. Set the connection limit and priorities. Verify the catalog and the guide separately. Guide data can lag behind a successful channel import.
+3. **Make categories.** Start with a few destinations in Categories. In Guide inbox inspect each provider group, route related groups together and leave uncertain ones in review. Check the separate language Review queue and Hidden filters. Do not delete a group just to shorten the TV guide.
+4. **Resolve duplicates.** Compare schedule, station, region, language, time shift and channel IDs. Split bad matches. Set the home market in Locals. Do not merge different affiliates merely to gain a backup. See the [catalog audit](CATALOG-AUDIT.md).
+5. **Create a player login.** In Users & devices select exported categories, VOD permissions, stream cap, expiry and quality. Configure adult access separately. Give Gander a managed mapping or put the device login directly into TumbleTV. Never give a TV the admin login.
+6. **Edit a draft.** Open Guide Studio from Operations. Directory retains the broad inventory. Use My guide for everyday choices, Set aside for filtered channels, Guide checks for uncertain schedules and Game Center for sports. Review [Studio behavior](STUDIO.md) before using an optional mirror. A standalone draft is not the production draft.
+7. **Publish narrowly.** Use Review & publish for one login. If several TVs use it they share the edition. Reload the playlist, verify actual categories, Now/Next and access restrictions on a TV, then publish to All accounts if appropriate. Restore previous reverses the edition change, not provider deletion.
+8. **Watch for new content.** Inspect changed groups in Guide inbox and What's new after refresh. Acknowledge known changes. Follow trusted groups only when new entries have a clear destination. Check a removed or renamed source against its alternatives before disabling the old provider.
+
+### Choose the routing policy
+
+| Goal | Choose | Verify |
+|---|---|---|
+| Prefer reliable sources | Stability first | Compare past failures and watched time; no need to play every channel. |
+| Spread work across providers | Balanced | Inspect occupied slots and headroom for clients outside this server. |
+| Favor one subscription | Priority first | Check priorities and keep a compatible backup. |
+| Choose a specific source | Select it while the channel is idle | A later valid choice joins the existing session. An explicit pin can limit fallback. |
+| Support a slower device | Review Devices → Playback and compatible HLS profiles | Confirm encoder support and CPU/GPU load before enabling transcoding. |
+
+**One feed means one active upstream per canonical live channel on one running instance.** Two viewers of that same channel can share even across TS and HLS. Separate channels, VOD, independent servers, metadata refreshes and reconnects are different requests. A provider slot limit does not guarantee a provider will never throttle an account.
+
+### Diagnose without tuning another stream
+
+1. In Operations compare active viewers, provider slots, relay interruptions and Traffic. HLS leases can linger. Check [routing history and limits](OPERATIONS.md#read-the-operations-console).
+2. Compare Gander's frame movement with ChanMesh packet times. Several streams under a shared login make attribution ambiguous. A missing measurement is not proof of failure.
+3. For authentication or rate-limit failures, honor the cooldown. Do not repeatedly refresh, test logins or rotate providers. Check the saved account and provider policy privately.
+4. Before changing a plan, try the [local verification commands](#verify-locally). The generated-source tests exercise sharing, pins and failover without real account data.
+
+<details>
+<summary>Publishing rules, source selection and privacy notes</summary>
+
 **TV lineup editions:** In integrated Studio choose Review & publish. Check the differences for one login, publish, reload the player and check its request history. Use All accounts to replace the pilot. Restore previous toggles the last two editions. Only exact source matches receive new labels and folders. Profile restrictions and stream IDs are unchanged. Optional follow applies to new channel IDs in explicitly routed groups with unanimous folders. New groups, ambiguous matches, dynamic events, exclusions and suggested merges are not automatically published. The authenticated edition-status endpoint shows requests since restart, not screen-level acknowledgment.
 
 **Shared live TV:** The first viewer can select a source for an idle channel. While that channel is open, a later viewer selecting another valid source joins the existing feed instead of changing it for everyone or using another provider slot. This applies across TS and HLS. The source marked “Playing now” is the feed being measured, not necessarily the last option clicked. Stop all viewers and let HLS expire before comparing a different source. Distinct channel IDs (including different affiliates) still have separate feeds.
@@ -13,6 +56,8 @@ Open **Guide Studio** from Operations to explore the saved provider inventory, i
 **Passive routing history:** completed playback attempts contribute to a local encrypted checkpoint every two minutes and at orderly exit. Up to 4,096 recently observed feeds are restored, excluding observations inactive for 14 days. Watch credit is capped at two hours and decays with a 24-hour half-life, as do failure penalties. Provider capacity, scheduled windows, explicit pins and priority mode still apply. Changing a stream address or name starts new evidence. No synthetic playback is scheduled.
 
 **Operations edition:** Start with the [five-provider setup, migration and rollback guide](OPERATIONS.md). The home screen is now a live operations console. Use Guide inbox to review provider changes, Categories to consolidate the guide, and Users & devices to provision viewers. Older screenshots below illustrate the original workflows.
+
+</details>
 
 **Self-hosted IPTV catalog control: many authorized sources in, one clean device-ready lineup out.**
 
