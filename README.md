@@ -6,6 +6,8 @@
 
 Turn permitted sources into one browsable guide. Route new groups, review uncertain matches and share a live feed among viewers of the same channel.
 
+For a fresh Ubuntu 24.04 mini server, use the [Home TV installer and recovery guide](https://github.com/neilyboy/gander/blob/feat/unified-fleet/UBUNTU.md). It connects the relay to Gander and the TV suite. Do not run the separate Compose example alongside it.
+
 **[Complete setup: server to first TV](https://github.com/neilyboy/gander/blob/feat/unified-fleet/HOUSEHOLD.md)** · [Build your first guide](#from-one-provider-to-a-shared-guide) · [Operations](OPERATIONS.md) · [Guide Studio](STUDIO.md) · [Game routes](GAME-ROUTES.md)
 
 Each app can run independently. This branch documents the integrated preview; a stable APK or container may have fewer features.
