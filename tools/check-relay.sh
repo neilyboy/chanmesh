@@ -8,6 +8,7 @@ cases=(
   TestSimultaneousSharedLoginPinsOpenOneUpstream
   TestLiveSourceSelectionJoinsOpenFeed
   TestFreshDecoderJoinDoesNotDisturbRoom
+  TestSharedLoginCancelledJoinAndThreeRetries
   TestSpliceTrackStartAcrossReads
   TestCadenceBoundedAndLocal
   TestBurstyFeedKeepsSingleReservation
