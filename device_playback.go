@@ -86,6 +86,7 @@ func (a *App) adaptiveQuality(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, _ := strconv.Atoi(r.PathValue("id"))
+	s = s.forViewer(user)
 	ch := findChannel(s, id)
 	now := time.Now()
 	if ch == nil || !deviceLineup(s, user, now).playable(*ch) {

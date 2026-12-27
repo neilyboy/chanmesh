@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -22,7 +23,7 @@ var eventGroup = regexp.MustCompile(`(?i)\b(?:ppv|events?|replays?|pay[ -]+per[ 
 var emptyEvent = regexp.MustCompile(`(?i)\b(?:no (?:live |scheduled )?events?(?: scheduled)?|events? (?:has |have )?ended|off[ -]air|not in use|no game scheduled|placeholder|no stream available)\b`)
 var numberedEvent = regexp.MustCompile(`\b\d{1,5}\s*$`)
 
-const eventClock = `(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?\s*(Z|[+-]\d{2}:?\d{2}|UTC|GMT|[ECMP][SD]T|BST)?\b`
+const eventClock = `(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?\s*(Z|[+-]\d{2}:?\d{2}|UTC|GMT|[ECMP][SD]?T|BST)?\b`
 const eventMonth = `Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?`
 
 var datedEvent = regexp.MustCompile(`(?i)\b(20\d{2}-\d{2}-\d{2})[T ]` + eventClock)
@@ -79,6 +80,31 @@ func normalizedTVG(tvg string) string {
 		return ""
 	}
 	return slug
+}
+
+var broadcastLabels = regexp.MustCompile(`(?i)\b(?:above the rim|sky[ -]?cam|all[ -]?22|en espa[nñ]ol|spanish|coach(?:es)? film|home (?:feed|broadcast)|away (?:feed|broadcast)|multiview|multicast|alt cast)\b`)
+
+func broadcastVariant(label string) string {
+	var out []string
+	for _, m := range broadcastLabels.FindAllString(label, -1) {
+		k := strings.ReplaceAll(normal(m), " ", "")
+		switch k {
+		case "enespañol", "enespanol":
+			k = "spanish"
+		case "homebroadcast":
+			k = "homefeed"
+		case "awaybroadcast":
+			k = "awayfeed"
+		}
+		if !slices.Contains(out, k) {
+			out = append(out, k)
+		}
+	}
+	if len(out) == 0 {
+		return ""
+	}
+	slices.Sort(out)
+	return "cast:" + strings.Join(out, ":")
 }
 
 func isEvent(s Source) bool {
@@ -248,11 +274,41 @@ func eventTime(date string, clock []string) (time.Time, error) {
 	if clock[2] != "" {
 		timestamp, layout = timestamp+" "+strings.ToUpper(clock[2]), "2006-01-02 3:04 PM"
 	}
+	switch offset {
+	case "ET", "CT", "MT", "PT":
+		loc := kickoffLocation(clock, nil)
+		wall, err := time.Parse(layout, timestamp)
+		if err != nil || loc == nil {
+			return time.Time{}, fmt.Errorf("invalid local kickoff")
+		}
+		t := time.Date(wall.Year(), wall.Month(), wall.Day(), wall.Hour(), wall.Minute(), 0, 0, loc)
+		const key = "2006-01-02 15:04"
+		if t.Format(key) != wall.Format(key) || t.Add(time.Hour).Format(key) == wall.Format(key) || t.Add(-time.Hour).Format(key) == wall.Format(key) {
+			return time.Time{}, fmt.Errorf("ambiguous or skipped kickoff")
+		}
+		return t, nil
+	}
 	return time.Parse(layout+" -0700", timestamp+" "+strings.ReplaceAll(offset, ":", ""))
 }
 
 func namedEvent(name string, now time.Time) Programme {
-	for i, pattern := range []*regexp.Regexp{datedEvent, dayMonthEvent, monthDayEvent} {
+	return parseNamedEvent(name, now, false)
+}
+
+var stableDates = func() []*regexp.Regexp {
+	var out []*regexp.Regexp
+	for _, r := range []*regexp.Regexp{datedEvent, dayMonthEvent, monthDayEvent} {
+		out = append(out, regexp.MustCompile(strings.ReplaceAll(r.String(), "[ECMP][SD]?T", "[ECMP][SD]T")))
+	}
+	return out
+}()
+
+func parseNamedEvent(name string, now time.Time, stable bool) Programme {
+	patterns := []*regexp.Regexp{datedEvent, dayMonthEvent, monthDayEvent}
+	if stable {
+		patterns = stableDates
+	}
+	for i, pattern := range patterns {
 		index := pattern.FindStringIndex(name)
 		if index == nil {
 			continue
@@ -326,7 +382,10 @@ func sameFinishedOccurrence(p Programme, clock string, clockParts []string, now 
 }
 
 func scheduledEvent(source Source, guide []Programme, now time.Time) (Programme, []Programme, bool, bool, bool) {
-	named := namedEvent(source.Name, now)
+	return scheduledEventMode(source, guide, now, false)
+}
+func scheduledEventMode(source Source, guide []Programme, now time.Time, stable bool) (Programme, []Programme, bool, bool, bool) {
+	named := parseNamedEvent(source.Name, now, stable)
 	var untimedKey, clock string
 	var clockParts []string
 	if named.Start.IsZero() && len(guide) > 0 {

@@ -25,6 +25,7 @@ type deviceRequest struct {
 }
 
 type deviceActivity struct {
+	exports  map[string]map[string]exportCheck
 	mu       sync.Mutex
 	seen     map[string]deviceSeen
 	requests map[string]map[*deviceRequest]struct{}

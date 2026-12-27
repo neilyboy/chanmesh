@@ -1,0 +1,33 @@
+services:
+  studio:
+    environment:
+      STUDIO_EXCHANGE: /exchange
+    volumes:
+      - exchange:/exchange:ro
+  mirror:
+    build: .
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      CHANMESH_MIRROR: "1"
+      GOMEMLIMIT: 1400MiB
+    volumes:
+      - upstream:/source:ro
+      - exchange:/exchange
+    mem_limit: 2300m
+    memswap_limit: 2300m
+    cpus: 1
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "test -s /exchange/catalog.gz && test -n \"$$(find /exchange -name checked -mmin -16)\""]
+      interval: 20s
+      timeout: 5s
+      start_period: 180s
+      retries: 3
+volumes:
+  upstream:
+    external: true
+    name: ${STUDIO_SOURCE_VOLUME:?Specify the existing production data volume}
+  exchange: {}

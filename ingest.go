@@ -113,7 +113,7 @@ func (f *Fetcher) get(ctx context.Context, raw string) ([]byte, error) {
 		return prev.body, nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("metadata HTTP %d", resp.StatusCode)
+		return nil, responseFailure("metadata", resp, time.Now())
 	}
 	r, closeReader, err := metadataReader(resp.Body)
 	if err != nil {
@@ -203,13 +203,14 @@ func (f *Fetcher) xtream(ctx context.Context, p *Provider) ([]Source, error) {
 		return nil, err
 	}
 	p.Expiry, p.Active, p.AccountMax = account.User.Expiry.number(), max(0, int(account.User.Active.number())), max(0, int(account.User.Max.number()))
+	p.AccountChecked = time.Now()
 	p.AccountStatus = strings.TrimSpace(account.User.Status)
 	p.AccountTrial = account.User.Trial == "1" || account.User.Trial == "true"
 	if account.User.Auth != "1" {
-		return nil, errors.New("Xtream account rejected")
+		return nil, &upstreamWait{"Xtream account rejected", time.Now().Add(24 * time.Hour)}
 	}
 	if p.AccountStatus != "" && !strings.EqualFold(p.AccountStatus, "active") {
-		return nil, errors.New("Xtream account is not active")
+		return nil, &upstreamWait{"Xtream account is not active", time.Now().Add(24 * time.Hour)}
 	}
 	var categories []struct {
 		ID   xtText `json:"category_id"`
@@ -746,7 +747,7 @@ func (f *Fetcher) getGuide(ctx context.Context, raw string, p *Provider, wanted 
 		return nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("guide HTTP %d", resp.StatusCode)
+		return responseFailure("guide", resp, time.Now())
 	}
 	buffer := bufio.NewReader(resp.Body)
 	var reader io.Reader = buffer
@@ -777,6 +778,9 @@ func (f *Fetcher) getGuide(ctx context.Context, raw string, p *Provider, wanted 
 		} else {
 			delete(logos, id)
 		}
+	}
+	if len(guide) == 0 && len(p.Guide) > 0 {
+		return errors.New("empty guide; retained prior schedule")
 	}
 	p.Guide, p.GuideLogos = guide, logos
 	f.guides[p.ID] = guideValidator{key: key, etag: resp.Header.Get("ETag"), modified: resp.Header.Get("Last-Modified")}
@@ -812,14 +816,9 @@ func (f *Fetcher) ingest(ctx context.Context, p *Provider, now time.Time) error 
 		p.GuideError = ""
 		return nil
 	}
-	wait := 8 * time.Hour
-	if p.GuideError != "" {
-		wait = 2 * time.Hour
-	}
-	if now.Sub(p.LastGuideAttempt) < wait {
+	if now.Before(p.guideEligible()) {
 		return nil
 	}
-	p.LastGuideAttempt = now
 	wanted := map[string]bool{}
 	for _, s := range streams {
 		if key := strings.ToLower(strings.TrimSpace(s.TVG)); key != "" {
@@ -827,13 +826,21 @@ func (f *Fetcher) ingest(ctx context.Context, p *Provider, now time.Time) error 
 		}
 	}
 	if len(wanted) == 0 {
-		p.Guide, p.GuideLogos = nil, nil
+		if len(p.Guide) > 0 {
+			p.GuideError = "No guide IDs; retained prior schedule"
+		}
 		return nil
 	}
+	p.LastGuideAttempt = now
 	err = f.getGuide(ctx, epg, p, wanted, now)
 	p.GuideError = ""
 	if err != nil {
 		p.GuideError = err.Error()
+		p.GuideFailures++
+		p.honorWait(err)
+	} else {
+		p.LastGuideSuccess = now
+		p.GuideFailures = 0
 	}
 	return nil
 }
@@ -888,6 +895,11 @@ func (s *Scheduler) run(ctx context.Context) {
 }
 
 func (s *Scheduler) refresh(ctx context.Context, id string, manual bool) error {
+	s.store.metadata.Lock()
+	defer s.store.metadata.Unlock()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	snapshot, _ := s.store.snapshot()
@@ -896,6 +908,12 @@ func (s *Scheduler) refresh(ctx context.Context, id string, manual bool) error {
 		return errors.New("enabled provider not found")
 	}
 	now := time.Now()
+	if now.Before(before.MetadataPause) {
+		if manual {
+			return errors.New("provider metadata pause is still in effect")
+		}
+		return nil
+	}
 	if manual && !before.LastAttempt.IsZero() && (now.Sub(before.LastAttempt) < 30*time.Minute || before.Failures > 0 && now.Before(before.Next)) {
 		return errors.New("provider cooldown is still in effect")
 	}
@@ -905,26 +923,42 @@ func (s *Scheduler) refresh(ctx context.Context, id string, manual bool) error {
 	next := *before
 	next.LastAttempt = now
 	err := s.fetcher.ingest(ctx, &next, now)
+	if err == nil {
+		next.PendingStreams, next.PendingVersion = nil, ""
+		if len(before.Streams) >= 20 && len(next.Streams)*2 <= len(before.Streams) {
+			next.PendingStreams, next.PendingVersion = next.Streams, randomID(12)
+			next.Streams, next.Guide, next.GuideLogos = before.Streams, before.Guide, before.GuideLogos
+			next.LastGuideSuccess = before.LastGuideSuccess
+			delete(s.fetcher.guides, next.ID)
+			err = fmt.Errorf("Catalog held for review: %d → %d sources", len(before.Streams), len(next.PendingStreams))
+		}
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	if err != nil {
+		if before.PendingVersion != "" && next.PendingVersion == before.PendingVersion {
+			next.PendingVersion, next.PendingStreams = "", nil
+		}
 		next.Failures++
 		next.Error = err.Error()
 		backoff := max(before.RefreshMinutes, 30) * (1 << min(next.Failures, 5))
-		next.Next = now.Add(time.Duration(min(backoff, 12*60)) * time.Minute)
+		next.Next = now.Add(time.Duration(max(before.RefreshMinutes, min(backoff, 12*60))) * time.Minute)
+		next.honorWait(err)
 	} else {
 		next.Failures = 0
 		next.Error = ""
 		next.LastSuccess = now
-		next.Next = now.Add(time.Duration(max(30, next.RefreshMinutes+rand.IntN(21)-10)) * time.Minute)
+		next.Next = now.Add(time.Duration(max(30, next.RefreshMinutes)+rand.IntN(11)) * time.Minute)
 	}
+	next.Next = maxTime(next.Next, next.MetadataPause)
 	if saveErr := s.store.update(func(state *State) error {
 		current := state.Providers[id]
-		if current == nil || !current.Enabled || current.Kind != before.Kind || current.URL != before.URL || current.EPG != before.EPG ||
+		if current == nil || current.PendingVersion != before.PendingVersion || !current.Enabled || current.Kind != before.Kind || current.URL != before.URL || current.EPG != before.EPG ||
 			current.Username != before.Username || current.Password != before.Password {
 			return errors.New("provider changed during refresh")
 		}
+		next.Draining = current.Draining
 		next.Name, next.Priority, next.RefreshMinutes, next.MaxConnections = current.Name, current.Priority, current.RefreshMinutes, current.MaxConnections
 		if before.Error != next.Error && next.Error != "" {
 			state.alert(now, next.Name+": "+next.Error)

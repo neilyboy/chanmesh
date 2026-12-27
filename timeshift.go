@@ -124,6 +124,7 @@ func (a *App) timeshift(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid catch-up window", http.StatusBadRequest)
 		return
 	}
+	s = s.forViewer(user)
 	ch := findChannel(s, id)
 	if ch == nil || deviceLineup(s, user, now).category(*ch) == nil || archiveDays(s, *ch) == 0 {
 		http.NotFound(w, r)

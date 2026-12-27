@@ -45,12 +45,12 @@ func TestStarterStationMarketsRemainLocal(t *testing.T) {
 
 func TestMarketSearchMatchesTownsAndTypos(t *testing.T) {
 	const peoria = "Peoria–Bloomington"
-	for _, query := range []string{"metamora", "Metamora, IL", "metmaora il", "peoria", "peoira", "Bloomington"} {
+	for _, query := range []string{"morton", "Morton, IL", "mortno il", "peoria", "peoira", "Bloomington"} {
 		if got := searchMarkets(query); !slices.Contains(got, peoria) {
 			t.Errorf("query %q did not return %s: %v", query, peoria, got)
 		}
 	}
-	if got := searchMarkets("Metamora, IL"); len(got) == 0 || got[0] != peoria {
+	if got := searchMarkets("Morton, IL"); len(got) == 0 || got[0] != peoria {
 		t.Fatalf("state-qualified town did not prioritize its market: %v", got)
 	}
 }

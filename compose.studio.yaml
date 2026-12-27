@@ -1,0 +1,27 @@
+services:
+  studio:
+    build: .
+    environment:
+      CHANMESH_ADMIN_PASSWORD: ${CHANMESH_ADMIN_PASSWORD:?Set the admin password}
+      CHANMESH_STUDIO: "1"
+      CHANMESH_PREVIEW: "1"
+      STUDIO_ZIP: ${STUDIO_ZIP:-}
+      GOMEMLIMIT: 1350MiB
+    ports:
+      - "${STUDIO_BIND:-127.0.0.1}:${STUDIO_PORT:-18081}:8080"
+    mem_limit: 2400m
+    memswap_limit: 2400m
+    cpus: 2
+    volumes:
+      - studio:/data
+    restart: "on-failure:2"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 5s
+      start_period: 180s
+      retries: 3
+volumes:
+  studio:
+    external: true
+    name: chanmesh-studio-data

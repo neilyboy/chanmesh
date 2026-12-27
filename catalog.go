@@ -414,6 +414,12 @@ func region(s Source) string {
 }
 
 func rebuild(s *State, now time.Time) {
+	rebuildCatalog(s, now, !s.stableCatalog)
+}
+
+func rebuildCatalog(s *State, now time.Time, guard bool) {
+	s.Discoveries = []discovery{}
+	s.GuideConflicts = nil
 	aliases := s.categoryAliasIndex()
 	resolvedCategories := make(map[string]string)
 	legacyCutoffs := s.CatalogVersion == 11
@@ -487,6 +493,7 @@ func rebuild(s *State, now time.Time) {
 	rules := prepareLineupRules(s.LineupRules)
 	for _, p := range providers {
 		groups, decisions := liveSourceDecisions(s, p, rules)
+		s.Discoveries = append(s.Discoveries, collectGroups(p, decisions)...)
 		for _, group := range groups {
 			if group.Decision == "review" {
 				s.Reviews = append(s.Reviews, Review{ID: group.ID, Provider: p.ID, Group: group.Label, Reason: group.Reason, Count: group.Count, English: group.English, NonEnglish: group.NonEnglish})
@@ -519,7 +526,7 @@ func rebuild(s *State, now time.Time) {
 					list = append(list, c.idleSlot(service, false, s.Forced))
 					continue
 				}
-				event, schedule, fromGuide, localCutoff, finishedMatchup := scheduledEvent(source, guide, now)
+				event, schedule, fromGuide, localCutoff, finishedMatchup := scheduledEventMode(source, guide, now, s.stableCatalog)
 				c.event, c.eventFromGuide, c.eventLocalCutoff = event, fromGuide, localCutoff
 				if len(schedule) > 0 {
 					assigned := -1
@@ -584,6 +591,14 @@ func rebuild(s *State, now time.Time) {
 				c.variant = "adult:" + c.variant
 			}
 			list = append(list, c.withForcedAlias())
+		}
+	}
+	// Do this before alias inheritance, so even an untimed alternative
+	// cannot inherit a standard broadcast's kickoff.
+	for i := range list {
+		c := &list[i]
+		if !s.stableCatalog && (!c.event.Start.IsZero() || c.untimedMatchup != "") {
+			c.variant += broadcastVariant(c.source.Name + " " + c.event.Title)
 		}
 	}
 	type matchupAlias struct {
@@ -660,6 +675,9 @@ func rebuild(s *State, now time.Time) {
 		}
 	}
 	list = append(list, simulcastSlots...)
+	if guard {
+		protectCandidates(list)
+	}
 	for i, id := range legacyAssignments {
 		events := eventsByAssignment[id]
 		apply := len(events) == 0
@@ -682,8 +700,20 @@ func rebuild(s *State, now time.Time) {
 		return s.Reviews[i].ID < s.Reviews[j].ID
 	})
 	sets := make([]cluster, len(list))
+	guided := make([][]int, len(list))
+	anchors := make([]int, len(list))
+	type rejection struct {
+		left, right int
+		reason      string
+		check       guideCheck
+	}
+	rejected := map[[2]int]rejection{}
 	matches := make(map[string]string)
 	for i, c := range list {
+		anchors[i] = i
+		if len(c.guide) >= 4 && c.event.Start.IsZero() && c.idleSource == "" && c.untimedMatchup == "" {
+			guided[i] = []int{i}
+		}
 		sets[i] = cluster{parent: i, size: 1, forced: c.forced, variant: c.variant, callsign: c.callsign, geo: c.geo, network: c.network}
 	}
 	var root func(int) int
@@ -708,6 +738,25 @@ func rebuild(s *State, now time.Time) {
 			if a.variant != b.variant || !compatible(a.callsign, b.callsign) || !compatible(a.geo, b.geo) || !compatible(a.network, b.network) {
 				return false
 			}
+			// Check every comparable cross-pool pair. An unlisted or
+			// partially matching intermediary must not bridge a conflict.
+			for _, u := range guided[i] {
+				for _, v := range guided[j] {
+					x, y := u, v
+					if x > y {
+						x, y = y, x
+					}
+					if _, ok := rejected[[2]int{x, y}]; ok {
+						return false
+					}
+					if check := compareGuides(list[x].guide, list[y].guide, now); check.conflict() {
+						if len(rejected) < 500 {
+							rejected[[2]int{x, y}] = rejection{x, y, strings.SplitN(key, ":", 2)[0], check}
+						}
+						return false
+					}
+				}
+			}
 		}
 		if a.size < b.size {
 			i, j = j, i
@@ -719,6 +768,15 @@ func rebuild(s *State, now time.Time) {
 			}
 		}
 		a.size += b.size
+		if s.stableCatalog {
+			if len(list[anchors[j]].guide) > len(list[anchors[i]].guide) {
+				anchors[i] = anchors[j]
+				guided[i] = guided[j]
+			}
+		} else {
+			guided[i] = append(guided[i], guided[j]...)
+		}
+		guided[j] = nil
 		if a.forced == 0 {
 			a.forced = b.forced
 		}
@@ -765,6 +823,10 @@ func rebuild(s *State, now time.Time) {
 		groups[r] = append(groups[r], c)
 	}
 	used := map[int]bool{}
+	var owners map[int]int
+	if guard {
+		owners = reserveLinearIDs(s.Channels, groups, order)
+	}
 	promoted := map[int]bool{}
 	for _, c := range list {
 		if !c.event.Start.IsZero() {
@@ -788,6 +850,9 @@ func rebuild(s *State, now time.Time) {
 		id := sets[r].forced
 		if id == 0 {
 			idAvailable := func(id int) bool {
+				if owner, ok := owners[id]; ok && owner != r {
+					return false
+				}
 				return id != 0 && !used[id] && !(members[0].idleSource != "" && promoted[id])
 			}
 			count := map[int]int{}
@@ -1024,6 +1089,9 @@ func rebuild(s *State, now time.Time) {
 	for _, key := range s.SourceCategories {
 		assignable[key] = true
 	}
+	for _, key := range s.GroupRoutes {
+		assignable[key] = true
+	}
 	for _, key := range s.ChannelCategories {
 		assignable[key] = true
 	}
@@ -1038,4 +1106,19 @@ func rebuild(s *State, now time.Time) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	s.Channels = out
+	s.extendEdition()
+	for _, r := range rejected {
+		a, b := list[r.left].source, list[r.right].source
+		x, y := s.Identities["source:"+a.ID], s.Identities["source:"+b.ID]
+		if x != 0 && y != 0 && x != y {
+			s.GuideConflicts = append(s.GuideConflicts, guideConflict{x, y, a.Provider, b.Provider, r.reason, r.check.Example, r.check.Compared})
+		}
+	}
+	sort.Slice(s.GuideConflicts, func(i, j int) bool {
+		a, b := s.GuideConflicts[i], s.GuideConflicts[j]
+		if a.Left != b.Left {
+			return a.Left < b.Left
+		}
+		return a.Right < b.Right
+	})
 }

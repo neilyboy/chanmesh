@@ -1,0 +1,11 @@
+#!/bin/bash
+set -eu
+while read -r ref local_sha target remote_sha; do
+  [[ "$local_sha" =~ ^0+$ ]] && continue
+  if [[ "$local_sha" != "$(git rev-parse HEAD)" ]]; then
+    echo 'Check out the commit being published first.' >&2
+    exit 1
+  fi
+  if [[ "$remote_sha" =~ ^0+$ ]]; then remote_sha=origin/main; fi
+  bash check-release.sh "$remote_sha"
+done

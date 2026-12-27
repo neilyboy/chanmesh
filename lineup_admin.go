@@ -88,6 +88,9 @@ func liveSourceDecisions(s *State, p *Provider, rules []compiledLineupRule) (map
 				break
 			}
 		}
+		if key := s.GroupRoutes[id]; key != "" && d.action == "keep" && d.rule == "" && manualCategory(s, key) && canAssignSource(source, s) {
+			d.category, d.rule = key, "provider group: "+source.Group
+		}
 		if override := s.Rules["source:"+source.ID]; override != "" {
 			d = sourceDecision{action: override, reason: "Saved source-specific decision", category: s.SourceCategories[source.ID]}
 			sourceOverride = true

@@ -21,6 +21,10 @@ type providerForm struct {
 var errReviewNotFound = errors.New("review group is no longer pending")
 
 type providerView struct {
+	AccountChecked                                                                       time.Time
+	LastGuideAttempt, LastGuideSuccess, GuideEligible, MetadataPause                     time.Time
+	GuideFailures                                                                        int
+	PauseReason                                                                          string
 	AccountStatus                                                                        string
 	AccountTrial                                                                         bool
 	ID, Name, Kind, Origin, Error, GuideError                                            string
@@ -35,11 +39,12 @@ func publicProvider(p *Provider) providerView {
 	if u, e := webURL(p.URL); e == nil {
 		origin = u.Hostname()
 	}
-	return providerView{p.AccountStatus, p.AccountTrial, p.ID, p.Name, p.Kind, origin, p.Error, p.GuideError, p.Enabled, p.EPG != "", p.MaxConnections, p.Priority, p.RefreshMinutes, p.Active, p.AccountMax, len(p.Streams), len(p.Guide), p.Expiry, p.LastAttempt, p.LastSuccess, p.Next}
+	return providerView{p.AccountChecked, p.LastGuideAttempt, p.LastGuideSuccess, p.guideEligible(), p.MetadataPause, p.GuideFailures, p.PauseReason, p.AccountStatus, p.AccountTrial, p.ID, p.Name, p.Kind, origin, p.Error, p.GuideError, p.Enabled, p.EPG != "", p.MaxConnections, p.Priority, p.RefreshMinutes, p.Active, p.AccountMax, len(p.Streams), len(p.Guide), p.Expiry, p.LastAttempt, p.LastSuccess, p.Next}
 }
 
-type sourceView struct{ ID, Provider, Name, Group, TVG, Match, Placement string }
+type sourceView struct{ ID, Provider, Name, Group, TVG, Match, Placement, Evidence string }
 type channelView struct {
+	Now, Next       string
 	ID              int
 	Name            string
 	Categories      []string
@@ -84,6 +89,90 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 		id = p[2]
 	}
 	switch {
+	case r.Method == "POST" && r.URL.Path == "/api/discovery":
+		var f struct {
+			Versions map[string]string
+			Route    *string
+		}
+		if err = decode(w, r, &f); err != nil {
+			break
+		}
+		err = mutate(func(s *State) error {
+			if len(f.Versions) == 0 {
+				return errors.New("select at least one group")
+			}
+			if f.Route != nil && *f.Route != "" && !manualCategory(s, *f.Route) {
+				return errors.New("choose a regular category")
+			}
+			if s.GroupReceipts == nil {
+				s.GroupReceipts = map[string]string{}
+			}
+			if s.GroupRoutes == nil {
+				s.GroupRoutes = map[string]string{}
+			}
+			count := 0
+			for _, g := range s.groupInbox() {
+				if f.Versions[g.ID] != g.Version {
+					continue
+				}
+				count++
+				s.GroupReceipts[g.ID] = g.Version
+				if f.Route != nil {
+					if *f.Route == "" {
+						delete(s.GroupRoutes, g.ID)
+					} else {
+						s.GroupRoutes[g.ID] = *f.Route
+					}
+				}
+			}
+			if count != len(f.Versions) {
+				return errors.New("groups changed during review; refresh and try again")
+			}
+			s.rememberGroups(f.Versions)
+			if f.Route != nil {
+				rebuild(s, time.Now())
+			}
+			return nil
+		})
+	case r.Method == "POST" && p[1] == "accept-catalog" && id != "":
+		var f struct{ Version string }
+		if err = decode(w, r, &f); err != nil {
+			break
+		}
+		err = refresh(func(s *State) error {
+			provider := s.Providers[id]
+			if provider == nil || f.Version == "" || provider.PendingVersion != f.Version || len(provider.PendingStreams) == 0 {
+				return errors.New("catalog changed; review the latest refresh")
+			}
+			provider.Streams = provider.PendingStreams
+			provider.PendingStreams, provider.PendingVersion = nil, ""
+			provider.LastSuccess, provider.Error, provider.Failures = provider.LastAttempt, "", 0
+			provider.Next = maxTime(provider.MetadataPause, maxTime(time.Now(), provider.LastAttempt.Add(time.Duration(max(30, provider.RefreshMinutes))*time.Minute)))
+			s.alert(time.Now(), provider.Name+": smaller catalog approved")
+			return nil
+		})
+	case r.Method == "PUT" && r.URL.Path == "/api/routing":
+		var f struct{ Mode string }
+		if err = decode(w, r, &f); err != nil {
+			break
+		}
+		if f.Mode != "" && f.Mode != "balanced" && f.Mode != "priority" {
+			err = errors.New("unknown routing policy")
+			break
+		}
+		err = mutate(func(s *State) error { s.LiveRouting = f.Mode; return nil })
+	case r.Method == "PUT" && p[1] == "drain" && id != "":
+		var f struct{ Draining *bool }
+		if err = decode(w, r, &f); err != nil {
+			break
+		}
+		err = mutate(func(s *State) error {
+			if s.Providers[id] == nil || f.Draining == nil {
+				return errors.New("provider and drain state required")
+			}
+			s.Providers[id].Draining = *f.Draining
+			return nil
+		})
 	case (r.Method == "POST" && r.URL.Path == "/api/providers") || (r.Method == "PUT" && p[1] == "providers" && id != ""):
 		var form providerForm
 		if err = decode(w, r, &form); err != nil {
@@ -108,7 +197,18 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 			a.scheduler.notify()
 		}
 	case r.Method == "DELETE" && p[1] == "providers" && id != "":
-		err = refresh(func(s *State) error { delete(s.Providers, id); return nil })
+		err = refresh(func(s *State) error {
+			if e, ok := a.tuner.(*StreamEngine); ok {
+				e.mu.Lock()
+				active := e.inUse[id]
+				e.mu.Unlock()
+				if active > 0 {
+					return errors.New("drain active provider slots before removing")
+				}
+			}
+			delete(s.Providers, id)
+			return nil
+		})
 	case r.Method == "POST" && p[1] == "refresh" && id != "":
 		err = a.scheduler.refresh(r.Context(), id, true)
 	case r.Method == "PUT" && r.URL.Path == "/api/settings/password":
@@ -597,7 +697,10 @@ func updateProvider(previous *Provider, id string, form providerForm) (*Provider
 		p.Username, p.Password = "", ""
 	}
 	if form.RefreshMinutes == 0 {
-		form.RefreshMinutes = 60
+		form.RefreshMinutes = 180
+		if previous != nil && previous.RefreshMinutes > 0 {
+			form.RefreshMinutes = previous.RefreshMinutes
+		}
 	}
 	if form.RefreshMinutes < 30 || form.RefreshMinutes > 1440 || form.MaxConnections < 0 || form.MaxConnections > 100 || form.Priority > 100 || form.Priority < 0 {
 		return nil, errors.New("refresh 30–1440 min, max connections blank or 1–100, priority 0–100")
@@ -606,14 +709,19 @@ func updateProvider(previous *Provider, id string, form providerForm) (*Provider
 	if previous != nil && (p.URL != previous.URL || p.Kind != previous.Kind || p.Username != previous.Username || p.Password != previous.Password || p.EPG != previous.EPG) {
 		if p.URL != previous.URL || p.Kind != previous.Kind || p.Username != previous.Username || p.Password != previous.Password {
 			p.AccountStatus, p.AccountTrial, p.Expiry, p.Active, p.AccountMax = "", false, 0, 0, 0
+			p.AccountChecked = time.Time{}
 		}
 		p.LastGuideAttempt = time.Time{}
+		p.LastGuideSuccess = time.Time{}
+		p.GuideFailures = 0
 		p.Guide, p.GuideLogos, p.Streams = nil, nil, nil
+		p.PendingStreams, p.PendingVersion = nil, ""
 		p.Error, p.GuideError = "", ""
 		p.Next = maxTime(time.Now(), p.LastAttempt.Add(30*time.Minute))
 	} else if previous != nil && p.RefreshMinutes != previous.RefreshMinutes && p.Failures == 0 {
 		p.Next = maxTime(time.Now(), p.LastAttempt.Add(time.Duration(p.RefreshMinutes)*time.Minute))
 	}
+	p.Next = maxTime(p.Next, p.MetadataPause)
 	return &p, nil
 }
 
@@ -635,6 +743,43 @@ func (a *App) readAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	s, _ := a.store.snapshot()
 	switch r.URL.Path {
+	case "/api/category-overlap":
+		textJSON(w, 200, categoryOverlap(s))
+	case "/api/group-contents":
+		rows, added, removed := s.groupContents(r.URL.Query().Get("id"), r.URL.Query().Get("q"))
+		start, end := page(r, len(rows))
+		textJSON(w, 200, map[string]any{"items": rows[start:end], "total": len(rows), "added": added, "removed": removed})
+	case "/api/discovery":
+		textJSON(w, 200, map[string]any{"groups": s.groupInbox(), "receipts": s.GroupReceipts, "routes": s.GroupRoutes, "conflicts": s.GuideConflicts})
+	case "/api/pending-catalog":
+		provider := s.Providers[r.URL.Query().Get("provider")]
+		if provider == nil || provider.PendingVersion == "" {
+			http.NotFound(w, r)
+			return
+		}
+		ids := map[string]bool{}
+		for _, src := range provider.PendingStreams {
+			ids[src.ID] = true
+		}
+		var missing []string
+		for _, src := range provider.Streams {
+			if !ids[src.ID] {
+				missing = append(missing, src.Name)
+			}
+		}
+		textJSON(w, 200, map[string]any{"Version": provider.PendingVersion, "Count": len(provider.PendingStreams), "Missing": len(missing), "Examples": missing[:min(50, len(missing))]})
+	case "/api/library":
+		textJSON(w, 200, a.vod.coverage(s, r, a.preview))
+	case "/api/operations":
+		engine, _ := a.tuner.(*StreamEngine)
+		textJSON(w, 200, operations(s, engine, time.Now()))
+	case "/api/impact":
+		id := r.URL.Query().Get("provider")
+		if s.Providers[id] == nil {
+			http.NotFound(w, r)
+			return
+		}
+		textJSON(w, 200, providerImpact(s, id))
 	case "/api/accounts":
 		textJSON(w, 200, a.accounts(s))
 	case "/api/playback":
@@ -673,7 +818,13 @@ func (a *App) readAPI(w http.ResponseWriter, r *http.Request) {
 				counts[k]++
 			}
 		}
-		textJSON(w, 200, map[string]any{"providers": providers, "channels": len(s.Channels), "sources": totalSources, "review": len(s.Reviews) + len(a.vod.pendingReviews(s)),
+		unseen := 0
+		for _, g := range s.groupInbox() {
+			if s.GroupReceipts[g.ID] != g.Version {
+				unseen++
+			}
+		}
+		textJSON(w, 200, map[string]any{"preview": a.preview, "unseen": unseen, "providers": providers, "channels": len(s.Channels), "sources": totalSources, "review": len(s.Reviews) + len(a.vod.pendingReviews(s)),
 			"epg": epg, "categories": sortedCategories(s), "categoryCounts": counts, "categoryAliases": s.CategoryAliases,
 			"categoryMergeSuggestions": categoryMergeSuggestions(s), "settings": settings, "devices": devices,
 			"alerts": s.Alerts, "rules": s.Rules, "ruleLabels": s.RuleLabels, "lineupRules": s.LineupRules, "market": homeMarket(settings), "markets": availableMarkets(), "ntfy": s.Settings.NtfyURL != "", "base": baseURL(s, r), "vodCategories": vodCategories()})
@@ -690,10 +841,14 @@ func (a *App) readAPI(w http.ResponseWriter, r *http.Request) {
 	case "/api/catalog/logo":
 		a.adminCatalogLogo(w, r, s)
 	case "/api/channels":
+		quality := r.URL.Query().Get("quality")
 		q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
 		var found []Channel
 		filter := r.URL.Query().Get("category")
 		for _, c := range s.Channels {
+			if quality == "single" && len(c.Sources) != 1 || quality == "backup" && len(c.Sources) < 2 || quality == "missing" && len(c.Guide) != 0 {
+				continue
+			}
 			if filter != "" {
 				matched := false
 				for _, k := range c.Categories {
@@ -717,10 +872,32 @@ func (a *App) readAPI(w http.ResponseWriter, r *http.Request) {
 		rows := make([]channelView, 0, end-start)
 		for _, c := range found[start:end] {
 			src := make([]sourceView, 0, len(c.Sources))
-			for _, s := range c.Sources {
-				src = append(src, sourceView{s.ID, s.Provider, s.Name, s.Group, s.TVG, c.Matches[s.ID], c.Placements[s.ID]})
+			var base []Programme
+			for i, item := range c.Sources {
+				evidence := ""
+				if p := s.Providers[item.Provider]; p != nil && len(c.Sources) > 1 && canMoveChannel(&c) {
+					guide := p.Guide[strings.ToLower(strings.TrimSpace(item.TVG))]
+					if i == 0 {
+						base = guide
+						evidence = "Schedule reference"
+					} else {
+						evidence = compareGuides(base, guide, time.Now()).label()
+					}
+				}
+				src = append(src, sourceView{item.ID, item.Provider, item.Name, item.Group, item.TVG, c.Matches[item.ID], c.Placements[item.ID], evidence})
 			}
-			rows = append(rows, channelView{c.ID, c.Name, c.Categories, src, len(c.Guide), s.channelHidden(c), canMoveChannel(&c), channelOrder(s, c)})
+			current, next := "", ""
+			now := time.Now()
+			for _, show := range c.Guide {
+				if show.Start.After(now) {
+					next = show.Title
+					break
+				}
+				if show.Stop.After(now) {
+					current = show.Title
+				}
+			}
+			rows = append(rows, channelView{current, next, c.ID, c.Name, c.Categories, src, len(c.Guide), s.channelHidden(c), canMoveChannel(&c), channelOrder(s, c)})
 		}
 		textJSON(w, 200, map[string]any{"total": len(found), "items": rows})
 	case "/api/review":
