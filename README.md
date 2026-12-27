@@ -164,6 +164,12 @@ The data directory is private. The SQLite WAL database uses an encrypted payload
 
 ## Workflow
 
+### Live game failover
+
+On ordinary stations with a current named matchup, ChanMesh checks each feed's cached provider guide before reserving capacity. Both teams in listing order, broadcast variant, Spanish-language classification and start time (within 15 minutes) must agree. Quality and provider priority rank the remaining feeds. A pin cannot override this filter. This requires no extra provider requests.
+
+If no feed matches, only the original primary with no current source listing can remain eligible. Overlapping channel listings with a recognized game disable backup rotation. Generic sports titles, scheduled event slots and unlabeled “A at B” titles without sports context are outside this rule. A matching listing cannot verify the actual picture.
+
 1. Add an account in **Providers**. Xtream uses a server origin and login; M3U uses the complete playlist URL and an optional explicit XMLTV URL. Credentials are never returned to the browser after saving, and a blank credential in the provider editor retains the old one. Configure metadata only for accounts you are permitted to use.
 2. Check **Channels**, **Review queue**, and **Categories**. Language filtering decides once per provider group from country and language labels and aggregated channel signals. One review decision applies to that provider group and its future streams; clear non-English exceptions can be excluded from automatically kept groups. Catalog matching uses a shared schedule of consecutive programmes, guide IDs, callsigns and normalized names. Separate time shifts and known regions are guarded. Confirm mistaken matches via split/merge. Higher provider priority ranks first; matching doesn't measure streaming quality.
 3. Optionally set a home ZIP in **Locals** or **Settings**. If the ZIP is outside the bundled offline table or the suggested market is wrong, find your market by city, town, or market name and select it as an override. Home-market stations appear in **Locals**; other affiliates appear in **National ABC**, **National NBC**, **National CBS**, **National FOX**, **National PBS**, **National CW**, or **National Other**. Without a home market, all affiliates use those National categories. Spanish-language stations are off by default. Sports is not promoted above general entertainment; optional subgroups use league/team labels found in provider metadata.

@@ -497,9 +497,9 @@ func (e *StreamEngine) reserveOrRetry(original Channel, tried map[string]bool, p
 	if ch.Event != nil && (!ch.Event.Stop.After(now) || ch.Event.Start.After(now)) {
 		return Source{}, time.Time{}, false
 	}
+	candidates := append([]Source(nil), gameSafeSources(state, *ch, now)...)
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	candidates := append([]Source(nil), ch.Sources...)
 	for _, src := range candidates {
 		if h, ok := e.health[src.ID]; ok && h.identity != [32]byte{} && h.identity != sourceFingerprint(src) {
 			delete(e.health, src.ID)

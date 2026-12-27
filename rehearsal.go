@@ -16,6 +16,7 @@ import (
 // Output is deliberately limited to counters. No IDs, viewer names, channel
 // names, credentials, feed addresses, programme titles or sample URLs.
 type rehearsalReport struct {
+	GameStations, GameFeeds, GameEligible, GameWithBackup, GameBlocked                                                                          int
 	At                                                                                                                                          time.Time
 	Guarded, Initial, StudioReasons, Isolation, PreFlags, PostFlags, Inventory, Global                                                          map[string]int
 	UniqueBackupReductions, SplitVisible, SplitNotVisible, SourceAbsent, LocalSplits, EventSplits, SubchannelSplits, NetworkSplits, GuideSplits int
@@ -83,6 +84,21 @@ func rehearseCatalog(dir string, now time.Time) (rehearsalReport, error) {
 	out.Devices = len(s.Devices)
 	out.StoredVersion = s.CatalogVersion
 	out.StoredChannels = len(s.Channels)
+	for _, ch := range s.Channels {
+		p, n := currentListing(ch.Guide, now)
+		if n != 1 || !isGuardedGame(p, ch.Name) || ch.Event != nil || ch.IdleSlot != nil || len(ch.EventWindows) > 0 {
+			continue
+		}
+		out.GameStations++
+		out.GameFeeds += len(ch.Sources)
+		eligible := len(gameSafeSources(s, ch, now))
+		out.GameEligible += eligible
+		if eligible > 1 {
+			out.GameWithBackup++
+		} else if eligible == 0 {
+			out.GameBlocked++
+		}
+	}
 	out.At = now
 	out.StudioReasons = map[string]int{}
 	out.Isolation = map[string]int{}
