@@ -5,6 +5,7 @@ set -euo pipefail
 bin=${1:?provide a compiled ChanMesh test binary}
 command -v ffmpeg >/dev/null
 cases=(
+  TestVODRestartPreservesDeadline
   TestSimultaneousSharedLoginPinsOpenOneUpstream
   TestLiveSourceSelectionJoinsOpenFeed
   TestFreshDecoderJoinDoesNotDisturbRoom

@@ -10,7 +10,7 @@ For a fresh Ubuntu 24.04 mini server, use the [Home TV installer and recovery gu
 
 **[Complete setup: server to first TV](https://github.com/neilyboy/gander/blob/feat/unified-fleet/HOUSEHOLD.md)** · [Build your first guide](#from-one-provider-to-a-shared-guide) · [Operations](OPERATIONS.md) · [Guide Studio](STUDIO.md) · [Game routes](GAME-ROUTES.md)
 
-Each app can run independently. This branch documents the integrated preview; a stable APK or container may have fewer features.
+Each app can run independently. Use the v1.0.0 source tag for the stable relay. The default branch or a previously built Docker image may differ.
 
 ## From one provider to a shared guide
 
