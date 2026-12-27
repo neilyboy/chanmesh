@@ -534,6 +534,9 @@ func (v *vodLibrary) refresh(ctx context.Context, store *Store, f *Fetcher, now 
 		cached.items = items
 		cached.account = vodAccount(p)
 		cached.due = now.Add(time.Duration(6*60+rand.IntN(6*60+1)) * time.Minute)
+		if err := store.saveCatalog(id, cached); err != nil {
+			log.Print("VOD snapshot unavailable; continuing with memory catalog")
+		}
 		v.mu.Lock()
 		v.providers[id] = cached
 		current, _ := store.snapshot()

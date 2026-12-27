@@ -287,6 +287,9 @@ func openWritableStore(dir string, box cipher.AEAD) (*Store, error) {
 }
 
 func (s *Store) load() error {
+	if _, err := s.db.Exec("CREATE TABLE IF NOT EXISTS vod_cache (slot BLOB NOT NULL, page INTEGER NOT NULL, payload BLOB NOT NULL, PRIMARY KEY(slot,page))"); err != nil {
+		return err
+	}
 	if _, err := s.db.Exec("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY CHECK(id=1), payload BLOB NOT NULL); CREATE TABLE IF NOT EXISTS device_state (id INTEGER PRIMARY KEY CHECK(id=1), payload BLOB NOT NULL); CREATE TABLE IF NOT EXISTS admin_state (id INTEGER PRIMARY KEY CHECK(id=1), payload BLOB NOT NULL)"); err != nil {
 		return err
 	}
@@ -444,6 +447,16 @@ func (s *Store) update(fn func(*State) error) error {
 	defer tx.Rollback()
 	if _, err = tx.Exec("INSERT INTO state VALUES(1,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload", payload); err != nil {
 		return err
+	}
+	for id, old := range current.Providers {
+		if old == nil || old.Kind != "xtream" {
+			continue
+		}
+		if p := next.Providers[id]; p == nil || !p.Enabled || p.Kind != "xtream" || vodAccount(p) != vodAccount(old) {
+			if _, err = tx.Exec("DELETE FROM vod_cache WHERE slot=?", vodSlot(id)); err != nil {
+				return err
+			}
+		}
 	}
 	if latest == current {
 		if _, err = tx.Exec("DELETE FROM device_state"); err != nil {

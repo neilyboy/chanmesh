@@ -157,6 +157,7 @@ func main() {
 		app.hls = newHLS(engine, os.Getenv("CHANMESH_ENABLE_NVENC") == "1")
 	}
 	if !app.preview {
+		app.vod.restoreCatalog(store, time.Now())
 		go scheduler.run(ctx)
 		go app.vod.run(ctx, store)
 		go app.watch(ctx)
