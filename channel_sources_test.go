@@ -55,6 +55,23 @@ func TestChannelSourcesUsesPassiveQualityAndPrefersStableFeed(t *testing.T) {
 	if len(rows) != 2 || rows[1].WatchedSeconds != 7200 || rows[1].Provider != "Stable" {
 		t.Fatalf("unexpected passive observations: %+v", rows)
 	}
+	if !rows[0].Verified || !rows[1].Verified || rows[0].Recent < 1.9 || rows[1].Recent != 0 {
+		t.Fatalf("ordinary sources must count as backups with recent failures reported: %+v", rows)
+	}
+	// During a listed live matchup only sources whose own guide agrees count.
+	now := time.Now()
+	game := Programme{Title: "NFL Football: Red at Blue", Start: now.Add(-time.Hour), Stop: now.Add(time.Hour)}
+	news := game
+	news.Title = "Local news"
+	live := &s.Channels[0]
+	live.Guide = []Programme{game}
+	live.Sources[0].TVG, live.Sources[1].TVG = "a", "b"
+	s.Providers["p"].Guide = map[string][]Programme{"a": {news}}
+	s.Providers["q"].Guide = map[string][]Programme{"b": {game}}
+	rows = decodeVODFixture[[]channelSourceInfo](t, req("?username=one&password=fixture-only").Body.Bytes())
+	if len(rows) != 2 || rows[0].Verified || !rows[1].Verified {
+		t.Fatalf("contradicting source counted as a game backup: %+v", rows)
+	}
 }
 
 func TestSimultaneousSharedLoginPinsOpenOneUpstream(t *testing.T) {

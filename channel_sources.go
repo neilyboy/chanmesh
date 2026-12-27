@@ -1,6 +1,7 @@
 package main
 
 import (
+	"math"
 	"net/http"
 	"strconv"
 	"time"
@@ -21,6 +22,11 @@ type channelSourceInfo struct {
 	FPS                             float64
 	Bitrate, WatchedSeconds         int64
 	Measured, Primary               bool
+	// Verified is false when this source's own guide does not show the live
+	// matchup listed for the channel, so players can count real backups.
+	Verified bool
+	// Recent weighs failures from the last day; older ones fade out.
+	Recent float64
 }
 
 func (a *App) channelSources(w http.ResponseWriter, r *http.Request) {
@@ -39,6 +45,11 @@ func (a *App) channelSources(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := []channelSourceInfo{}
+	now := time.Now()
+	safe := map[string]bool{}
+	for _, source := range gameSafeSources(s, *ch, now) {
+		safe[source.ID] = true
+	}
 	engine, _ := a.tuner.(*StreamEngine)
 	var primary string
 	var activeSeconds int64
@@ -67,6 +78,7 @@ func (a *App) channelSources(w http.ResponseWriter, r *http.Request) {
 			FPS: health.FPS, Bitrate: health.Bitrate, WatchedSeconds: int64(health.Watched.Seconds()),
 			Failures: health.Failures, Stalls: health.Stalls, Primary: primary == source.ID,
 			Measured: health.Height > 0 || health.Bitrate > 0,
+			Verified: safe[source.ID], Recent: math.Round(health.recentFailures(now)*100) / 100,
 		}
 		if info.Primary {
 			info.WatchedSeconds += activeSeconds

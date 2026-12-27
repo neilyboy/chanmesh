@@ -166,7 +166,7 @@ The data directory is private. The SQLite WAL database uses an encrypted payload
 
 ### Live game failover
 
-On ordinary stations with a current named matchup, ChanMesh checks each feed's cached provider guide before reserving capacity. Both teams in listing order, broadcast variant, Spanish-language classification and start time (within 15 minutes) must agree. Quality and provider priority rank the remaining feeds. A pin cannot override this filter. This requires no extra provider requests.
+On ordinary stations with a current named matchup, ChanMesh checks each feed's cached provider guide before reserving capacity. Both teams in listing order, broadcast variant, Spanish-language classification and start time (within 15 minutes) must agree. Quality and provider priority rank the remaining feeds. A pin cannot override this filter. This requires no extra provider requests. The player-facing source list (`/channel-sources/<id>`) marks each source `Verified` by the same check and adds `Recent`, a failure count that fades over a day, so a player can open the broadcast most likely to start. Both come from data ChanMesh already holds; reading them opens no stream.
 
 If no feed matches, only the original primary with no current source listing can remain eligible. Overlapping channel listings with a recognized game disable backup rotation. Generic sports titles, scheduled event slots and unlabeled “A at B” titles without sports context are outside this rule. A matching listing cannot verify the actual picture.
 
