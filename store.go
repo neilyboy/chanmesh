@@ -64,6 +64,7 @@ type Programme struct {
 	Start, Stop time.Time
 	Title       string
 	Language    string
+	Subtitle    string `json:",omitempty"`
 }
 
 type EventWindow struct {

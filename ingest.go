@@ -451,6 +451,10 @@ func parseXMLTV(raw io.Reader, wanted map[string]bool, now time.Time, logos map[
 				Text string `xml:",chardata"`
 				Lang string `xml:"lang,attr"`
 			} `xml:"title"`
+			Subtitles []struct {
+				Text string `xml:",chardata"`
+				Lang string `xml:"lang,attr"`
+			} `xml:"sub-title"`
 		}
 		if d.DecodeElement(&entry, &element) != nil {
 			return nil, errors.New("invalid XMLTV title")
@@ -464,6 +468,19 @@ func parseXMLTV(raw io.Reader, wanted map[string]bool, now time.Time, logos map[
 			}
 		}
 		if programme.Title != "" {
+			for _, sub := range entry.Subtitles {
+				value := strings.TrimSpace(sub.Text)
+				if value == "" {
+					continue
+				}
+				if strings.EqualFold(sub.Lang, programme.Language) {
+					programme.Subtitle = value
+					break
+				}
+				if programme.Subtitle == "" || sub.Lang == "" {
+					programme.Subtitle = value
+				}
+			}
 			guide[key] = append(guide[key], programme)
 		}
 	}

@@ -116,7 +116,13 @@ func (g *GuideCache) guideFor(l lineup, profile []string) guidePayload {
 			}
 			b.WriteByte('>')
 			safe(p.Title)
-			b.WriteString("</title></programme>")
+			b.WriteString("</title>")
+			if p.Subtitle != "" {
+				b.WriteString("<sub-title>")
+				safe(p.Subtitle)
+				b.WriteString("</sub-title>")
+			}
+			b.WriteString("</programme>")
 		}
 	}
 	b.WriteString("</tv>")
