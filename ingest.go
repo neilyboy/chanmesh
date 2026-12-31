@@ -980,6 +980,7 @@ func (s *Scheduler) refresh(ctx context.Context, id string, manual bool) error {
 			return errors.New("provider changed during refresh")
 		}
 		next.Draining = current.Draining
+		next.SettingsSaved = current.SettingsSaved
 		next.Name, next.Priority, next.RefreshMinutes, next.MaxConnections = current.Name, current.Priority, current.RefreshMinutes, current.MaxConnections
 		if before.Error != next.Error && next.Error != "" {
 			state.alert(now, next.Name+": "+next.Error)
@@ -994,6 +995,7 @@ func (s *Scheduler) refresh(ctx context.Context, id string, manual bool) error {
 			state.alert(now, next.Name+" expires within seven days")
 		}
 		state.Providers[id] = &next
+		state.recordSync(&next, manual, err != nil)
 		if err == nil {
 			previousReview := len(state.Reviews)
 			rebuild(state, now)

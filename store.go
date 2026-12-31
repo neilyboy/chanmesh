@@ -146,6 +146,7 @@ type Settings struct {
 }
 
 type State struct {
+	Journal                  []activityEntry `json:",omitempty"`
 	stableCatalog            bool
 	clockScope               string
 	clockRows                []Channel
@@ -185,6 +186,7 @@ type State struct {
 }
 
 type deviceState struct {
+	DeviceJournal       []activityEntry `json:",omitempty"`
 	Devices             map[string][32]byte
 	DeviceNames         map[string]string
 	DeviceProfiles      map[string][]string
@@ -412,7 +414,8 @@ func (s *State) copyForUpdate() *State {
 
 func (d deviceState) copyForUpdate() deviceState {
 	next := deviceState{
-		Devices: maps.Clone(d.Devices), DeviceNames: maps.Clone(d.DeviceNames), DeviceProfiles: maps.Clone(d.DeviceProfiles),
+		DeviceJournal: slices.Clone(d.DeviceJournal),
+		Devices:       maps.Clone(d.Devices), DeviceNames: maps.Clone(d.DeviceNames), DeviceProfiles: maps.Clone(d.DeviceProfiles),
 		DeviceAdult: maps.Clone(d.DeviceAdult), DeviceHideIdleSlots: maps.Clone(d.DeviceHideIdleSlots),
 		DeviceVOD: maps.Clone(d.DeviceVOD), DevicePlayback: maps.Clone(d.DevicePlayback), DeviceSubscriptions: maps.Clone(d.DeviceSubscriptions),
 	}
@@ -491,6 +494,7 @@ func (s *Store) updateDevices(fn func(*State) error) error {
 	if err = fn(&next); err != nil {
 		return err
 	}
+	next.DeviceJournal = appendBounded(next.DeviceJournal, activityEntry{At: time.Now(), Kind: "Access", Text: "User or device configuration saved"}, 100)
 	payload, err := s.encrypt(next.deviceState)
 	if err != nil {
 		return err

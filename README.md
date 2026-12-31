@@ -164,6 +164,16 @@ The data directory is private. The SQLite WAL database uses an encrypted payload
 
 ## Workflow
 
+### Operate the control center
+
+1. Open **Operations** to compare live viewers with upstream feeds and free slots. Choose a lineup count to browse channels with missing listings or multiple providers. Multiple feeds from one provider are not provider redundancy.
+2. In **Providers**, expand **Source coverage and refresh history**. This reads saved data only. Intake counts refer to feeds; event slots can create multiple channel rows. The first source is a catalog reference, not a playback guarantee. Capacity, health, pins and game safeguards affect live routing.
+3. Open **Channels** and choose a provider and coverage filter. **Guide conflict** compares the first feed with the first feed from each other provider, or the first other provider for a selected primary. Four or more distinct aligned listings with no matching titles flag a conflict. Inspect the evidence before splitting or merging. Select up to 50 regular channels on the current page to hide or unhide together. A stale selection is rejected, and unhiding does not override device filters.
+4. Filter **Guide inbox** by provider, then by new, changed, partially filtered or reviewed groups. Open a group to inspect its membership. Reviewing a version acknowledges it without approving held feeds. Use **Review queue** for inclusion decisions. A changed version returns to the inbox.
+5. In **Users & devices**, check live and VOD use, limits and permissions. Open an account to edit it or expand **Add a device** to provision a new one.
+6. Search **Activity** by provider or filter by event type. The encrypted store retains the latest 300 settings and refresh events and 100 device changes. History begins after upgrade. Relay incidents are in memory. This operational timeline is not a complete security audit.
+7. In **Settings**, save guide and notification changes separately from the home market. Wait for the saved time. Changing the admin password requires signing in again.
+
 ### Confirm a provider change
 
 In **Providers**, choose **Edit**. Leave the server URL blank to keep it. Changing the connection or guide can clear the cached lineup until the next successful catalog refresh. Choose **Save provider** once and wait for the hostname confirmation. If the status reload fails, use **Reload status** instead of submitting again.

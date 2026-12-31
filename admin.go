@@ -74,7 +74,15 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 	}
 	var result any = map[string]bool{"ok": true}
 	var err error
-	mutate := func(fn func(*State) error) error { return a.store.update(fn) }
+	mutate := func(fn func(*State) error) error {
+		return a.store.update(func(s *State) error {
+			if e := fn(s); e != nil {
+				return e
+			}
+			s.recordChange(r.URL.Path, r.Method)
+			return nil
+		})
+	}
 	refresh := func(fn func(*State) error) error {
 		return mutate(func(s *State) error {
 			if err := fn(s); err != nil {
@@ -229,12 +237,20 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 	case r.Method == "PUT" && r.URL.Path == "/api/settings":
 		var form struct {
 			Settings
-			ClearNtfy, SaveHomeMarket bool
+			ClearNtfy, SaveHomeMarket, SaveSystemOnly bool
 		}
 		if err = decode(w, r, &form); err != nil {
 			break
 		}
 		err = refresh(func(s *State) error {
+			if form.SaveHomeMarket {
+				zip, market, spanish := form.ZIP, form.Market, form.IncludeSpanish
+				form.Settings = s.Settings
+				form.ZIP, form.Market, form.IncludeSpanish = zip, market, spanish
+				form.NtfyURL, form.ClearNtfy = "", false
+			} else if form.SaveSystemOnly {
+				form.ZIP, form.Market, form.IncludeSpanish = s.Settings.ZIP, s.Settings.Market, s.Settings.IncludeSpanish
+			}
 			if form.GuideDays < 1 || form.GuideDays > 7 {
 				return errors.New("guide window must be 1–7 days")
 			}
@@ -395,6 +411,11 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 			return nil
 		}})
 		return
+	case r.Method == "PUT" && r.URL.Path == "/api/channel-visibility":
+		var f visibilityEdit
+		if err = decode(w, r, &f); err == nil {
+			err = mutate(f.apply)
+		}
 	case r.Method == "PUT" && p[1] == "channels" && id != "":
 		var f struct {
 			Category string
@@ -799,15 +820,27 @@ func (a *App) readAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		textJSON(w, 200, map[string]bool{"disabled": true})
+	case "/api/contribution":
+		p := s.Providers[r.URL.Query().Get("provider")]
+		if p == nil {
+			http.NotFound(w, r)
+			return
+		}
+		textJSON(w, 200, providerContribution(s, p, time.Now()))
+	case "/api/activity":
+		textJSON(w, 200, append(slices.Clone(s.Journal), s.DeviceJournal...))
 	case "/api/state":
 		providers := make([]providerView, 0, len(s.Providers))
-		totalSources, epg := 0, 0
+		totalSources, epg, shared := 0, 0, 0
 		for _, p := range s.Providers {
 			providers = append(providers, publicProvider(p))
 			totalSources += len(p.Streams)
 		}
 		sort.Slice(providers, func(i, j int) bool { return providers[i].Name < providers[j].Name })
 		for _, c := range s.Channels {
+			if crossProvider(c) {
+				shared++
+			}
 			if len(c.Guide) > 0 {
 				epg++
 			}
@@ -835,7 +868,7 @@ func (a *App) readAPI(w http.ResponseWriter, r *http.Request) {
 				unseen++
 			}
 		}
-		textJSON(w, 200, map[string]any{"preview": a.preview, "unseen": unseen, "providers": providers, "channels": len(s.Channels), "sources": totalSources, "review": len(s.Reviews) + len(a.vod.pendingReviews(s)),
+		textJSON(w, 200, map[string]any{"shared": shared, "revision": s.Revision, "preview": a.preview, "unseen": unseen, "providers": providers, "channels": len(s.Channels), "sources": totalSources, "review": len(s.Reviews) + len(a.vod.pendingReviews(s)),
 			"epg": epg, "categories": sortedCategories(s), "categoryCounts": counts, "categoryAliases": s.CategoryAliases,
 			"categoryMergeSuggestions": categoryMergeSuggestions(s), "settings": settings, "devices": devices,
 			"alerts": s.Alerts, "rules": s.Rules, "ruleLabels": s.RuleLabels, "lineupRules": s.LineupRules, "market": homeMarket(settings), "markets": availableMarkets(), "ntfy": s.Settings.NtfyURL != "", "base": baseURL(s, r), "vodCategories": vodCategories()})
@@ -852,11 +885,16 @@ func (a *App) readAPI(w http.ResponseWriter, r *http.Request) {
 	case "/api/catalog/logo":
 		a.adminCatalogLogo(w, r, s)
 	case "/api/channels":
+		provider := r.URL.Query().Get("provider")
+		at := time.Now()
 		quality := r.URL.Query().Get("quality")
 		q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
 		var found []Channel
 		filter := r.URL.Query().Get("category")
 		for _, c := range s.Channels {
+			if !coverageMatch(s, c, provider, quality, at) {
+				continue
+			}
 			if quality == "single" && len(c.Sources) != 1 || quality == "backup" && len(c.Sources) < 2 || quality == "missing" && len(c.Guide) != 0 {
 				continue
 			}
@@ -886,13 +924,17 @@ func (a *App) readAPI(w http.ResponseWriter, r *http.Request) {
 			var base []Programme
 			for i, item := range c.Sources {
 				evidence := ""
-				if p := s.Providers[item.Provider]; p != nil && len(c.Sources) > 1 && canMoveChannel(&c) {
+				if p := s.Providers[item.Provider]; p != nil && len(c.Sources) > 1 {
 					guide := p.Guide[strings.ToLower(strings.TrimSpace(item.TVG))]
 					if i == 0 {
 						base = guide
 						evidence = "Schedule reference"
 					} else {
-						evidence = compareGuides(base, guide, time.Now()).label()
+						check := compareGuides(base, guide, at)
+						evidence = check.label()
+						if check.conflict() && check.Example != "" {
+							evidence += " · " + check.Example
+						}
 					}
 				}
 				src = append(src, sourceView{item.ID, item.Provider, item.Name, item.Group, item.TVG, c.Matches[item.ID], c.Placements[item.ID], evidence})
@@ -910,7 +952,7 @@ func (a *App) readAPI(w http.ResponseWriter, r *http.Request) {
 			}
 			rows = append(rows, channelView{current, next, c.ID, c.Name, c.Categories, src, len(c.Guide), s.channelHidden(c), canMoveChannel(&c), channelOrder(s, c)})
 		}
-		textJSON(w, 200, map[string]any{"total": len(found), "items": rows})
+		textJSON(w, 200, map[string]any{"revision": s.Revision, "total": len(found), "items": rows})
 	case "/api/review":
 		q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
 		found := make([]Review, 0)

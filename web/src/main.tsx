@@ -28,7 +28,7 @@ type Account = Subscription & {Username:string;Name:string;Status:string;DaysLef
 type Accounts = {accounts:Account[];providers:Record<string,number>}
 type CategoryAlias = {Source:string;Name:string;Target:string}
 type CategoryMerge = {Sources:string[];Target:string;Name?:string}
-type State = {unseen:number;providers:Provider[];channels:number;sources:number;review:number;epg:number;categories:Category[];categoryCounts:Record<string,number>;categoryAliases:CategoryAlias[]|null;categoryMergeSuggestions:CategoryMerge[];settings:Config;devices:Device[];alerts:{Time:string;Text:string}[]|null;rules:Record<string,string>;ruleLabels:Record<string,string>;lineupRules:LineupRule[]|null;market:string;markets:string[];ntfy:boolean;base:string;vodCategories:VODCategory[]}
+type State = {shared:number;revision:number;unseen:number;providers:Provider[];channels:number;sources:number;review:number;epg:number;categories:Category[];categoryCounts:Record<string,number>;categoryAliases:CategoryAlias[]|null;categoryMergeSuggestions:CategoryMerge[];settings:Config;devices:Device[];alerts:{Time:string;Text:string}[]|null;rules:Record<string,string>;ruleLabels:Record<string,string>;lineupRules:LineupRule[]|null;market:string;markets:string[];ntfy:boolean;base:string;vodCategories:VODCategory[]}
 type Page<T> = {items:T[];total:number}
 
 const nav = [
@@ -38,7 +38,7 @@ const nav = [
   {id:'library',name:'Movies & series',icon:Boxes},
   {id:'categories',name:'Categories',icon:Layers}, {id:'locals',name:'Locals',icon:Globe2},
   {id:'devices',name:'Users & devices',icon:Monitor}, {id:'settings',name:'Settings',icon:Settings2},
-  {id:'alerts',name:'Alerts',icon:Bell},
+  {id:'alerts',name:'Activity',icon:Bell},
 ] as const
 type Section = typeof nav[number]['id']
 const fmt = new Intl.NumberFormat()
@@ -88,7 +88,7 @@ function arrayPage<T>():Page<T> {return {items:[],total:0}}
 function App() {
   const [dark,setDark]=useTheme()
   const [data,setData]=useState<State>()
-  const [section,setSection]=useState<Section>(()=>nav.find(n=>n.id===location.hash.slice(1))?.id || 'dashboard')
+  const [section,setSection]=useState<Section>(()=>nav.find(n=>n.id===location.hash.slice(1).split('?')[0])?.id || 'dashboard')
   const [notice,setNotice]=useState('')
   const [problem,setProblem]=useState('')
   const [live,setLive]=useState(false)
@@ -105,7 +105,7 @@ function App() {
     es.onerror=()=>setLive(false)
     let pending=0
     es.onmessage=()=>{clearTimeout(pending);pending=window.setTimeout(()=>reload().catch(e=>setProblem(e.message)),160)}
-    const onHash=()=>setSection(nav.find(n=>n.id===location.hash.slice(1))?.id || 'dashboard')
+    const onHash=()=>setSection(nav.find(n=>n.id===location.hash.slice(1).split('?')[0])?.id || 'dashboard')
     window.addEventListener('hashchange',onHash)
     return ()=>{clearTimeout(pending);es.close();window.removeEventListener('hashchange',onHash)}
   },[])
@@ -116,7 +116,7 @@ function App() {
     try {
       const result=await request<T>(path,method,body)
       setNotice(message)
-      await reload()
+      await reload().catch(()=>setProblem('Change saved. Reload the page to see current data.'))
       return result
     } catch(e) {setProblem((e as Error).message);return undefined}
   }
@@ -156,7 +156,7 @@ function App() {
           {section==='locals'&&<><ConfigForm data={data} run={run} locals/><Channels key="locals" data={data} run={run} fail={setProblem} locals/></>}
           {section==='devices'&&<Devices data={data} run={run}/>}
           {section==='settings'&&<><ConfigForm data={data} run={run}/><ConfigForm data={data} run={run} locals/></>}
-          {section==='alerts'&&<><Heading title="Alerts" detail="Provider health, guide issues, and newly discovered categories."/><ActivityList data={data}/></>}
+          {section==='alerts'&&<ActivityCenter data={data}/>}
         </>}
       </div>
       {notice&&<div className="toast" role="status"><CircleCheck size={19}/>{notice}</div>}
@@ -269,7 +269,7 @@ function Dashboard({data,go,run}:View & {go:(s:Section)=>void}) {
   const incidents=ops?.Incidents||[]
   const repeat=new Map<string,number>()
   for(const i of incidents){const k=i.ChannelID+':'+i.Provider;repeat.set(k,(repeat.get(k)||0)+1)}
-  const issues=active.filter(p=>p.Error||p.GuideError||ops?.Loads[p.ID]?.Pending||p.Expiry>0&&p.Expiry*1000<Date.now()+604800000)
+  const issues=active.filter(p=>p.Error||p.GuideError||p.AwaitingCatalog||ops?.Loads[p.ID]?.Pending||p.Expiry>0&&p.Expiry*1000<Date.now()+604800000)
   const matching=(ops?.Sessions||[]).filter(s=>[s.Name,provider(s.Provider),...s.Users||[]].join(' ').toLowerCase().includes(filter.trim().toLowerCase()))
   const metrics=[
     ['Player connections',ops?.Clients,'Live TS + HLS leases'],
@@ -288,6 +288,14 @@ function Dashboard({data,go,run}:View & {go:(s:Section)=>void}) {
       {!!data.review&&<button onClick={()=>go('review')}>{fmt.format(data.review)} groups to review <ArrowRight size={14}/></button>}
     </div>}
     <div className="stats">{metrics.map(([label,value,desc])=><div className="panel metric" key={label}><span>{label}</span><strong>{!ops||ops.Disabled?'–':value}</strong><small>{desc}</small></div>)}</div>
+    <Card title="Lineup coverage" caption="All catalog rows, before device filters. Matching is not a playback test." action={<a className="ghost" href="#channels?quality=conflict">Inspect guide conflicts <ArrowRight size={14}/></a>}>
+      <div className="cm-strip">
+        <a href="#providers"><strong>{active.length} / {data.providers.length}</strong>Providers enabled</a>
+        <a href="#channels?quality=shared"><strong>{fmt.format(data.shared||0)}</strong>Multiple providers</a>
+        <a href="#channels?quality=exclusive"><strong>{fmt.format(data.channels-(data.shared||0))}</strong>One provider</a>
+        <a href="#channels?quality=missing"><strong>{fmt.format(data.channels-data.epg)}</strong>Missing listings</a>
+      </div>
+    </Card>
     <div className="dash-grid ops-grid">
       {ops&&!ops.Disabled?<Traffic ops={ops}/>:<Card title="Live traffic"><Empty icon={Activity} title={ops?'Playback disabled':'Waiting for monitor'}>Live traffic requires the playback engine.</Empty></Card>}
       <Card title="Provider capacity" caption="Local reservations / effective limit" action={<button className="ghost" onClick={()=>go('providers')}>Manage</button>}>
@@ -375,6 +383,43 @@ function ProviderActions({p,load,run}:{p:Provider;load?:Load;run:Run}){
       }}>{review.Version?'Accept smaller catalog':load?.Used?'Drain active slots first':'Remove provider'}</button></div>
     </div>}
   </>
+}
+
+type Entry={At:string;Kind:string;Text:string;Provider:string;Warning:boolean}
+type Contribution=Record<'Mapped'|'Review'|'Excluded'|'Unplaced'|'Pending'|'Exclusive'|'SharedFirst'|'SharedAlternate'|'Visible'|'VisibleShared'|'Corroborated'|'Conflict'|'Unconfirmed'|'Groups'|'UnreviewedGroups',number>
+function ProviderReport({p,data,load}:{p:Provider;data:State;load?:Load}){
+  const [open,toggle]=useState(false)
+  const [result,set]=useState<{report:Contribution;history:Entry[]}>()
+  const [error,fail]=useState('')
+  const id=encodeURIComponent(p.ID)
+  useEffect(()=>{
+    if(!open)return
+    let alive=true
+    set(undefined);fail('')
+    Promise.all([request<Contribution>('contribution?provider='+id),request<Entry[]|null>('activity')])
+      .then(([report,log])=>{if(alive)set({report,history:(log||[]).filter(e=>e.Provider===p.ID&&e.Kind==='Refresh').reverse()})})
+      .catch(()=>{if(alive)fail('Could not read the saved catalog. Close and reopen to retry.')})
+    return()=>{alive=false}
+  },[open,id,data.revision])
+  const r=result?.report
+  return <details onToggle={e=>toggle(e.currentTarget.open)}><summary>Source coverage and refresh history</summary>
+    {open&&(!r||!result?<p role="status">{error||'Counting stored sources…'}</p>:<>
+      <div className="cm-strip">
+        <a href={'#channels?provider='+id}><strong>{fmt.format(r.Mapped)}</strong>Mapped feeds</a>
+        <a href={'#channels?quality=exclusive&provider='+id}><strong>{fmt.format(r.Exclusive)}</strong>Only provider</a>
+        <a href={'#channels?quality=shared&provider='+id}><strong>{fmt.format(r.SharedFirst+r.SharedAlternate)}</strong>Shared channels</a>
+        <a href={'#channels?quality=alternate&provider='+id}><strong>{fmt.format(r.SharedAlternate)}</strong>Listed as alternate</a>
+      </div>
+      <p>Intake · {r.Review} held for review · {r.Excluded} excluded by rules · {r.Unplaced} otherwise unmapped · {r.Pending} in a pending replacement</p>
+      <p>Default lineup · {r.Visible} visible rows, including {r.VisibleShared} shared. One feed can create multiple event rows. Routing may change playback order.</p>
+      <p>First feed per provider vs. the first other provider · {r.Corroborated} corroborated · {r.Unconfirmed} inconclusive · {r.Conflict} conflicts</p>
+      <div className="toolbar"><a className="ghost" href={'#channels?quality=conflict&provider='+id}>Inspect conflicts ({r.Conflict})</a><a className="ghost" href={'#discovery?provider='+id}>Guide inbox ({r.UnreviewedGroups} of {r.Groups})</a></div>
+      <p>{load?.Observed?load.Observed+' feeds observed · '+load.RecentFailures+' with failures in 24h · '+load.Stalls+' stalls':'No playback observations available'}</p>
+      <p>Recent refreshes · {result.history.filter(e=>!e.Warning).length} of {result.history.length} recorded checks without warnings</p>
+      {result.history.slice(0,8).map((e,i)=><div className="line" key={i}><Pill tone={e.Warning?'amber':'green'}>{e.Warning?'Check':'OK'}</Pill>{stamp(e.At)} · {e.Text}</div>)}
+      {!result.history.length&&<p>History starts with the next refresh. No extra requests are made.</p>}
+    </>)}
+  </details>
 }
 
 function Providers({data,run,reload}:View & {reload:()=>Promise<void>}) {
@@ -481,6 +526,7 @@ function Providers({data,run,reload}:View & {reload:()=>Promise<void>}) {
           {p.Error&&<p className="warn">Catalog: {p.Error}</p>}
           {p.GuideError&&<p className="warn">Guide: {p.GuideError}</p>}
           {Date.parse(p.MetadataPause)>now&&<p className="warn">Metadata paused until {stamp(p.MetadataPause)} · {p.PauseReason}</p>}
+          <ProviderReport p={p} data={data} load={load}/>
           <details><summary>Connection, guide and maintenance</summary>
             <p>Settings saved: {!p.SettingsSaved||p.SettingsSaved.startsWith('0001')?'Not recorded':stamp(p.SettingsSaved)} · Last attempt: {stamp(p.LastAttempt)} · Interval: {p.RefreshMinutes} min</p>
             {(p.Kind==='xtream'||p.HasEPG)&&<p>Guide · Last attempt: {stamp(p.LastGuideAttempt)} · Last success: {stamp(p.LastGuideSuccess)} · Eligible: {!p.Enabled||preview?'Paused':Date.parse(p.GuideEligible)>now?stamp(p.GuideEligible):'Next catalog refresh'}{p.GuideFailures>0?' · Consecutive failures: '+p.GuideFailures:''}</p>}
@@ -501,27 +547,48 @@ const matchReasons:Record<string,string> = {forced:'Manual assignment',epg:'Matc
 
 function Channels({data,run,fail,locals}:{data:State;run:Run;fail:(s:string)=>void;locals?:boolean}) {
   const [q,query]=useState('')
-  const [quality,qualityFilter]=useState('')
+  const params=new URLSearchParams(location.hash.split('?')[1])
+  const [quality,qualityFilter]=useState(locals?'':params.get('quality')||'')
+  const [provider,setProvider]=useState(locals?'':params.get('provider')||'')
+  const [selected,pick]=useState<number[]>([])
+  const [pending,wait]=useState(false)
+  const [loading,load]=useState(true)
   const [category,filter]=useState(locals?'locals:*':'')
   const [page,setPage]=useState(0)
-  const [results,setResults]=useState(arrayPage<Channel>)
+  const [results,setResults]=useState<Page<Channel>&{revision?:number}>(arrayPage<Channel>)
+  const changeVisibility=async(Hidden:boolean)=>{
+    if(!selected.length||pending||loading||!confirm((Hidden?'Hide ':'Unhide ')+selected.length+' regular channels? Device and category filters still apply.'))return
+    wait(true)
+    await run('channel-visibility','PUT',{Revision:results.revision,IDs:selected,Hidden},'Visibility saved for '+selected.length+' channels')
+    pick([]);wait(false)
+  }
   const [opened,open]=useState<number>()
   const [merge,setMerge]=useState('')
   useEffect(()=>{
     let current=true
-    const timer=setTimeout(()=>request<Page<Channel>>('channels?'+new URLSearchParams({q,quality,category,offset:String(page*50)})).then(res=>{if(current)setResults(res)}).catch(e=>{if(current)fail(e.message)}),120)
+    pick([]);load(true)
+    const timer=setTimeout(()=>request<Page<Channel>>('channels?'+new URLSearchParams({q,quality,provider,category,offset:String(page*50)})).then(res=>{if(current){setResults(res);load(false)}}).catch(e=>{if(current){fail(e.message);setResults(arrayPage<Channel>());load(false)}}),120)
     return()=>{current=false;clearTimeout(timer)}
-  },[q,quality,category,page,data])
+  },[q,quality,provider,category,page,data])
   const categories=data.categories.filter(c=>!locals||c.Key==='locals'||c.Key.startsWith('national:'))
   return <>
     {!locals&&<Heading title="Channels" detail="Find canonical channels and manage their source matches."/>}
     <Card title={locals?'Browse local stations':'Channel catalog'} caption="Open a channel to inspect every matched source.">
       <div className="toolbar"><label className="search"><Search size={16}/><input value={q} placeholder="Search channel name or ID" onChange={e=>{query(e.target.value);setPage(0)}}/></label>
-        <select aria-label="Coverage" value={quality} onChange={e=>{qualityFilter(e.target.value);setPage(0)}}><option value="">All coverage</option><option value="missing">Missing guide</option><option value="single">Single source</option><option value="backup">Has backups</option></select>
+        <select aria-label="Channel provider" value={provider} onChange={e=>{setProvider(e.target.value);if(!e.target.value&&quality==='alternate')qualityFilter('');setPage(0)}}><option value="">All providers</option>{data.providers.map(p=><option key={p.ID} value={p.ID}>{p.Name}</option>)}</select>
+        <select aria-label="Coverage" value={quality} onChange={e=>{qualityFilter(e.target.value);setPage(0)}}><option value="">All coverage</option><option value="missing">Missing guide</option><option value="single">Single source</option><option value="backup">Multiple feeds</option><option value="shared">Multiple providers</option><option value="exclusive">One provider</option>{provider&&<option value="alternate">Provider as alternate</option>}<option value="conflict">Guide conflict</option><option value="hidden">Hidden channels</option></select>
         <select aria-label="Category filter" value={category} onChange={e=>{filter(e.target.value);setPage(0)}}><option value={locals?'locals:*':''}>{locals?'All local stations':'All categories'}</option>{categories.map(c=><option key={c.Key} value={c.Key}>{nameOf(c)}</option>)}</select></div>
-      {results.items.length?results.items.map(c=><div key={c.ID}><button className="line channel-line" aria-expanded={opened===c.ID} onClick={()=>{open(opened===c.ID?undefined:c.ID);setMerge('')}}><span className="num">#{c.ID}</span><span className="grow"><b>{c.Name}</b><small>{c.Categories.map(k=>{const category=data.categories.find(x=>x.Key===k);return category?nameOf(category):''}).filter(Boolean).join(' · ')}</small>{(c.Now||c.Next)&&<small className="schedule">{c.Now?'Now: '+c.Now:'No current listing'}{c.Next&&' · Next: '+c.Next}</small>}</span><Pill>{c.Sources.length} {c.Sources.length===1?'source':'sources'}</Pill>{c.Programmes>0&&<Pill tone="green">Guide</Pill>}<ChevronRight size={17}/></button>
-        {opened===c.ID&&<div className="details">{c.Sources.map((s,i)=><div className="line" key={s.ID}><span className="tile-icon"><Server size={16}/></span><div className="grow"><b>{s.Name}</b><small>{data.providers.find(p=>p.ID===s.Provider)?.Name} · {s.Group}{s.TVG&&' · '+s.TVG}</small><small>{i>0?'Backup · ':''}{matchReasons[s.Match] || 'Catalog source'} · {s.Placement?'Rule: '+s.Placement:'Automatic category'}</small>{s.Evidence&&<small className="schedule">{s.Evidence}</small>}</div>{c.Sources.length>1&&<button className="ghost" onClick={()=>void run('split','POST',{Channel:c.ID,Source:s.ID},'Source split into a new channel')}><Split size={15}/> Split source</button>}</div>)}
-          <form className="toolbar" onSubmit={async e=>{e.preventDefault();if(await run('merge','POST',{Target:c.ID,Other:Number(merge)},'Channels merged'))setMerge('')}}><input aria-label="Other channel number" min="1" type="number" required placeholder="Other channel number" value={merge} onChange={e=>setMerge(e.target.value)}/><button className="ghost">Merge into #{c.ID}</button></form>
+      {quality==='conflict'&&<p className="cm-caption">First cross-provider feeds with at least four aligned starts and no matching titles. Inspect before splitting. Missing listings are not conflicts.</p>}
+      {!locals&&<div className="toolbar cm-bulk">
+        <button className="ghost" disabled={pending||loading||!results.items.some(c=>c.CanMove)} onClick={()=>pick(results.items.filter(c=>c.CanMove).map(c=>c.ID))}>Select regular channels on page</button>
+        <span>{selected.length} selected · {fmt.format(results.total)} results</span>
+        {!!selected.length&&<><button className="ghost" disabled={pending} onClick={()=>pick([])}>Clear</button>
+        <button className="ghost" disabled={pending||loading} onClick={()=>void changeVisibility(true)}>Hide</button>
+        <button className="ghost" disabled={pending||loading} onClick={()=>void changeVisibility(false)}>Unhide</button></>}
+      </div>}
+      {loading?<div className="line" role="status">Reading catalog…</div>:results.items.length?results.items.map(c=><div key={c.ID}><div className="cm-choice">{!locals&&c.CanMove&&<input type="checkbox" aria-label={'Select channel '+c.ID} disabled={pending} checked={selected.includes(c.ID)} onChange={e=>pick(e.target.checked?[...selected,c.ID]:selected.filter(id=>id!==c.ID))}/>}<button className="line channel-line" aria-expanded={opened===c.ID} onClick={()=>{open(opened===c.ID?undefined:c.ID);setMerge('')}}><span className="num">#{c.ID}</span><span className="grow"><b>{c.Name}</b><small>{c.Categories.map(k=>{const category=data.categories.find(x=>x.Key===k);return category?nameOf(category):''}).filter(Boolean).join(' · ')}</small>{(c.Now||c.Next)&&<small className="schedule">{c.Now?'Now: '+c.Now:'No current listing'}{c.Next&&' · Next: '+c.Next}</small>}</span>{c.Hidden&&<Pill tone="amber">Hidden</Pill>}<Pill>{new Set(c.Sources.map(s=>s.Provider)).size} providers · {c.Sources.length} {c.Sources.length===1?'source':'sources'}</Pill>{c.Programmes>0&&<Pill tone="green">Guide</Pill>}<ChevronRight size={17}/></button></div>
+        {opened===c.ID&&<div className="details">{c.Sources.map((s,i)=><div className="line" key={s.ID}><span className="tile-icon"><Server size={16}/></span><div className="grow"><b>{s.Name}</b><small>{data.providers.find(p=>p.ID===s.Provider)?.Name} · {s.Group}{s.TVG&&' · '+s.TVG}</small><small>{i>0?'Alternate · ':'Listed first · '}{matchReasons[s.Match] || 'Catalog source'} · {s.Placement?'Rule: '+s.Placement:'Automatic category'}</small>{s.Evidence&&<small className={s.Evidence.startsWith('Conflict')?'warn':'schedule'}>{s.Evidence}</small>}</div>{c.Sources.length>1&&<button className="ghost" onClick={()=>confirm('Split this source into its own channel?')&&void run('split','POST',{Channel:c.ID,Source:s.ID},'Source split into a new channel')}><Split size={15}/> Split source</button>}</div>)}
+          <form className="toolbar" onSubmit={async e=>{e.preventDefault();if(confirm('Merge #'+merge+' into #'+c.ID+'? Check guide evidence first.')&&await run('merge','POST',{Target:c.ID,Other:Number(merge)},'Channels merged'))setMerge('')}}><input aria-label="Other channel number" min="1" type="number" required placeholder="Other channel number" value={merge} onChange={e=>setMerge(e.target.value)}/><button className="ghost">Merge into #{c.ID}</button></form>
         </div>}</div>):<Empty icon={Tv} title="No channels found">Try another filter, or connect a provider to start building your catalog.</Empty>}
       <Pager page={page} setPage={setPage} total={results.total}/>
     </Card>
@@ -724,7 +791,7 @@ function Discovery({data,run}:View){
   const [opened,open]=useState('')
   const [inbox,set]=useState<Inbox>()
   const [error,fail]=useState('')
-  const [provider,filter]=useState('')
+  const [provider,filter]=useState(new URLSearchParams(location.hash.split('?')[1]).get('provider')||'')
   const [q,search]=useState('')
   const [scope,narrow]=useState('pending')
   const [selected,select]=useState<Record<string,string>>({})
@@ -758,6 +825,8 @@ function Discovery({data,run}:View){
   const reset=()=>{select({});jump(0)}
   return <>
     <Heading title="Guide inbox" detail="Review new and changed live groups, even those filtered out of the guide." action={<a className="ghost" href="#categories">Edit categories <ArrowRight size={14}/></a>}/>
+    <div className="cm-strip panel">{(['New','Changed','filtered','Reviewed'] as const).map(key=><button key={key} aria-pressed={scope===key} onClick={()=>{narrow(key);reset()}}><strong>{fmt.format(groups.filter(g=>(!provider||g.Provider===provider)&&(key==='filtered'?g.Kept<g.Count:status(g)===key)).length)}</strong>{key==='filtered'?'Some filtered':key} groups</button>)}</div>
+    <p className="cm-caption">Counts reflect the selected provider before search. Marking reviewed only acknowledges the current version. Use the <a href="#review">review queue</a> to decide which held channels to include.</p>
     <Card title={data.unseen+' groups awaiting review'} caption="The first visit includes all existing groups. Reviewing a group never changes its visibility.">
       <div className="toolbar inbox-tools">
         <label className="search"><Search size={16}/><input aria-label="Search groups" placeholder="Group or sample channel" value={q} onChange={e=>{search(e.target.value);reset()}}/></label>
@@ -768,7 +837,7 @@ function Discovery({data,run}:View){
         <button className="ghost" onClick={()=>select(Object.fromEntries(rows.map(g=>[g.ID,g.Version])))}>Select page</button>
         <button className="ghost" onClick={()=>select(Object.fromEntries(matching.map(g=>[g.ID,g.Version])))}>Select all {matching.length}</button>
         {!!count&&<><button className="ghost" onClick={()=>select({})}>Clear ({count})</button>
-          <select aria-label="Group routing" value={route} onChange={e=>destination(e.target.value)}><option value="-">Mark reviewed only</option><option value="">Restore automatic placement</option>
+          <span>{fmt.format(groups.filter(g=>selected[g.ID]===g.Version).reduce((n,g)=>n+g.Count,0))} source rows in selection</span><select aria-label="Group routing" value={route} onChange={e=>destination(e.target.value)}><option value="-">Mark reviewed only</option><option value="">Restore automatic placement</option>
             {regularCategories(data.categories).filter(c=>!data.categoryAliases?.some(a=>a.Source===c.Key)).map(c=><option value={c.Key} key={c.Key}>{nameOf(c)}{c.Hidden?' (hidden)':''}</option>)}</select>
           <button disabled={busy} className="primary" onClick={()=>{if((count===1&&route==='-')||confirm('Apply '+(route==='-'?'review only':route===''?'automatic placement':'routing to '+categories.get(route))+' to '+count+' groups?'))void apply(selected,route==='-'?undefined:route)}}>Apply to {count}</button></>}
       </div>}
@@ -981,7 +1050,42 @@ function MarketPicker({markets,market,onChange}:{markets:string[];market:string;
   </>
 }
 
+function ActivityCenter({data}:{data:State}){
+  const {ops,error}=useOperations(data)
+  const [journal,set]=useState<Entry[]>([])
+  const [failed,fail]=useState(false)
+  const [kind,filter]=useState('')
+  const [query,search]=useState('')
+  const [limit,show]=useState(50)
+  useEffect(()=>{
+    let current=true
+    request<Entry[]|null>('activity').then(log=>{if(current){set(log||[]);fail(false)}}).catch(()=>{if(current)fail(true)})
+    return()=>{current=false}
+  },[data])
+  const names=new Map(data.providers.map(p=>[p.ID,p.Name]))
+  const entries:Entry[]=[...journal,
+    ...(data.alerts||[]).map(a=>({Kind:'Alert',Text:a.Text,At:a.Time,Warning:true,Provider:''})),
+    ...(ops?.Incidents||[]).map(i=>({Kind:'Relay',At:i.At,Text:i.Channel+' · '+i.Reason+' · '+i.DurationMS+' ms',Provider:i.Provider,Warning:true}))]
+  const rows=entries.filter(e=>(!kind||(kind==='Attention'?e.Warning:e.Kind===kind))&&[e.Text,names.get(e.Provider),e.Kind].join(' ').toLowerCase().includes(query.trim().toLowerCase())).sort((a,b)=>Date.parse(b.At)-Date.parse(a.At))
+  return <>
+    <Heading title="Activity" detail="Saved changes, catalog checks, alerts and playback interruptions."/>
+    {(failed||error)&&<div className="banner error" role="alert">{failed?'Change history unavailable. ':''}{error?'Relay monitor unavailable.':''}</div>}
+    <Card title={'Timeline · '+rows.length} caption="Newest first, local time. The last 300 catalog and settings events and 100 access changes are retained. Relay history resets on restart.">
+      <div className="toolbar">
+        <label className="search"><Search size={16}/><input type="search" aria-label="Search activity" placeholder="Search activity or provider" value={query} onChange={e=>{search(e.target.value);show(50)}}/></label>
+        <select aria-label="Activity type" value={kind} onChange={e=>{filter(e.target.value);show(50)}}><option value="">All activity</option>{['Attention','Refresh','Settings','Access','Alert','Relay'].map(k=><option key={k}>{k}</option>)}</select>
+      </div>
+      {rows.slice(0,limit).map((e,i)=><div className="line cm-event" key={e.At+i}><Pill tone={e.Warning?'amber':'neutral'}>{e.Kind}</Pill><div className="grow"><b>{e.Provider?(names.get(e.Provider)||'Removed provider')+' · ':''}{e.Text}</b><small>{stamp(e.At)}</small></div></div>)}
+      {!rows.length&&<Empty title="No matching activity">Try a different filter. New refresh history starts after this update.</Empty>}
+      {limit<rows.length&&<button className="ghost" onClick={()=>show(limit+50)}>Show more</button>}
+    </Card>
+  </>
+}
+
 function ConfigForm({data,run,locals}:{data:State;run:Run;locals?:boolean}) {
+  const [saving,save]=useState(false)
+  const [feedback,report]=useState('')
+  const [dirty,mark]=useState(false)
   const [zip,setZip]=useState(data.settings.ZIP)
   const [market,setMarket]=useState(data.settings.Market)
   const [spanish,setSpanish]=useState(data.settings.IncludeSpanish)
@@ -990,26 +1094,41 @@ function ConfigForm({data,run,locals}:{data:State;run:Run;locals?:boolean}) {
   const [changingPassword,setChangingPassword]=useState(false)
   const values=data.settings
   return <>
-    {!locals&&<Heading title="Settings" detail="Configure guide exports, public endpoints, and notifications."/>}
+    {!locals&&<Heading title="Settings" detail="Each section saves separately. Home market and security have their own controls."/>}
     <Card title={locals?'Home market':'System configuration'} caption={locals?'Use the offline ZIP lookup or choose a TV market. Clear both to turn off the home Locals category.':'Use the HTTPS origin of your reverse proxy for remote clients.'}>
-      <form className="form" onSubmit={e=>{
-        e.preventDefault();const fd=new FormData(e.currentTarget)
-        const body=locals?{...values,ZIP:zip.trim(),Market:market,IncludeSpanish:spanish,SaveHomeMarket:true}:{...values,PublicURL:String(fd.get('public')).trim(),GuideDays:Number(fd.get('days')),NtfyURL:String(fd.get('ntfy')).trim(),SportsSubgroups:fd.has('sports'),Include247:fd.has('always-on'),ClearNtfy:fd.has('clear')}
-        void run('settings','PUT',body,locals?'Home market settings saved':'Changes saved')
+      <form className="form" aria-busy={saving} onChange={()=>{mark(true);report('')}} onSubmit={async e=>{
+        e.preventDefault();if(saving)return
+        const form=e.currentTarget,fd=new FormData(form)
+        const body=locals?{...values,ZIP:zip.trim(),Market:market,IncludeSpanish:spanish,SaveHomeMarket:true}:{...values,SaveSystemOnly:true,PublicURL:String(fd.get('public')).trim(),GuideDays:Number(fd.get('days')),NtfyURL:String(fd.get('ntfy')).trim(),SportsSubgroups:fd.has('sports'),Include247:fd.has('always-on'),ClearNtfy:fd.has('clear')}
+        save(true);report('')
+        const ok=await run('settings','PUT',body,locals?'Home market settings saved':'Changes saved')
+        save(false)
+        if(ok){
+          mark(false);report('Saved at '+new Date().toLocaleTimeString())
+          for(const name of ['ntfy','clear']){
+            const input=form.elements.namedItem(name)
+            if(input instanceof HTMLInputElement){if(input.type==='checkbox')input.checked=false;else input.value=''}
+          }
+        }else report('Save not confirmed. Check the message above before retrying.')
       }}>
+        <fieldset disabled={saving} className="provider-fields">
         {locals?<><Field label="ZIP code" hint={data.market?'Current market: '+data.market:values.ZIP?'This ZIP is outside the bundled market table.':undefined}><input value={zip} onChange={e=>setZip(e.target.value)} inputMode="numeric" placeholder="Five-digit ZIP"/></Field>
           <MarketPicker markets={data.markets} market={market} onChange={setMarket}/>
           <label className="check"><input type="checkbox" checked={spanish} onChange={e=>setSpanish(e.target.checked)}/> Include Spanish-language US stations</label></>:<>
+          <h3>Endpoints and notifications</h3>
           <div className="form-grid">
             <Field label="Public base URL"><input name="public" type="url" defaultValue={values.PublicURL} placeholder="https://…"/></Field>
-            <Field label="Guide lookahead (days)"><input name="days" type="number" min="1" max="7" defaultValue={values.GuideDays}/></Field>
             <Field label="ntfy topic URL" hint={data.ntfy?'Configured. Leave blank to retain it.':'Optional. Alerts stay in-app if unconfigured.'}><input name="ntfy" type="url" placeholder="https://…"/></Field>
           </div>
+          {data.ntfy&&<label className="check"><input type="checkbox" name="clear"/> Remove configured ntfy topic</label>}
+          <h3>Guide and lineup</h3>
+          <Field label="Guide lookahead (days)"><input name="days" type="number" required min="1" max="7" defaultValue={values.GuideDays}/></Field>
           <label className="check"><input type="checkbox" name="sports" defaultChecked={values.SportsSubgroups}/> Show league and team groups when identified</label>
           <label className="check"><input type="checkbox" name="always-on" defaultChecked={values.Include247}/> Include 24/7 channels in the default device lineup</label>
-          {data.ntfy&&<label className="check"><input type="checkbox" name="clear"/> Remove configured ntfy topic</label>}
         </>}
-        <button className="primary"><CircleCheck size={16}/> {locals?'Save home market':'Save settings'}</button>
+        </fieldset>
+        <div className="provider-submit"><button disabled={saving} className="primary"><CircleCheck size={16}/> {saving?'Saving…':locals?'Save home market':'Save settings'}</button>
+        <span role="status">{saving?'Updating lineup…':feedback||(dirty?'Unsaved changes':'')}</span></div>
       </form>
     </Card>
     {!locals&&<Card title="Admin password" caption="You’ll be asked to sign in again after changing your password.">
@@ -1148,7 +1267,14 @@ function Devices({data,run}:View) {
   return <>
     <Heading title="Users & devices" detail="Give each viewer separate credentials, access dates and stream limits."/>
     {secret&&<DeviceCredentials key={secret.password} base={data.base} secret={secret} dismiss={()=>setSecret(undefined)}/>}
-    <Card title="Add a device" caption="Choose a password or leave it blank to generate one. Dates use UTC.">
+    {accounts&&<div className="cm-strip panel">
+      <button onClick={()=>{setFilter('streaming');setSearch('')}}><strong>{accountRows.reduce((n,a)=>n+a.LiveStreams,0)}</strong>Live connections</button>
+      <button onClick={()=>{setFilter('streaming');setSearch('')}}><strong>{accountRows.reduce((n,a)=>n+a.VODStreams,0)}</strong>VOD connections</button>
+      <div><strong>{accountRows.filter(a=>a.MaxStreams>0&&a.ActiveStreams>=a.MaxStreams).length}</strong>At stream limit</div>
+      <div><strong>{accountRows.filter(a=>!a.MaxStreams).length}</strong>Unlimited accounts</div>
+    </div>}
+    <details className="cm-add"><summary>Add a device</summary>
+    <Card title="New device" caption="Choose a password or leave it blank to generate one. Dates use UTC.">
       <DeviceForm path="devices" method="POST" label="Create device" reset makeBody={fd=>{
         const body={...Object.fromEntries(fd),...subscriptionFields(fd),...durationFields(fd),MaxStreams:Number(fd.get('MaxStreams'))}
         const key=JSON.stringify(body)
@@ -1165,6 +1291,7 @@ function Devices({data,run}:View) {
         </div>
       </DeviceForm>
     </Card>
+    </details>
     <Card title="Accounts" caption="Playback and last-seen activity refresh every 5 seconds. Last-seen IP is the connecting address.">
       {readError&&<p className="device-error" role="alert">{readError}</p>}
       {!accounts?<p role="status">Loading accounts…</p>:<>
@@ -1177,7 +1304,10 @@ function Devices({data,run}:View) {
           {sortable('name','Account')}{sortable('status','Status')}{sortable('expiry','Active through')}{sortable('streams','Streams')}{sortable('seen','Last seen')}
         </tr></thead><tbody>{visible.map(account=><Fragment key={account.Username}><tr className={opened===account.Username?'selected':''}>
           <td><button className="account-sort" aria-expanded={opened===account.Username} aria-controls={opened===account.Username?'device-account-drawer':undefined} onClick={()=>setOpened(old=>old===account.Username?undefined:account.Username)}><b>{account.Name}</b><small>{account.Username} · {opened===account.Username?'Close details':'Open details'}</small></button></td>
-          <td><Pill tone={isExpiring(account)?'amber':account.Status==='Active'?'green':'neutral'}>{account.Status}</Pill></td>
+          <td><Pill tone={isExpiring(account)?'amber':account.Status==='Active'?'green':'neutral'}>{account.Status}</Pill>
+            {account.MaxStreams>0&&account.ActiveStreams>=account.MaxStreams&&<small>Stream limit reached</small>}
+            {data.devices.filter(d=>d.Username===account.Username).map(d=><small key={d.Username}>{d.Categories==null?'Default lineup':d.Categories.length+' categories'} · {d.IncludeAdult?'Adult on':'Adult off'} · {d.VOD?.Hidden?.length||0} VOD groups hidden</small>)}
+          </td>
           <td>{account.Expiry||'Never'}{account.DaysLeft!==null&&<><small>{account.DaysLeft} days left</small><meter className="account-meter" aria-label="Days remaining, up to 30" value={Math.min(account.DaysLeft,30)} max={30} low={7} optimum={30}/></>}</td>
           <td>{account.ActiveStreams} / {account.MaxStreams||'Unlimited'}{account.MaxStreams>0&&<meter className="account-meter" aria-label="Stream slots in use" value={Math.min(account.ActiveStreams,account.MaxStreams)} max={account.MaxStreams} high={account.MaxStreams} optimum={0}/>}<small>{account.LiveStreams} live · {account.VODStreams} VOD</small></td>
           <td>{account.LastSeen?stamp(account.LastSeen):'Not yet'}</td>

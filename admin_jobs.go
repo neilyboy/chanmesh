@@ -112,6 +112,7 @@ func (a *App) applyAdminChanges() {
 			if !changed {
 				return skipped
 			}
+			s.record("Settings", "Lineup edits applied", "", false)
 			if rebuildCatalog {
 				rebuild(s, time.Now())
 			}
