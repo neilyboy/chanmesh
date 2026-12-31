@@ -863,10 +863,11 @@ func (f *Fetcher) ingest(ctx context.Context, p *Provider, now time.Time) error 
 }
 
 type Scheduler struct {
-	store   *Store
-	fetcher *Fetcher
-	wake    chan struct{}
-	mu      sync.Mutex
+	refreshing atomic.Pointer[string]
+	store      *Store
+	fetcher    *Fetcher
+	wake       chan struct{}
+	mu         sync.Mutex
 }
 
 func (s *Scheduler) notify() {
@@ -937,6 +938,8 @@ func (s *Scheduler) refresh(ctx context.Context, id string, manual bool) error {
 	if !manual && now.Before(before.Next) {
 		return nil
 	}
+	s.refreshing.Store(&id)
+	defer s.refreshing.Store(nil)
 	next := *before
 	next.LastAttempt = now
 	err := s.fetcher.ingest(ctx, &next, now)
@@ -964,6 +967,7 @@ func (s *Scheduler) refresh(ctx context.Context, id string, manual bool) error {
 		next.honorWait(err)
 	} else {
 		next.Failures = 0
+		next.AwaitingCatalog = false
 		next.Error = ""
 		next.LastSuccess = now
 		next.Next = now.Add(time.Duration(max(30, next.RefreshMinutes)+rand.IntN(11)) * time.Minute)

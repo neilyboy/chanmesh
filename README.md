@@ -164,6 +164,12 @@ The data directory is private. The SQLite WAL database uses an encrypted payload
 
 ## Workflow
 
+### Confirm a provider change
+
+In **Providers**, choose **Edit**. Leave the server URL blank to keep it. Changing the connection or guide can clear the cached lineup until the next successful catalog refresh. Choose **Save provider** once and wait for the hostname confirmation. If the status reload fails, use **Reload status** instead of submitting again.
+
+Saving and fetching are separate. **Wait** counts down to manual refresh eligibility, not the next automatic check. The minimum interval is 30 minutes between attempts; failed checks and metadata pauses can extend it. Check **Last catalog success** and expand **Connection, guide and maintenance** for guide timing and the last recorded settings save. Older configurations may show **Not recorded** until edited.
+
 ### Live game failover
 
 On ordinary stations with a current named matchup, ChanMesh checks each feed's cached provider guide before reserving capacity. Both teams in listing order, broadcast variant, Spanish-language classification and start time (within 15 minutes) must agree. Quality and provider priority rank the remaining feeds. A pin cannot override this filter. This requires no extra provider requests. The player-facing source list (`/channel-sources/<id>`) marks each source `Verified` by the same check and adds `Recent`, a failure count that fades over a day, so a player can open the broadcast most likely to start. Both come from data ChanMesh already holds; reading them opens no stream.

@@ -49,6 +49,7 @@ type providerLoad struct {
 	Draining                         bool
 }
 type operationView struct {
+	Refreshing string
 	trafficSample
 	Mode      string
 	Disabled  bool

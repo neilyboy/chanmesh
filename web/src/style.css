@@ -1,4 +1,27 @@
 @import "tailwindcss";
+.provider-entry{padding:20px;border-bottom:1px solid var(--border);font-size:13px;overflow-wrap:anywhere}
+.provider-entry:last-child{border-bottom:0}
+.provider-entry header,.provider-buttons,.provider-tools,.provider-submit{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.provider-name{flex:1 1 170px;min-width:0}
+.provider-name h3{font-weight:680;font-size:17px}
+.provider-name small,.provider-entry details p,.provider-stats dt,.provider-submit span,.provider-fields>small{color:var(--muted);font-size:12px}
+.provider-receipt small,.provider-name small{display:block;margin-top:4px}
+.provider-receipt>div{flex:1;min-width:0;overflow-wrap:anywhere}
+.provider-editor{scroll-margin-top:12px}
+.provider-editor>.panel{margin-bottom:16px}
+.provider-fields{width:100%;min-width:0;display:grid;gap:13px}
+.provider-entry .banner{margin:14px 0 0}
+.provider-stats{display:grid;grid-template-columns:1fr 1fr 1fr 1.65fr 1.65fr;gap:12px;padding:14px;margin:16px 0 10px;border-radius:9px;background:var(--dark)}
+.provider-stats dd{font-weight:600;margin:4px 0 0;font-variant-numeric:tabular-nums}
+.provider-timing{color:var(--green);font-size:12px;font-variant-numeric:tabular-nums}
+.provider-entry details{margin-top:12px}
+.provider-entry summary{cursor:pointer;color:var(--muted);font-weight:600}
+.provider-entry details p,.provider-entry .warn,.provider-tools{margin-top:9px}
+.provider-buttons button:disabled{opacity:.76}
+@media(max-width:1080px){.provider-stats{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:760px){.provider-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.provider-entry{padding:14px}.provider-buttons{width:100%}}
+@keyframes provider-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:no-preference){.spinning{animation:provider-spin 1s linear infinite}}
 .top-actions,.crumb{display:flex;align-items:center;gap:10px}
 .rail{overflow-y:auto}
 .provider-line .grow .local-load{color:var(--green);font-weight:600}

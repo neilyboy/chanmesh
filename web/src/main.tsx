@@ -4,12 +4,13 @@ import { createRoot } from 'react-dom/client'
 import type { FormEvent, ReactNode } from 'react'
 import { Activity, ArrowRight, Bell, Boxes, ChevronLeft, ChevronRight, CircleCheck, Globe2, Layers, ListFilter, Monitor, Plus, RadioTower, RefreshCw, Search, Server, Settings2, ShieldCheck, Split, Tv, X } from 'lucide-react'
 import './style.css'
+import {scheduleFor} from './providerSchedule'
 import {Moon,Sun} from 'lucide-react'
 import {useTheme} from './theme'
 
 const EmojiPicker = lazy(()=>import('./EmojiPicker'))
 
-type Provider = {AccountChecked:string;LastGuideAttempt:string;LastGuideSuccess:string;GuideEligible:string;MetadataPause:string;GuideFailures:number;PauseReason:string;ID:string;Name:string;Kind:string;Origin:string;Enabled:boolean;HasEPG:boolean;Error:string;GuideError:string;Priority:number;RefreshMinutes:number;MaxConnections:number;Streams:number;GuideChannels:number;Active:number;AccountMax:number;AccountStatus:string;AccountTrial:boolean;Expiry:number;LastSuccess:string;Next:string}
+type Provider = {SettingsSaved:string;ManualEligible:string;LastAttempt:string;AwaitingCatalog:boolean;AccountChecked:string;LastGuideAttempt:string;LastGuideSuccess:string;GuideEligible:string;MetadataPause:string;GuideFailures:number;PauseReason:string;ID:string;Name:string;Kind:string;Origin:string;Enabled:boolean;HasEPG:boolean;Error:string;GuideError:string;Priority:number;RefreshMinutes:number;MaxConnections:number;Streams:number;GuideChannels:number;Active:number;AccountMax:number;AccountStatus:string;AccountTrial:boolean;Expiry:number;LastSuccess:string;Next:string}
 type Category = {Key:string;Name:string;Override:string;Number:number;Order:number;Hidden:boolean;Dynamic:boolean;FirstSeen:string;LastSeen:string}
 type Source = {Evidence:string;ID:string;Provider:string;Name:string;Group:string;TVG:string;Match:string;Placement:string}
 type HiddenSource = {ID:string;Provider:string;Name:string;Group:string;Reason:string;Detail:string;Canonical:string;Channel:number}
@@ -146,7 +147,7 @@ function App() {
         {!data?<Empty icon={Activity} title="Connecting to ChanMesh">Loading your workspace…</Empty>:<>
           {section==='dashboard'&&<Dashboard data={data} go={go} run={run}/>}
           {section==='library'&&<Library data={data}/>}
-          {section==='providers'&&<Providers data={data} run={run}/>}
+          {section==='providers'&&<Providers data={data} run={run} reload={reload}/>}
           {section==='discovery'&&<Discovery data={data} run={run}/>}
           {section==='channels'&&<Channels key="channels" data={data} run={run} fail={setProblem}/>}
           {section==='hidden'&&<Hidden data={data} run={run} fail={setProblem}/>}
@@ -173,7 +174,7 @@ function Heading({title,detail,action}:{title:string;detail:string;action?:React
 
 type Sample={At:string;Clients:number;Feeds:number;Shared:number}
 type Load={Used:number;Limit:number;Draining:boolean;Pending:boolean;Observed:number;RecentFailures:number;Stalls:number}
-type Ops=Sample & {Mode:string;Disabled:boolean;Loads:Record<string,Load>;History:Sample[]|null
+type Ops=Sample & {Refreshing?:string;Mode:string;Disabled:boolean;Loads:Record<string,Load>;History:Sample[]|null
   Sessions:{Name:string;ID:number;Provider:string;Users:string[]|null;Since:string;Last:string;Height:number;Bitrate:number;Gaps:number;Switches:number;SourceGaps:number;SourceFailures:number;SourceStalls:number;Pinned:boolean;TimeoutMS:number}[]|null
   Incidents:{At:string;Channel:string;Provider:string;Reason:string;ChannelID:number;DurationMS:number}[]|null}
 
@@ -340,7 +341,8 @@ function ActivityList({data,action,short}:{data:State;action?:ReactNode;short?:b
 }
 
 function Health({p}:{p:Provider}) {
-  return <Pill tone={!p.Enabled?'neutral':p.Error||p.GuideError?'amber':p.LastSuccess.startsWith('0001')?'neutral':'green'}>{!p.Enabled?'Disabled':p.Error?'Refresh error':p.GuideError?'Guide error':p.LastSuccess.startsWith('0001')?'Pending':'Healthy'}</Pill>
+  const pending=p.AwaitingCatalog||p.LastSuccess.startsWith('0001')
+  return <Pill tone={!p.Enabled?'neutral':p.Error||p.GuideError?'amber':pending?'neutral':'green'}>{!p.Enabled?'Disabled':p.Error?'Catalog error':p.GuideError?'Guide error':pending?'Awaiting catalog':'Healthy'}</Pill>
 }
 
 function ProviderActions({p,load,run}:{p:Provider;load?:Load;run:Run}){
@@ -375,25 +377,63 @@ function ProviderActions({p,load,run}:{p:Provider;load?:Load;run:Run}){
   </>
 }
 
-function Providers({data,run}:View) {
+function Providers({data,run,reload}:View & {reload:()=>Promise<void>}) {
   const {ops,error}=useOperations(data)
   const [edit,setEdit]=useState<Provider|null>()
   const [busy,setBusy]=useState('')
+  const [saving,save]=useState(false)
+  const [failure,fail]=useState('')
+  const [receipt,confirmSave]=useState<Provider>()
+  const [warning,warn]=useState(false)
+  const [stale,markStale]=useState(false)
+  const [now,tick]=useState(Date.now)
+  const [refreshNote,note]=useState({id:'',message:'',bad:false})
+  const editor=useRef<HTMLDivElement>(null)
+  const preview='preview' in data && data.preview===true
+  useEffect(()=>{const timer=setInterval(()=>tick(Date.now()),1000);return()=>clearInterval(timer)},[])
+  useEffect(()=>{if(edit!==undefined)editor.current?.scrollIntoView({block:'start'})},[edit])
+  const open=(p:Provider|null)=>{fail('');warn(false);note({id:'',message:'',bad:false});confirmSave(undefined);setEdit(p)}
+  const sync=()=>{markStale(false);void reload().catch(()=>markStale(true))}
+  const refresh=async(p:Provider)=>{
+    if(busy||saving)return
+    setBusy(p.ID);note({id:p.ID,message:'Waiting for the scheduler to finish this refresh…',bad:false})
+    try{
+      await request('refresh/'+p.ID,'POST')
+      note({id:p.ID,message:'Catalog refreshed. Guide status is shown separately.',bad:false})
+    }catch(e){
+      note({id:p.ID,message:e instanceof RequestError?e.message:'Refresh not confirmed. Check the latest status before retrying.',bad:true})
+    }finally{setBusy('');sync()}
+  }
   const submit=async(e:FormEvent<HTMLFormElement>)=>{
     e.preventDefault()
+    if(saving||busy)return
     const fd=new FormData(e.currentTarget)
     const form=Object.fromEntries(fd)
     const values={...form,Enabled:fd.has('Enabled'),ClearEPG:fd.has('ClearEPG'),Priority:Number(form.Priority),RefreshMinutes:Number(form.RefreshMinutes),MaxConnections:Number(form.MaxConnections)}
-    if(await run(edit?'providers/'+edit.ID:'providers',edit?'PUT':'POST',values,'Provider saved'))setEdit(undefined)
+    save(true);fail('')
+    try{
+      const result=await request<{provider:Provider}>(edit?'providers/'+edit.ID:'providers',edit?'PUT':'POST',values)
+      confirmSave(result.provider);setEdit(undefined);sync()
+      requestAnimationFrame(()=>editor.current?.scrollIntoView({block:'nearest'}))
+    }catch(e){
+      fail(e instanceof RequestError && e.status===400?'Not saved: '+e.message:'Save not confirmed. Check the saved host before submitting again.')
+    }finally{save(false)}
   }
   return <>
-    <Heading title="Providers" detail="Manage source catalogs and their refresh schedules." action={<button className="primary" onClick={()=>setEdit(null)}><Plus size={17}/> Add provider</button>}/>
-    {edit!==undefined&&<Card title={edit?'Edit '+edit.Name:'Connect a provider'} caption="Passwords and full URLs are encrypted and never displayed." action={<button className="icon" aria-label="Close provider editor" onClick={()=>setEdit(undefined)}><X size={20}/></button>}>
-      <form className="form" onSubmit={submit} key={edit?.ID||'new'}>
+    <Heading title="Providers" detail="Saved connections, catalog health and refresh schedules." action={<button className="primary" disabled={edit!==undefined||!!busy} onClick={()=>open(null)}><Plus size={17}/> Add provider</button>}/>
+    <div ref={editor} className="provider-editor">
+    {receipt&&<div className="banner provider-receipt" role="status"><CircleCheck size={20}/><div><b>{receipt.Name} saved · {receipt.Origin}</b>
+      <small>{stamp(receipt.SettingsSaved)} · {preview?'Preview only':!receipt.Enabled?'Saved as disabled':receipt.AwaitingCatalog?'Catalog pending at save time. See current status below.':'Settings saved. No extra refresh requested.'}</small>
+    </div><button className="icon" aria-label="Dismiss save confirmation" onClick={()=>confirmSave(undefined)}><X size={16}/></button></div>}
+    {stale&&<div className="banner error" role="alert">Status is out of date. Reload the list without resubmitting.<button className="ghost" onClick={sync}>Reload status</button></div>}
+    {edit!==undefined&&<Card title={edit?'Edit '+edit.Name:'Connect a provider'} caption="Passwords and full URLs are encrypted and never displayed." action={<button className="icon" disabled={saving} aria-label="Close provider editor" onClick={()=>setEdit(undefined)}><X size={20}/></button>}>
+      <form className="form" onSubmit={submit} key={edit?.ID||'new'} aria-busy={saving}
+        onChange={e=>{const fd=new FormData(e.currentTarget);warn(!!edit&&(fd.get('Kind')!==edit.Kind||['URL','EPG','Password','Username','ClearEPG'].some(k=>!!fd.get(k))))}}>
+        <fieldset disabled={saving} className="provider-fields">
         <div className="form-grid">
           <Field label="Provider name"><input name="Name" defaultValue={edit?.Name} required placeholder="Provider label"/></Field>
           <Field label="Provider type"><select name="Kind" defaultValue={edit?.Kind||'xtream'}><option value="xtream">Xtream Codes</option><option value="m3u">M3U + XMLTV</option></select></Field>
-          <Field label="Server or M3U URL" hint={edit?'Leave blank to keep the current URL.':undefined}><input type="url" name="URL" required={!edit} placeholder="https://…"/></Field>
+          <Field label="Server or M3U URL" hint={edit?'Saved host: '+edit.Origin+'. Leave blank to keep the address.':undefined}><input type="url" name="URL" required={!edit} autoComplete="off" placeholder="https://…"/></Field>
           <Field label="Custom XMLTV URL" hint={edit?.HasEPG?'Custom guide configured. Leave blank to keep it.':'Optional for Xtream; configure an XMLTV URL for M3U guide data.'}><input type="url" name="EPG" placeholder="https://…"/></Field>
           <Field label="Xtream username"><input name="Username" autoComplete="off"/></Field>
           <Field label="Xtream password"><input type="password" name="Password" autoComplete="new-password"/></Field>
@@ -403,26 +443,52 @@ function Providers({data,run}:View) {
         </div>
         <label className="check"><input type="checkbox" name="Enabled" defaultChecked={edit?.Enabled??true}/> Enabled</label>
         {edit?.HasEPG&&<label className="check"><input type="checkbox" name="ClearEPG"/> Remove custom guide URL</label>}
-        <button className="primary" type="submit"><CircleCheck size={16}/> Save provider</button>
+        {edit&&<small>Leave login fields blank to keep the saved Xtream login.</small>}
+        {warning&&<div className="banner warn">Changing a connection or guide URL clears its cached lineup until a successful refresh. Saving does not bypass a cooldown.</div>}
+        </fieldset>
+        {failure&&<div className="banner error" role="alert">{failure}</div>}
+        <div className="provider-submit"><button className="primary" disabled={saving||!!busy} type="submit">{saving?<RefreshCw className="spinning" size={16}/>:<CircleCheck size={16}/>}{saving?'Saving…':'Save provider'}</button>
+        {saving&&<span role="status">Saving settings and rebuilding the lineup. This can take several minutes. Please keep this page open.</span>}</div>
       </form>
     </Card>}
+    </div>
     {error&&<div role="alert" className="banner error">Provider monitor unavailable: {error}</div>}
-    <Card title="Connected providers" caption="ChanMesh checks local slots every 5 seconds. The provider snapshot can include other apps and stays unchanged until the next account check.">
-      {data.providers.length?data.providers.map(p=><div key={p.ID} className="line provider-line">
-        <span className="tile-icon"><Server size={17}/></span>
-        <div className="grow"><b>{p.Name}</b><small>{p.Kind.toUpperCase()} · {p.Origin} · {fmt.format(p.Streams)} sources · {fmt.format(p.GuideChannels)} guide IDs</small>
-          <small>Catalog · {p.RefreshMinutes} min · Last success: {stamp(p.LastSuccess)} · Next: {p.Enabled?stamp(p.Next):'Paused'}</small>
-          {(p.Kind==='xtream'||p.HasEPG)&&<small>EPG · Last attempt: {stamp(p.LastGuideAttempt)} · Last success: {p.LastGuideSuccess.startsWith('0001')?'Not recorded':stamp(p.LastGuideSuccess)} · Eligible: {p.Enabled?(Date.parse(p.GuideEligible)>Date.now()?stamp(p.GuideEligible):'Next catalog refresh'):'Paused'}{p.GuideFailures>0?' · Consecutive failures: '+p.GuideFailures:''}</small>}
-          {Date.parse(p.MetadataPause)>Date.now()&&<small className="warn">Background requests paused until {stamp(p.MetadataPause)} · {p.PauseReason}</small>}
-          <small className="local-load">ChanMesh now · {error||!ops?.Loads[p.ID]?'Unavailable':ops.Disabled?'Playback disabled':ops.Loads[p.ID].Used+' / '+ops.Loads[p.ID].Limit+' slots in use'}</small>
-          {p.Kind==='xtream'&&<><small>Provider snapshot · {p.Active} / {p.AccountMax||'unknown'} connections · {p.AccountChecked&&!p.AccountChecked.startsWith('0001')?stamp(p.AccountChecked):'Check time unavailable'}</small><small>Account · {p.AccountStatus||'Status unknown'}{p.AccountTrial?' (trial)':''} · Expires {p.Expiry?new Date(p.Expiry*1000).toLocaleDateString():'Unknown'}</small></>}
-          {(p.Error||p.GuideError)&&<small className="warn">{[p.Error,p.GuideError].filter(Boolean).join(' · ')}</small>}
-        </div>
-        <Health p={p}/>
-        <button disabled={!p.Enabled||busy===p.ID||Date.parse(p.MetadataPause)>Date.now()} className="ghost" onClick={async()=>{setBusy(p.ID);await run('refresh/'+p.ID,'POST',{},'Refresh finished');setBusy('')}}><RefreshCw size={15}/> Refresh</button>
-        <button className="ghost" onClick={()=>setEdit(p)}>Edit</button>
-        <ProviderActions p={p} load={error?undefined:ops?.Loads[p.ID]} run={run}/>
-      </div>):<Empty icon={Server} title="No providers connected">Connect an Xtream or M3U source to get started.</Empty>}
+    <Card title="Connected providers" caption="Local time · Automatic checks run in sequence. A cooldown does not mean your settings failed to save.">
+      {data.providers.length?data.providers.map(p=>{
+        const active=ops?.Refreshing===p.ID
+        const timing=scheduleFor(p,now,active,preview)
+        const load=error?undefined:ops?.Loads[p.ID]
+        return <article className="provider-entry" key={p.ID}>
+          <header><span className="tile-icon"><Server size={18}/></span>
+            <div className="provider-name"><h3>{p.Name}</h3><small>{p.Kind==='xtream'?'Xtream Codes':'M3U'} · {p.Origin}</small></div>
+            <Health p={p}/>
+            <div className="provider-buttons">
+              <button disabled={timing.blocked||!!busy||edit!==undefined||stale} className="ghost" title={timing.detail} onClick={()=>refresh(p)}>
+                <RefreshCw className={active||busy===p.ID?'spinning':''} size={15}/>{busy===p.ID?'Refreshing…':timing.label}
+              </button>
+              <button className="ghost" disabled={edit!==undefined||!!busy||stale} onClick={()=>open(p)}>Edit</button>
+            </div>
+          </header>
+          {refreshNote.id===p.ID&&<div role={refreshNote.bad?'alert':'status'} className={'banner '+(refreshNote.bad?'error':'')}>{refreshNote.message}</div>}
+          <dl className="provider-stats">
+            <div><dt>Live sources</dt><dd>{fmt.format(p.Streams)}</dd></div>
+            <div><dt>Guide IDs</dt><dd>{fmt.format(p.GuideChannels)}</dd></div>
+            <div><dt>Local slots in use</dt><dd>{!load?'Unavailable':ops?.Disabled?'Off':load.Used+' / '+load.Limit}</dd></div>
+            <div><dt>Last catalog success</dt><dd>{p.AwaitingCatalog?'Not yet on this connection':stamp(p.LastSuccess)}</dd></div>
+            <div><dt>Next automatic check</dt><dd>{preview||!p.Enabled?'Paused':active?'In progress':Date.parse(p.Next)<=now?'Due · waiting for scheduler':stamp(p.Next)}</dd></div>
+          </dl>
+          <div className="provider-timing">{timing.detail}</div>
+          {p.Error&&<p className="warn">Catalog: {p.Error}</p>}
+          {p.GuideError&&<p className="warn">Guide: {p.GuideError}</p>}
+          {Date.parse(p.MetadataPause)>now&&<p className="warn">Metadata paused until {stamp(p.MetadataPause)} · {p.PauseReason}</p>}
+          <details><summary>Connection, guide and maintenance</summary>
+            <p>Settings saved: {!p.SettingsSaved||p.SettingsSaved.startsWith('0001')?'Not recorded':stamp(p.SettingsSaved)} · Last attempt: {stamp(p.LastAttempt)} · Interval: {p.RefreshMinutes} min</p>
+            {(p.Kind==='xtream'||p.HasEPG)&&<p>Guide · Last attempt: {stamp(p.LastGuideAttempt)} · Last success: {stamp(p.LastGuideSuccess)} · Eligible: {!p.Enabled||preview?'Paused':Date.parse(p.GuideEligible)>now?stamp(p.GuideEligible):'Next catalog refresh'}{p.GuideFailures>0?' · Consecutive failures: '+p.GuideFailures:''}</p>}
+            {p.Kind==='xtream'&&<p>Provider snapshot: {p.Active} / {p.AccountMax||'unknown'} connections at {stamp(p.AccountChecked)} · {p.AccountStatus||'Status unknown'}{p.AccountTrial?' (trial)':''} · Expires {p.Expiry?new Date(p.Expiry*1000).toLocaleDateString():'Unknown'}</p>}
+            <div className="provider-tools">{edit!==undefined||busy||stale||active?'Maintenance unavailable during edits, refreshes or while status is out of date.':<ProviderActions p={p} load={load} run={run}/>}</div>
+          </details>
+        </article>
+      }):<Empty icon={Server} title="No providers connected">Connect an Xtream or M3U source to get started.</Empty>}
     </Card>
   </>
 }

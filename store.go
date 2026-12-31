@@ -34,6 +34,8 @@ type Provider struct {
 	Priority         int
 	RefreshMinutes   int
 	LastAttempt      time.Time
+	SettingsSaved    time.Time
+	AwaitingCatalog  bool
 	LastSuccess      time.Time
 	Next             time.Time
 	Error            string

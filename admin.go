@@ -32,6 +32,8 @@ type providerView struct {
 	MaxConnections, Priority, RefreshMinutes, Active, AccountMax, Streams, GuideChannels int
 	Expiry                                                                               int64
 	LastAttempt, LastSuccess, Next                                                       time.Time
+	ManualEligible, SettingsSaved                                                        time.Time
+	AwaitingCatalog                                                                      bool
 }
 
 func publicProvider(p *Provider) providerView {
@@ -39,7 +41,7 @@ func publicProvider(p *Provider) providerView {
 	if u, e := webURL(p.URL); e == nil {
 		origin = u.Hostname()
 	}
-	return providerView{p.AccountChecked, p.LastGuideAttempt, p.LastGuideSuccess, p.guideEligible(), p.MetadataPause, p.GuideFailures, p.PauseReason, p.AccountStatus, p.AccountTrial, p.ID, p.Name, p.Kind, origin, p.Error, p.GuideError, p.Enabled, p.EPG != "", p.MaxConnections, p.Priority, p.RefreshMinutes, p.Active, p.AccountMax, len(p.Streams), len(p.Guide), p.Expiry, p.LastAttempt, p.LastSuccess, p.Next}
+	return providerView{p.AccountChecked, p.LastGuideAttempt, p.LastGuideSuccess, p.guideEligible(), p.MetadataPause, p.GuideFailures, p.PauseReason, p.AccountStatus, p.AccountTrial, p.ID, p.Name, p.Kind, origin, p.Error, p.GuideError, p.Enabled, p.EPG != "", p.MaxConnections, p.Priority, p.RefreshMinutes, p.Active, p.AccountMax, len(p.Streams), len(p.Guide), p.Expiry, p.LastAttempt, p.LastSuccess, p.Next, p.manualEligible(), p.SettingsSaved, p.AwaitingCatalog}
 }
 
 type sourceView struct{ ID, Provider, Name, Group, TVG, Match, Placement, Evidence string }
@@ -191,6 +193,7 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 				return e
 			}
 			s.Providers[id] = next
+			result = map[string]any{"ok": true, "provider": publicProvider(next)}
 			return nil
 		})
 		if err == nil {
@@ -657,10 +660,11 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 }
 
 func updateProvider(previous *Provider, id string, form providerForm) (*Provider, error) {
-	p := Provider{ID: id}
+	p := Provider{ID: id, AwaitingCatalog: true}
 	if previous != nil {
 		p = *previous
 	}
+	p.SettingsSaved = time.Now()
 	p.Name = strings.TrimSpace(form.Name)
 	p.Kind = form.Kind
 	p.Enabled = form.Enabled
@@ -715,6 +719,7 @@ func updateProvider(previous *Provider, id string, form providerForm) (*Provider
 		p.LastGuideSuccess = time.Time{}
 		p.GuideFailures = 0
 		p.Guide, p.GuideLogos, p.Streams = nil, nil, nil
+		p.AwaitingCatalog = true
 		p.PendingStreams, p.PendingVersion = nil, ""
 		p.Error, p.GuideError = "", ""
 		p.Next = maxTime(time.Now(), p.LastAttempt.Add(30*time.Minute))
@@ -772,7 +777,13 @@ func (a *App) readAPI(w http.ResponseWriter, r *http.Request) {
 		textJSON(w, 200, a.vod.coverage(s, r, a.preview))
 	case "/api/operations":
 		engine, _ := a.tuner.(*StreamEngine)
-		textJSON(w, 200, operations(s, engine, time.Now()))
+		view := operations(s, engine, time.Now())
+		if a.scheduler != nil {
+			if id := a.scheduler.refreshing.Load(); id != nil {
+				view.Refreshing = *id
+			}
+		}
+		textJSON(w, 200, view)
 	case "/api/impact":
 		id := r.URL.Query().Get("provider")
 		if s.Providers[id] == nil {
