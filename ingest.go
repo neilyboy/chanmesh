@@ -931,7 +931,7 @@ func (s *Scheduler) refresh(ctx context.Context, id string, manual bool) error {
 		}
 		return nil
 	}
-	if manual && !before.LastAttempt.IsZero() && (now.Sub(before.LastAttempt) < 30*time.Minute || before.Failures > 0 && now.Before(before.Next)) {
+	if manual && now.Before(before.manualEligible()) {
 		return errors.New("provider cooldown is still in effect")
 	}
 	if !manual && now.Before(before.Next) {

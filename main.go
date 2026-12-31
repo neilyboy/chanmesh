@@ -42,6 +42,7 @@ type App struct {
 }
 
 func main() {
+	checkProvider := flag.String("check-provider-origin", "", "offline saved Xtream base URL comparison; outputs timing and counts only")
 	gameCheck := flag.String("check-game-routes", "", "offline check of origin:affiliate pairs against the current guide")
 	clockCheck := flag.Bool("check-clock-pilot", false, "verify scoped live clock edition offline")
 	pinClock := flag.Bool("pin-clock-pilot", false, "verify and create a private clock release pin offline")
@@ -52,6 +53,15 @@ func main() {
 	addr := flag.String("listen", "127.0.0.1:8080", "HTTP listen address")
 	dir := flag.String("data", "data", "private database directory")
 	flag.Parse()
+	if *checkProvider != "" {
+		log.SetOutput(io.Discard)
+		s, err := rehearsalSnapshot(*dir)
+		if err != nil || providerOriginReport(s, *checkProvider, os.Stdout) != nil {
+			os.Stderr.WriteString("Cannot check saved provider origin. Use a bare server URL.\n")
+			os.Exit(1)
+		}
+		return
+	}
 	if *gameCheck != "" {
 		log.SetOutput(io.Discard)
 		s, err := rehearsalSnapshot(*dir)
