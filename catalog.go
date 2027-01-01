@@ -1080,24 +1080,7 @@ func rebuildCatalog(s *State, now time.Time, guard bool) {
 			}
 		}
 	}
-	assignable := make(map[string]bool)
-	for _, rule := range rules {
-		if rule.Category != "" {
-			assignable[rule.Category] = true
-		}
-	}
-	for _, key := range s.SourceCategories {
-		assignable[key] = true
-	}
-	for _, key := range s.GroupRoutes {
-		assignable[key] = true
-	}
-	for _, key := range s.ChannelCategories {
-		assignable[key] = true
-	}
-	for _, rule := range s.CategoryAliases {
-		assignable[rule.Source], assignable[rule.Target] = true, true
-	}
+	assignable := protectedCategoryKeys(s, rules)
 	for k, c := range s.Categories {
 		if strings.HasPrefix(k, "us-local:") || k == "locals" && !seenCategories[k] && !assignable[k] ||
 			c.Dynamic && !seenCategories[k] && !assignable[k] && now.Sub(c.LastSeen) >= 24*time.Hour {
