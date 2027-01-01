@@ -897,11 +897,14 @@ func (s *Scheduler) run(ctx context.Context) {
 			_ = s.refresh(ctx, p.ID, false)
 		}
 		data, _ = s.store.snapshot()
-		for _, c := range data.Categories {
-			if c.Dynamic && now.Sub(c.LastSeen) >= 24*time.Hour {
-				_ = s.store.update(func(state *State) error { rebuild(state, now); return nil })
-				break
-			}
+		if categorySweepDue(data, now) {
+			_ = s.store.update(func(state *State) error {
+				if !categorySweepDue(state, now) {
+					return errors.New("category sweep superseded")
+				}
+				rebuild(state, now)
+				return nil
+			})
 		}
 		select {
 		case <-ctx.Done():
