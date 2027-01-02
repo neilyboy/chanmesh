@@ -781,12 +781,13 @@ func runStudio(db *Store, addr, pass string) {
 			log.Printf("Local station %.72q: %d sources, %d providers; %s; %s", row.Name, len(row.Sources), len(providers), cat, row.Review)
 		}
 	}
-	app := &App{store: db, admin: sha256.Sum256([]byte(pass))}
+	app := &App{store: db, admin: sha256.Sum256([]byte(pass)), studioOnly: true}
 	web, _ := fs.Sub(assets, "web/dist")
 	files := http.FileServer(http.FS(web))
 	root := http.NewServeMux()
 	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { textJSON(w, 200, map[string]string{"status": "ok"}) })
 	feed := &studioFeed{current: idx, dir: os.Getenv("STUDIO_EXCHANGE"), market: zipMarket(os.Getenv("STUDIO_ZIP"))}
+	app.registerSignIn(root)
 	root.Handle("GET /studio/changes", app.authorize(http.HandlerFunc(feed.changes)))
 	root.Handle("GET /studio/list", app.authorize(feed.serve((*studioIndex).list)))
 	root.Handle("GET /studio/games", app.authorize(feed.serve((*studioIndex).gameList)))

@@ -37,6 +37,8 @@ type App struct {
 	logoOnce       sync.Once
 	logoCache      *vodImages
 	adminJobs      adminJobs
+	sessions       adminSessions
+	studioOnly     bool
 	deviceReceipts deviceReceipts
 	deviceActivity deviceActivity
 }
@@ -220,6 +222,7 @@ func (a *App) handler() http.Handler {
 		}
 		textJSON(w, 200, map[string]any{"active": s.clockScope != "" && s.forViewer(s.clockScope) != s, "edition": s.EditionNumber, "corrected": count})
 	})))
+	a.registerSignIn(m)
 	m.Handle("/api/", a.authorize(http.HandlerFunc(a.api)))
 	m.Handle("GET /debug/pprof/", a.authorize(http.HandlerFunc(pprof.Index)))
 	m.Handle("GET /debug/pprof/cmdline", a.authorize(http.HandlerFunc(pprof.Cmdline)))
@@ -248,7 +251,7 @@ func (a *App) handler() http.Handler {
 		if a.preview {
 			// Expose only local administration, not player, image or debug routes.
 			p := r.URL.Path
-			if p != "/" && p != "/healthz" && p != "/mesh.svg" && p != "/studio.html" && !strings.HasPrefix(p, "/studio/") && !strings.HasPrefix(p, "/assets/") && !strings.HasPrefix(p, "/api/") {
+			if p != "/" && p != "/healthz" && p != "/mesh.svg" && p != "/login" && p != "/studio.html" && !strings.HasPrefix(p, "/studio/") && !strings.HasPrefix(p, "/assets/") && !strings.HasPrefix(p, "/api/") {
 				http.NotFound(w, r)
 				return
 			}
@@ -264,14 +267,12 @@ func (a *App) handler() http.Handler {
 func (a *App) authorize(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		name, pass, ok := r.BasicAuth()
 		state, _ := a.store.snapshot()
-		if !ok || name != "admin" || !a.validAdminPassword(state, pass) {
-			w.Header().Set("WWW-Authenticate", `Basic realm="ChanMesh Admin", charset="UTF-8"`)
-			textJSON(w, 401, map[string]string{"error": "Admin authentication required"})
+		if !a.adminRequest(state, r) {
+			a.denyAdmin(w, r)
 			return
 		}
-		if r.Method != "GET" && r.Method != "HEAD" && (r.Header.Get("Sec-Fetch-Site") == "cross-site" ||
+		if r.Method != "GET" && r.Method != "HEAD" && (r.Header.Get("Sec-Fetch-Site") == "cross-site" || !sameOrigin(r) ||
 			!strings.HasPrefix(r.Header.Get("Content-Type"), "application/json")) {
 			textJSON(w, 403, map[string]string{"error": "Expected a same-origin JSON request"})
 			return
@@ -316,8 +317,7 @@ func (a *App) events(w http.ResponseWriter, r *http.Request) {
 	defer ticker.Stop()
 	for {
 		state, changed := a.store.snapshot()
-		_, pass, _ := r.BasicAuth()
-		if !a.validAdminPassword(state, pass) {
+		if !a.adminRequest(state, r) {
 			return
 		}
 		if _, err := io.WriteString(w, "data: state\n\n"); err != nil {

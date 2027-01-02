@@ -3,7 +3,9 @@ package main
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -226,8 +228,11 @@ type Store struct {
 	mu       sync.RWMutex
 	db       *sql.DB
 	box      cipher.AEAD
-	state    *State
-	changed  chan struct{}
+	// sessionKey signs admin sign-in cookies. It is derived from the store key,
+	// so sessions survive a restart but never leave this installation.
+	sessionKey [32]byte
+	state      *State
+	changed    chan struct{}
 }
 
 type adminState struct {
@@ -265,7 +270,14 @@ func openStore(dir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return openWritableStore(dir, box)
+	s, err := openWritableStore(dir, box)
+	if err != nil {
+		return nil, err
+	}
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte("chanmesh admin session v1"))
+	copy(s.sessionKey[:], m.Sum(nil))
+	return s, nil
 }
 
 func storeBox(key []byte) (cipher.AEAD, error) {
