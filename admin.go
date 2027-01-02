@@ -233,6 +233,11 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 			err = a.store.updateAdminPasswordHash(sha256.Sum256([]byte(form.NewPassword)), func(state *State) bool {
 				return a.validAdminPassword(state, form.CurrentPassword)
 			})
+			if err == nil {
+				// A new password signs every other browser out; keep this one in.
+				state, _ := a.store.snapshot()
+				a.startSession(w, r, state)
+			}
 		}
 	case r.Method == "PUT" && r.URL.Path == "/api/settings":
 		var form struct {

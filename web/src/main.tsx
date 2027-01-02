@@ -5,7 +5,8 @@ import type { FormEvent, ReactNode } from 'react'
 import { Activity, ArrowRight, Bell, Boxes, EyeOff, Film, Inbox, ChevronLeft, ChevronRight, CircleCheck, Globe2, Layers, ListFilter, Monitor, Plus, RadioTower, RefreshCw, Search, Server, Settings2, ShieldCheck, Split, Tv, X } from 'lucide-react'
 import './style.css'
 import {scheduleFor} from './providerSchedule'
-import {Moon,Sun} from 'lucide-react'
+import {LogOut,Moon,Sun} from 'lucide-react'
+import {signInAgain,signOut} from './session'
 import {useTheme} from './theme'
 
 const EmojiPicker = lazy(()=>import('./EmojiPicker'))
@@ -53,6 +54,8 @@ class RequestError extends Error {
 
 async function request<T>(path:string, method='GET', body:unknown={}) {
   const res = await fetch('/api/'+path, method==='GET' ? undefined : {method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+  // The session ended (or the password changed elsewhere): go back to sign-in, then return here.
+  if (res.status===401) {signInAgain();throw new RequestError('Your session ended. Taking you to sign in…',401)}
   if (!res.ok) throw new RequestError((await res.json().catch(()=>({}))).error || 'Request failed',res.status)
   return await res.json() as T
 }
@@ -138,10 +141,10 @@ function App() {
       <Workspace page="ChanMesh"/>
       <nav><a href="/studio.html"><Layers size={17}/>Guide Studio</a></nav>
       <nav>{nav.map(({id,name,icon:Icon})=><div key={id}>{navHeadings[id]&&<div className="nav-group secondary">{navHeadings[id]}</div>}<a className={section===id?'active':''} href={'#'+id} aria-current={section===id?'page':undefined}><Icon size={17}/><span>{name}</span>{id==='discovery'&&!!data?.unseen&&<small>{fmt.format(data.unseen)}</small>}{id==='review'&&!!data?.review&&<small>{fmt.format(data.review)}</small>}</a></div>)}</nav>
-      <div className="rail-bottom"><span className={'dot '+(live?'':'offline')}/><div>{live?'Live connection':'Connecting'}<small>Self-hosted workspace</small></div></div>
+      <div className="rail-bottom"><span className={'dot '+(live?'':'offline')}/><div>{live?'Live connection':'Connecting'}<small>Self-hosted workspace</small></div><button className="icon rail-out" aria-label="Sign out" title="Sign out" onClick={signOut}><LogOut size={16}/></button></div>
     </aside>
     <main className="workspace">
-      <div className="top"><span><span className="crumb">Workspace <ChevronRight size={13}/></span><b>{title}</b></span><div className="top-actions"><Pill tone={live?'green':'neutral'}><span className="dot"/>{live?'Live updates':'Reconnecting'}</Pill><button className="icon" aria-label={dark?'Switch to light theme':'Switch to dark theme'} title={dark?'Light theme':'Dark theme'} onClick={()=>setDark(!dark)}>{dark?<Sun size={18}/>:<Moon size={18}/>}</button></div></div>
+      <div className="top"><span><span className="crumb">Workspace <ChevronRight size={13}/></span><b>{title}</b></span><div className="top-actions"><Pill tone={live?'green':'neutral'}><span className="dot"/>{live?'Live updates':'Reconnecting'}</Pill><button className="icon" aria-label={dark?'Switch to light theme':'Switch to dark theme'} title={dark?'Light theme':'Dark theme'} onClick={()=>setDark(!dark)}>{dark?<Sun size={18}/>:<Moon size={18}/>}</button><button className="icon top-out" aria-label="Sign out" title="Sign out" onClick={signOut}><LogOut size={18}/></button></div></div>
       <div className="content">
         {data && 'preview' in data && data.preview===true && <div className="banner warn">Preview · Changes stay in this copy. Provider sync, playback and notifications are off.</div>}
         {problem&&<div className="banner error" role="alert">{problem}<button title="Dismiss error" className="icon" onClick={()=>setProblem('')}><X size={17}/></button></div>}
@@ -1137,15 +1140,17 @@ function ConfigForm({data,run,locals}:{data:State;run:Run;locals?:boolean}) {
         e.preventDefault()
         setPasswordError('')
         setPasswordNotice('')
-        const fd=new FormData(e.currentTarget)
+        const passwordForm=e.currentTarget
+        const fd=new FormData(passwordForm)
         const CurrentPassword=String(fd.get('current'))
         const NewPassword=String(fd.get('new'))
         if(NewPassword!==fd.get('confirm')){setPasswordError('New passwords do not match');return}
         setChangingPassword(true)
         try{
           await request('settings/password','PUT',{CurrentPassword,NewPassword})
-          setPasswordNotice('Password changed. Sign in with the new password when prompted; this page will reload.')
-          window.setTimeout(()=>location.reload(),2500)
+          setPasswordNotice('Password changed. You are still signed in here; other browsers need the new password.')
+          setChangingPassword(false)
+          passwordForm.reset()
         }catch(e){setPasswordError((e as Error).message);setChangingPassword(false)}
       }}>
         <div className="form-grid">

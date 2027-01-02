@@ -9,6 +9,7 @@ import {Radio,LockKeyhole,MonitorPlay} from 'lucide-react'
 const packIcons:Record<string,typeof Tv>={'All sports':Trophy,'Streaming':MonitorPlay,'Sports extras':Trophy,'Music & radio':Radio,'Events & PPV':CalendarDays,'24/7 channels':Clock,'Adult 18+':LockKeyhole}
 
 import {useTheme} from './theme'
+import {signInAgain} from './session'
 
 type Group={ID:string;Provider:string;Name:string;Count:number;Examples:string[];Route:string}
 type Source={Group:string;Name:string;Suggestion:string;Why:string;Evidence:string;Guide?:{Agreement?:number;Now:string;Next:string;Fills?:{Start:string;Stop:string;Title:string;From:string;Proof:string}[]}}
@@ -187,7 +188,7 @@ function Studio(){
      retry=window.setTimeout(()=>{retry=0;void read()},3000)
      return
     }
-    if(resp.status===401)throw Error('Sign in again to open Guide Studio.')
+    if(resp.status===401){signInAgain();throw Error('Your session ended. Taking you to sign in…')}
     if(resp.status===503)throw Error('The saved catalog could not be verified. Your published lineup has not changed.')
     if(!resp.ok)throw Error('Guide Studio returned HTTP '+resp.status+'. Try again.')
     const result:Result & Directory & {manual:boolean}=await resp.json()
