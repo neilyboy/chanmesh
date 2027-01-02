@@ -208,7 +208,7 @@ func (a *App) handler() http.Handler {
 	m.Handle("GET /api/edition-status", a.authorize(http.HandlerFunc(a.editionStatus)))
 	m.HandleFunc("GET /player/status", a.playerStatus)
 	m.Handle("GET /api/workspace", a.authorize(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		textJSON(w, 200, map[string]string{"fleetPort": os.Getenv("CHANMESH_FLEET_PORT")})
+		textJSON(w, 200, map[string]any{"fleetPort": os.Getenv("CHANMESH_FLEET_PORT"), "links": suiteLinks(os.Getenv("SUITE_LINKS"))})
 	})))
 	m.Handle("GET /api/clock-status", a.authorize(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s, _ := a.store.snapshot()

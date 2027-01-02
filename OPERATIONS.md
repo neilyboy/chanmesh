@@ -111,3 +111,5 @@ For repeatable testing, use the fictional metadata server in [README](README.md)
 ## Workspace shortcuts
 
 Open Workspace or press Ctrl/Cmd + K to find a page. Guide Studio opens destinations in another tab to preserve unsaved changes. Gander shortcuts use the configured CHANMESH_FLEET_PORT on this host; no account or device identifiers are sent in links. Use a matching Gander build for #family, #fleet, #plans/history and #plans/sync.
+
+To list other self-hosted apps in the switcher, set `SUITE_LINKS` to comma-separated `Name=URL` pairs, for example `SUITE_LINKS=Dashboard=http://server.lan/,Renewals=http://server.lan:8010/`. Only `http` and `https` addresses without embedded credentials are shown. The switcher is unchanged when the variable is unset.
