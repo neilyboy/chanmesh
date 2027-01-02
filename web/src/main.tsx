@@ -2,7 +2,7 @@ import Workspace from './Workspace'
 import { Fragment, Suspense, lazy, useEffect, useId, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { FormEvent, ReactNode } from 'react'
-import { Activity, ArrowRight, Bell, Boxes, ChevronLeft, ChevronRight, CircleCheck, Globe2, Layers, ListFilter, Monitor, Plus, RadioTower, RefreshCw, Search, Server, Settings2, ShieldCheck, Split, Tv, X } from 'lucide-react'
+import { Activity, ArrowRight, Bell, Boxes, EyeOff, Film, Inbox, ChevronLeft, ChevronRight, CircleCheck, Globe2, Layers, ListFilter, Monitor, Plus, RadioTower, RefreshCw, Search, Server, Settings2, ShieldCheck, Split, Tv, X } from 'lucide-react'
 import './style.css'
 import {scheduleFor} from './providerSchedule'
 import {Moon,Sun} from 'lucide-react'
@@ -30,12 +30,13 @@ type CategoryAlias = {Source:string;Name:string;Target:string}
 type CategoryMerge = {Sources:string[];Target:string;Name?:string}
 type State = {shared:number;revision:number;unseen:number;providers:Provider[];channels:number;sources:number;review:number;epg:number;categories:Category[];categoryCounts:Record<string,number>;categoryAliases:CategoryAlias[]|null;categoryMergeSuggestions:CategoryMerge[];settings:Config;devices:Device[];alerts:{Time:string;Text:string}[]|null;rules:Record<string,string>;ruleLabels:Record<string,string>;lineupRules:LineupRule[]|null;market:string;markets:string[];ntfy:boolean;base:string;vodCategories:VODCategory[]}
 type Page<T> = {items:T[];total:number}
+const navHeadings:Record<string,string>={dashboard:'STREAMING',discovery:'LINEUP',devices:'SYSTEM'}
 
 const nav = [
   {id:'dashboard', name:'Operations',icon:Activity}, {id:'providers',name:'Providers',icon:Server},
-  {id:'discovery',name:'Guide inbox',icon:Boxes}, {id:'channels',name:'Channels',icon:Tv}, {id:'review',name:'Review queue',icon:ListFilter},
-  {id:'hidden',name:'Hidden',icon:Search},
-  {id:'library',name:'Movies & series',icon:Boxes},
+  {id:'discovery',name:'Guide inbox',icon:Inbox}, {id:'channels',name:'Channels',icon:Tv}, {id:'review',name:'Review queue',icon:ListFilter},
+  {id:'hidden',name:'Hidden',icon:EyeOff},
+  {id:'library',name:'Movies & series',icon:Film},
   {id:'categories',name:'Categories',icon:Layers}, {id:'locals',name:'Locals',icon:Globe2},
   {id:'devices',name:'Users & devices',icon:Monitor}, {id:'settings',name:'Settings',icon:Settings2},
   {id:'alerts',name:'Activity',icon:Bell},
@@ -133,10 +134,10 @@ function App() {
   const title=nav.find(n=>n.id===section)?.name
   return <div className="shell">
     <aside className="rail">
-      <a href="#dashboard" className="brand"><img src="/mesh.svg" width="42" height="42" alt=""/><span>Chan<span className="brand-accent">Mesh</span><small>CONTROL PLANE</small></span></a>
+      <a href="#dashboard" className="brand"><img src="/mesh.svg" width="42" height="42" alt=""/><span>Chan<span className="brand-accent">Mesh</span><small>LINEUP &amp; STREAMS</small></span></a>
       <Workspace page="ChanMesh"/>
       <nav><a href="/studio.html"><Layers size={17}/>Guide Studio</a></nav>
-      <nav>{nav.map(({id,name,icon:Icon})=><div key={id}>{id==='devices'&&<div className="nav-group secondary">SYSTEM</div>}<a className={section===id?'active':''} href={'#'+id} aria-current={section===id?'page':undefined}><Icon size={17}/><span>{name}</span>{id==='discovery'&&!!data?.unseen&&<small>{fmt.format(data.unseen)}</small>}{id==='review'&&!!data?.review&&<small>{fmt.format(data.review)}</small>}</a></div>)}</nav>
+      <nav>{nav.map(({id,name,icon:Icon})=><div key={id}>{navHeadings[id]&&<div className="nav-group secondary">{navHeadings[id]}</div>}<a className={section===id?'active':''} href={'#'+id} aria-current={section===id?'page':undefined}><Icon size={17}/><span>{name}</span>{id==='discovery'&&!!data?.unseen&&<small>{fmt.format(data.unseen)}</small>}{id==='review'&&!!data?.review&&<small>{fmt.format(data.review)}</small>}</a></div>)}</nav>
       <div className="rail-bottom"><span className={'dot '+(live?'':'offline')}/><div>{live?'Live connection':'Connecting'}<small>Self-hosted workspace</small></div></div>
     </aside>
     <main className="workspace">
@@ -272,10 +273,10 @@ function Dashboard({data,go,run}:View & {go:(s:Section)=>void}) {
   const issues=active.filter(p=>p.Error||p.GuideError||p.AwaitingCatalog||ops?.Loads[p.ID]?.Pending||p.Expiry>0&&p.Expiry*1000<Date.now()+604800000)
   const matching=(ops?.Sessions||[]).filter(s=>[s.Name,provider(s.Provider),...s.Users||[]].join(' ').toLowerCase().includes(filter.trim().toLowerCase()))
   const metrics=[
-    ['Player connections',ops?.Clients,'Live TS + HLS leases'],
-    ['Upstream feeds',ops?.Feeds,'Live reservations'],
-    ['Shared connections',ops?.Shared,'Extra players on one feed'],
-    ['Available slots',free,'After live and VOD usage']
+    ['Player connections',ops?.Clients,'TVs and apps watching now'],
+    ['Upstream feeds',ops?.Feeds,'Provider streams in use'],
+    ['Shared connections',ops?.Shared,'Viewers sharing a stream'],
+    ['Available slots',free,'Provider streams still free']
   ] as const
   return <>
     <Heading title="Operations" detail={fmt.format(data.channels)+' channels · '+fmt.format(data.sources)+' sources · '+data.devices.length+' accounts'} action={<button className="primary" onClick={()=>go('providers')}><Server size={16}/> Providers <ArrowRight size={15}/></button>}/>
@@ -298,7 +299,7 @@ function Dashboard({data,go,run}:View & {go:(s:Section)=>void}) {
     </Card>
     <div className="dash-grid ops-grid">
       {ops&&!ops.Disabled?<Traffic ops={ops}/>:<Card title="Live traffic"><Empty icon={Activity} title={ops?'Playback disabled':'Waiting for monitor'}>Live traffic requires the playback engine.</Empty></Card>}
-      <Card title="Provider capacity" caption="Local reservations / effective limit" action={<button className="ghost" onClick={()=>go('providers')}>Manage</button>}>
+      <Card title="Provider capacity" caption="Streams in use out of each provider's limit" action={<button className="ghost" onClick={()=>go('providers')}>Manage</button>}>
         <div className="capacity">{data.providers.map(p=>{
           const load=ops?.Loads[p.ID]
           return <div className="line" key={p.ID}><div className="grow"><b>{p.Name}</b>
