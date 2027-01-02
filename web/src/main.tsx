@@ -141,7 +141,7 @@ function App() {
       <Workspace page="ChanMesh"/>
       <nav><a href="/studio.html"><Layers size={17}/>Guide Studio</a></nav>
       <nav>{nav.map(({id,name,icon:Icon})=><div key={id}>{navHeadings[id]&&<div className="nav-group secondary">{navHeadings[id]}</div>}<a className={section===id?'active':''} href={'#'+id} aria-current={section===id?'page':undefined}><Icon size={17}/><span>{name}</span>{id==='discovery'&&!!data?.unseen&&<small>{fmt.format(data.unseen)}</small>}{id==='review'&&!!data?.review&&<small>{fmt.format(data.review)}</small>}</a></div>)}</nav>
-      <div className="rail-bottom"><span className={'dot '+(live?'':'offline')}/><div>{live?'Live connection':'Connecting'}<small>Self-hosted workspace</small></div><button className="icon rail-out" aria-label="Sign out" title="Sign out" onClick={signOut}><LogOut size={16}/></button></div>
+      <div className="rail-bottom"><span className={'dot '+(live?'':'offline')}/><div>{live?'Live connection':'Connecting'}<small>Self-hosted workspace</small></div></div>
     </aside>
     <main className="workspace">
       <div className="top"><span><span className="crumb">Workspace <ChevronRight size={13}/></span><b>{title}</b></span><div className="top-actions"><Pill tone={live?'green':'neutral'}><span className="dot"/>{live?'Live updates':'Reconnecting'}</Pill><button className="icon" aria-label={dark?'Switch to light theme':'Switch to dark theme'} title={dark?'Light theme':'Dark theme'} onClick={()=>setDark(!dark)}>{dark?<Sun size={18}/>:<Moon size={18}/>}</button><button className="icon top-out" aria-label="Sign out" title="Sign out" onClick={signOut}><LogOut size={18}/></button></div></div>

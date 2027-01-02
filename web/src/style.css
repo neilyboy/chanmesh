@@ -127,9 +127,6 @@ nav a.active{background:#193127;color:var(--green);border-color:#274638;font-wei
 nav small{margin-left:auto;color:#f1ce92;background:#3b3020;padding:2px 6px;border-radius:100px;font-size:10px}
 .rail-bottom{margin-top:auto;padding:20px 8px 4px;display:flex;align-items:center;gap:10px;color:#cbd7e6;font-size:12px}
 .rail-bottom small,.line small{display:block;color:var(--muted);font-size:12px;margin-top:3px}
-.rail-out{margin-left:auto;border-radius:50%;width:34px;height:34px}
-.icon.top-out{display:none}
-@media(max-width:620px){.icon.top-out{display:inline-flex}}
 .dot{width:7px;height:7px;border-radius:50%;background:#6ce8aa;box-shadow:0 0 12px #66e6a56b;display:inline-block;flex:none}
 .dot.offline{background:#a29b7c;box-shadow:none}
 .top{height:65px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;padding:0 34px;color:var(--muted);font-size:13px;background:#0e1621}

@@ -168,3 +168,24 @@ func TestSignInNextStaysLocal(t *testing.T) {
 		}
 	}
 }
+
+func TestBrowserRememberedBasicPasswordDoesNotBypassSignIn(t *testing.T) {
+	_, h := signInApp(t)
+	r := httptest.NewRequest("GET", "/", nil)
+	r.Header.Set("Accept", "text/html,application/xhtml+xml")
+	r.Header.Set("User-Agent", "Mozilla/5.0")
+	r.SetBasicAuth("admin", "fictional-admin-password")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/login" {
+		t.Fatalf("page: %d to %q", w.Code, w.Header().Get("Location"))
+	}
+	r = httptest.NewRequest("GET", "/api/workspace", nil)
+	r.Header.Set("User-Agent", "Mozilla/5.0")
+	r.SetBasicAuth("admin", "fictional-admin-password")
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 401 {
+		t.Fatalf("browser fetch with a remembered password: %d", w.Code)
+	}
+}

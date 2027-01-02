@@ -77,12 +77,21 @@ func (a *App) validSession(state *State, r *http.Request) bool {
 
 // adminRequest accepts a signed-in browser or Basic credentials from a script.
 func (a *App) adminRequest(state *State, r *http.Request) bool {
-	// A browser may still offer an old remembered Basic password next to a
-	// good session, so a failed Basic check falls through to the cookie.
-	if name, pass, ok := r.BasicAuth(); ok && name == "admin" && a.validAdminPassword(state, pass) {
-		return true
+	// A browser keeps offering a Basic password it remembers from an older
+	// version, which would make Sign out meaningless, so a browser is only
+	// ever admitted by its session.
+	if !fromBrowser(r) {
+		if name, pass, ok := r.BasicAuth(); ok && name == "admin" && a.validAdminPassword(state, pass) {
+			return true
+		}
 	}
 	return a.validSession(state, r)
+}
+
+// fromBrowser reports whether a browser made the request. Plain LAN HTTP
+// carries no fetch metadata, so the agent name is the only signal.
+func fromBrowser(r *http.Request) bool {
+	return strings.Contains(r.Header.Get("User-Agent"), "Mozilla/")
 }
 
 func isHTTPS(r *http.Request) bool {
@@ -136,7 +145,7 @@ func (a *App) denyAdmin(w http.ResponseWriter, r *http.Request) {
 	}
 	// Browsers show their own password box when challenged, so only command
 	// line tools and other services are asked for Basic credentials.
-	if !strings.Contains(r.Header.Get("User-Agent"), "Mozilla/") {
+	if !fromBrowser(r) {
 		w.Header().Set("WWW-Authenticate", `Basic realm="ChanMesh Admin", charset="UTF-8"`)
 	}
 	textJSON(w, 401, map[string]string{"error": "Admin authentication required"})
